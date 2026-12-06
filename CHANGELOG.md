@@ -4,6 +4,16 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 ### Added
+- Visual polish: file-type icons tinted per language (tabs, explorer, search, Source Control);
+  redesigned tabs (accent bar, hover close, unsaved dot); breadcrumbs under the tab bar; short
+  fade-and-slide entrance animations for toasts, the command palette, hover and completion popups
+  and the explorer menu; recent folders on the welcome screen.
+- Editor: indent guides, matching-bracket highlight, occurrence highlight for the word or selection
+  under the cursor (`editor.occurrence_highlight`), rounded selections, and a smooth caret that
+  glides on cursor moves but never while typing (`editor.smooth_caret`).
+- Scrollbar: drag the thumb or click the track (dragging continues outside the editor); it widens on
+  hover. An overview ruler along it marks Git changes, errors and warnings, search matches and the
+  cursor across the whole file.
 - The interface follows the system display language (`workbench.language = "auto"`), with
   translations bundled for 15 languages: English, Polish, German, French, Spanish, Italian, Portuguese
   (Brazil), Dutch, Czech, Ukrainian, Russian, Turkish, Japanese, Korean and Simplified Chinese.

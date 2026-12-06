@@ -23,6 +23,8 @@ Each milestone ships as reviewed pull requests. Nothing is called "supported" un
 - ⏳ Explorer drag & drop
 - ✅ In-file find & replace (literal/regex, case, whole word, capture groups, Replace All as one undo step)
 - ✅ Cursor blink (stops when unfocused, respects `editor.cursor_blink`)
+- ✅ Editor polish: indent guides, bracket match, occurrence highlight, smooth caret, draggable scrollbar with overview ruler
+- ✅ Workbench polish: file-type icons, tab redesign, breadcrumbs, entrance animations, recent folders
 - ⏳ Word wrap, minimap
 - ✅ File watcher: explorer and Go to File follow disk changes; open files reload unless they have unsaved edits (then a warning)
 - ⏳ Split editors / editor groups, keybinding editor, settings UI

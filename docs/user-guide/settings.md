@@ -18,6 +18,9 @@ tab_size = 4
 insert_spaces = true
 line_numbers = true
 highlight_current_line = true
+cursor_blink = true
+smooth_caret = true       # glide the caret when it moves (typing never animates)
+occurrence_highlight = true   # highlight the word / selection under the cursor elsewhere in view
 
 [workbench]
 language = "auto"          # follows the Windows/macOS/Linux display language; or "en", "pl", "de", "fr", "es", "it", "pt-BR", "nl", "cs", "uk", "ru", "tr", "ja", "ko", "zh-CN"

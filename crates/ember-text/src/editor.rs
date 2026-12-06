@@ -678,6 +678,29 @@ impl EditorState {
         Some(start..end)
     }
 
+    /// What to highlight elsewhere in the view: the selected text when there
+    /// is a single one-line selection, otherwise the word under the cursor.
+    /// The flag says whether only whole-word matches count.
+    pub fn occurrence_target(&self) -> Option<(String, bool)> {
+        if self.selections.len() != 1 {
+            return None;
+        }
+        let s = self.selections.primary();
+        if s.is_empty() {
+            let r = self.word_at(s.head)?;
+            return Some((self.buffer.slice(r).to_string(), true));
+        }
+        if s.end() - s.start() > 200 {
+            return None;
+        }
+        let text = self.buffer.slice(s.range()).to_string();
+        if text.contains('\n') || text.trim().is_empty() {
+            return None;
+        }
+        let whole = text.chars().all(|c| class(c) == CharClass::Word);
+        Some((text, whole))
+    }
+
     /// Double-click.
     pub fn select_word_at(&mut self, pos: usize) {
         match self.word_at(pos) {
@@ -996,5 +1019,62 @@ mod bracket_tests {
         assert_eq!(at(text, 11), Some((10, 14)), "after '[' — nested");
         assert_eq!(at(text, 2), None, "not next to a bracket");
         assert_eq!(at("((", 1), None, "unbalanced");
+    }
+}
+
+/// Char-column ranges where `needle` occurs in `line`; with `whole_word`,
+/// only matches not touching other word characters.
+pub fn occurrences_in_line(line: &str, needle: &str, whole_word: bool) -> Vec<Range<usize>> {
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    let is_word = |c: Option<char>| c.is_some_and(|c| class(c) == CharClass::Word);
+    let mut out = Vec::new();
+    let mut col = 0;
+    let mut last = 0;
+    for (byte, _) in line.match_indices(needle) {
+        if byte < last {
+            continue; // overlapping
+        }
+        col += line[last..byte].chars().count();
+        let len = needle.chars().count();
+        let ok = !whole_word
+            || (!is_word(line[..byte].chars().next_back()) && !is_word(line[byte + needle.len()..].chars().next()));
+        if ok {
+            out.push(col..col + len);
+        }
+        col += len;
+        last = byte + needle.len();
+    }
+    out
+}
+
+#[cfg(test)]
+mod occurrence_tests {
+    use super::{EditorState, occurrences_in_line};
+    use crate::{Selection, SelectionSet};
+
+    #[test]
+    fn target_is_word_or_selection() {
+        let mut ed = EditorState::from_text("let foo = foo_bar + foo;\nx");
+        ed.set_selections(SelectionSet::single(Selection::cursor(5)));
+        assert_eq!(ed.occurrence_target(), Some(("foo".into(), true)));
+        ed.set_selections(SelectionSet::single(Selection::new(8, 11)));
+        assert_eq!(ed.occurrence_target(), Some(("= f".into(), false)));
+        ed.set_selections(SelectionSet::single(Selection::new(20, 26)));
+        assert_eq!(ed.occurrence_target(), None, "multi-line selections are skipped");
+        ed.set_selections(SelectionSet::single(Selection::cursor(3)));
+        assert_eq!(ed.occurrence_target(), Some(("let".into(), true)), "cursor right after a word");
+        ed.set_selections(SelectionSet::single(Selection::new(3, 4)));
+        assert_eq!(ed.occurrence_target(), None, "whitespace-only selection");
+    }
+
+    #[test]
+    fn whole_word_matching_in_a_line() {
+        let line = "foo foo_bar barfoo (foo) é foo";
+        assert_eq!(occurrences_in_line(line, "foo", true), vec![0..3, 20..23, 27..30]);
+        assert_eq!(occurrences_in_line(line, "foo", false).len(), 5);
+        assert_eq!(occurrences_in_line("aaaa", "aa", false), vec![0..2, 2..4], "no overlaps");
+        assert!(occurrences_in_line("abc", "", false).is_empty());
     }
 }

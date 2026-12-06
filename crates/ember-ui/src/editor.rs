@@ -7,16 +7,16 @@ use ember_core::language::{Language, PLAIN_TEXT, language_for_path};
 use ember_i18n::{t, tf};
 use ember_text::{Buffer, EditorState, Movement, Selection, SelectionSet};
 use gpui::{
-    App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, Element, ElementId, ElementInputHandler, Entity,
-    EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, InspectorElementId, IntoElement,
-    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, Render,
-    ScrollWheelEvent, ShapedLine, SharedString, Style, Task, TextRun, UTF16Selection, Window, div, fill, point,
-    prelude::*, px, relative, size,
+    App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, DispatchPhase, Element, ElementId,
+    ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, Hitbox,
+    HitboxBehavior, InspectorElementId, IntoElement, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, PaintQuad, Pixels, Point, Render, ScrollWheelEvent, ShapedLine, SharedString, Style, Task, TextRun,
+    UTF16Selection, Window, div, fill, point, prelude::*, px, relative, size,
 };
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 mod lsp;
 pub use lsp::{
@@ -74,10 +74,70 @@ pub struct Editor {
     completion: Option<lsp::CompletionMenu>,
     /// Characters after which the language server wants to offer completions.
     completion_triggers: Vec<String>,
+    /// Scrollbar drag in progress: how far below the thumb's top it was grabbed.
+    scrollbar_grab: Option<f32>,
+    caret: CaretAnim,
 }
 
 /// Half-period of the cursor blink.
 const BLINK_INTERVAL: Duration = Duration::from_millis(530);
+
+/// How long the caret takes to glide to a new position.
+const CARET_GLIDE: Duration = Duration::from_millis(90);
+
+/// Width of the scrollbar track (and overview ruler) at the right edge.
+const SCROLLBAR_W: f32 = 14.;
+
+/// Smooth caret: the position it is heading to (document coordinates), where
+/// the glide started, when, and the buffer version at the last frame — a
+/// move caused by typing has a new version and jumps without gliding.
+#[derive(Default)]
+struct CaretAnim {
+    target: Option<Point<f32>>,
+    from: Point<f32>,
+    start: Option<Instant>,
+    version: u64,
+}
+
+impl CaretAnim {
+    fn at(&self, now: Instant) -> Option<Point<f32>> {
+        let target = self.target?;
+        let Some(start) = self.start else { return Some(target) };
+        let t = now.duration_since(start).as_secs_f32() / CARET_GLIDE.as_secs_f32();
+        if t >= 1. {
+            return Some(target);
+        }
+        let e = 1. - (1. - t).powi(3);
+        Some(point(self.from.x + (target.x - self.from.x) * e, self.from.y + (target.y - self.from.y) * e))
+    }
+
+    /// Where to draw the caret heading for `target`, and whether it is still
+    /// moving (so another frame is needed).
+    fn step(&mut self, target: Point<f32>, version: u64, max_jump: f32, now: Instant) -> (Point<f32>, bool) {
+        if self.target != Some(target) {
+            let current = self.at(now);
+            let glide = version == self.version && current.is_some_and(|c| (c.y - target.y).abs() <= max_jump);
+            self.from = if glide { current.unwrap_or(target) } else { target };
+            self.start = glide.then_some(now);
+            self.target = Some(target);
+        }
+        self.version = version;
+        let moving = self.start.is_some_and(|s| now.duration_since(s) < CARET_GLIDE);
+        (self.at(now).unwrap_or(target), moving)
+    }
+
+    fn reset(&mut self) {
+        self.target = None;
+        self.start = None;
+    }
+}
+
+#[derive(Clone)]
+struct ScrollbarGeometry {
+    track: Bounds<Pixels>,
+    thumb: Bounds<Pixels>,
+    max_scroll: f32,
+}
 
 struct DisplayLine {
     line: usize,
@@ -88,6 +148,7 @@ struct DisplayLine {
 
 struct LayoutSnapshot {
     bounds: Bounds<Pixels>,
+    scrollbar: Option<ScrollbarGeometry>,
     text_x: Pixels,
     line_height: Pixels,
     lines: Vec<DisplayLine>,
@@ -162,6 +223,8 @@ impl Editor {
             hover_task: None,
             completion: None,
             completion_triggers: Vec::new(),
+            scrollbar_grab: None,
+            caret: CaretAnim::default(),
         }
     }
 
@@ -188,6 +251,13 @@ impl Editor {
                 self.hunks = Some((version, hunks));
             }
         }
+    }
+
+    /// Vertical scroll offset and the scrollbar track from the last frame.
+    #[cfg(test)]
+    pub(crate) fn scrollbar_for_test(&self) -> (f32, Option<Bounds<Pixels>>) {
+        let sb = self.layout.as_ref().and_then(|l| l.scrollbar.as_ref()).map(|s| s.track);
+        (self.scroll.y, sb)
     }
 
     #[cfg(test)]
@@ -371,6 +441,21 @@ impl Editor {
         window.focus(&self.focus_handle);
         self.hide_hover(cx);
         self.completion = None;
+        if let Some(sb) = self.layout.as_ref().and_then(|l| l.scrollbar.clone())
+            && sb.track.contains(&ev.position)
+        {
+            // Grab the thumb where it was clicked; a click on the track
+            // centres the thumb there and keeps dragging.
+            let y = f32::from(ev.position.y);
+            let grab = if sb.thumb.contains(&ev.position) {
+                y - f32::from(sb.thumb.top())
+            } else {
+                f32::from(sb.thumb.size.height) / 2.
+            };
+            self.scrollbar_grab = Some(grab);
+            self.drag_scrollbar(ev.position.y, cx);
+            return;
+        }
         let Some(pos) = self.offset_for_point(ev.position) else { return };
         if ev.modifiers.control && ev.click_count == 1 {
             // Ctrl+Click: go to definition.
@@ -393,6 +478,9 @@ impl Editor {
     }
 
     fn on_mouse_move(&mut self, ev: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.scrollbar_grab.is_some() {
+            return; // handled by the window-level listener while dragging
+        }
         if !self.selecting && ev.pressed_button.is_none() {
             self.track_hover(ev, cx);
         }
@@ -405,8 +493,26 @@ impl Editor {
         }
     }
 
-    fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
+    fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.selecting = false;
+        if self.scrollbar_grab.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Moves the scrollbar thumb so the grab point is at `y`.
+    fn drag_scrollbar(&mut self, y: Pixels, cx: &mut Context<Self>) {
+        let (Some(grab), Some(sb)) = (self.scrollbar_grab, self.layout.as_ref().and_then(|l| l.scrollbar.clone()))
+        else {
+            return;
+        };
+        let room = f32::from(sb.track.size.height - sb.thumb.size.height);
+        if room <= 0. {
+            return;
+        }
+        let top = f32::from(y - sb.track.top()) - grab;
+        self.scroll.y = (top / room).clamp(0., 1.) * sb.max_scroll;
+        cx.notify();
     }
 
     fn on_scroll(&mut self, ev: &ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -878,7 +984,10 @@ pub struct Prepaint {
     text: Vec<(ShapedLine, Point<Pixels>)>,
     gutter: Vec<(ShapedLine, Point<Pixels>)>,
     cursors: Vec<PaintQuad>,
-    scrollbar: Option<PaintQuad>,
+    /// Track (while hovered) and thumb.
+    scrollbar: Vec<PaintQuad>,
+    ruler: Vec<PaintQuad>,
+    scrollbar_hitbox: Hitbox,
     text_area: Bounds<Pixels>,
     line_height: Pixels,
 }
@@ -933,6 +1042,11 @@ impl Element for EditorElement {
         let line_height = px((es.font_size * es.line_height).round());
         let text_system = window.text_system().clone();
         let focused = self.editor.read(cx).focus_handle.is_focused(window);
+        let track = Bounds::from_corners(point(bounds.right() - px(SCROLLBAR_W), bounds.top()), bounds.bottom_right());
+        let scrollbar_hitbox = window.insert_hitbox(track, HitboxBehavior::Normal);
+        let scrollbar_hot = scrollbar_hitbox.is_hovered(window) || self.editor.read(cx).scrollbar_grab.is_some();
+        let now = Instant::now();
+        let mut caret_moving = false;
 
         let run = |len: usize, color| TextRun {
             len,
@@ -1117,8 +1231,32 @@ impl Element for EditorElement {
                 )
             });
 
-            // Search highlights on visible lines (matches are sorted by start).
+            // Other occurrences of the word / selection under the cursor
+            // (not while a search is showing its own highlights).
             let mut matches = Vec::new();
+            if es.occurrence_highlight
+                && focused
+                && ed.search_matches.is_empty()
+                && let Some((needle, whole)) = ed.state.occurrence_target()
+            {
+                for d in &lines {
+                    let src = buffer.line(d.line).to_string();
+                    for r in ember_text::editor::occurrences_in_line(&src, &needle, whole) {
+                        matches.push(
+                            fill(
+                                Bounds::from_corners(
+                                    point(text_x + d.x_for_col(r.start), row_y(d.line)),
+                                    point(text_x + d.x_for_col(r.end), row_y(d.line) + line_height),
+                                ),
+                                c(colors.word_highlight),
+                            )
+                            .corner_radii(px(3.)),
+                        );
+                    }
+                }
+            }
+
+            // Search highlights on visible lines (matches are sorted by start).
             if !ed.search_matches.is_empty() && !lines.is_empty() {
                 let view_start = buffer.line_to_char(first);
                 let view_end = if first + visible < line_count {
@@ -1177,6 +1315,10 @@ impl Element for EditorElement {
 
             let mut selections = Vec::new();
             let mut cursors = Vec::new();
+            let single = ed.state.selections().len() == 1;
+            if !single || !es.smooth_caret {
+                ed.caret.reset();
+            }
             for sel in ed.state.selections().iter() {
                 if !sel.is_empty() {
                     let (sl, sc) = buffer.line_col(sel.start());
@@ -1185,23 +1327,37 @@ impl Element for EditorElement {
                         let x1 = if d.line == sl { d.x_for_col(sc) } else { px(0.) };
                         let x2 = if d.line == el { d.x_for_col(ec) } else { d.shaped.width + char_w * 0.6 };
                         if x2 > x1 {
-                            selections.push(fill(
-                                Bounds::from_corners(
-                                    point(text_x + x1, row_y(d.line)),
-                                    point(text_x + x2, row_y(d.line) + line_height),
-                                ),
-                                c(colors.selection),
-                            ));
+                            selections.push(
+                                fill(
+                                    Bounds::from_corners(
+                                        point(text_x + x1, row_y(d.line)),
+                                        point(text_x + x2, row_y(d.line) + line_height),
+                                    ),
+                                    c(colors.selection),
+                                )
+                                .corner_radii(px(3.)),
+                            );
                         }
                     }
                 }
-                if focused && ed.blink_visible {
-                    let (hl, hc) = buffer.line_col(sel.head);
-                    if let Some(d) = find(hl) {
-                        let x = text_x + d.x_for_col(hc);
-                        cursors
-                            .push(fill(Bounds::new(point(x, row_y(hl)), size(px(2.), line_height)), c(colors.cursor)));
+                let (hl, hc) = buffer.line_col(sel.head);
+                if single && es.smooth_caret {
+                    // Glide in document coordinates, then map to the screen.
+                    let target = find(hl).map(|d| point(f32::from(d.x_for_col(hc)), hl as f32 * lh));
+                    if let Some(target) = target {
+                        let (at, moving) = ed.caret.step(target, buffer.version(), height, now);
+                        caret_moving = moving;
+                        if focused && (ed.blink_visible || moving) {
+                            let origin = point(text_x + px(at.x), bounds.top() + px(at.y - ed.scroll.y));
+                            cursors.push(fill(Bounds::new(origin, size(px(2.), line_height)), c(colors.cursor)));
+                        }
                     }
+                } else if focused
+                    && ed.blink_visible
+                    && let Some(d) = find(hl)
+                {
+                    let x = text_x + d.x_for_col(hc);
+                    cursors.push(fill(Bounds::new(point(x, row_y(hl)), size(px(2.), line_height)), c(colors.cursor)));
                 }
             }
 
@@ -1220,15 +1376,80 @@ impl Element for EditorElement {
             });
 
             let content_h = line_count as f32 * lh + height - lh;
-            let scrollbar = (content_h > height + 1.).then(|| {
+            let mut scrollbar = Vec::new();
+            let mut geometry = None;
+            if content_h > height + 1. {
                 let thumb_h = (height * height / content_h).max(24.);
                 let max_scroll = (line_count.saturating_sub(1)) as f32 * lh;
                 let t = if max_scroll > 0. { ed.scroll.y / max_scroll } else { 0. };
                 let y = bounds.top() + px(t * (height - thumb_h));
-                fill(Bounds::new(point(bounds.right() - px(10.), y), size(px(8.), px(thumb_h))), c(scrollbar_color))
-            });
+                if scrollbar_hot {
+                    scrollbar.push(fill(track, c(scrollbar_color.with_alpha(0x10))));
+                }
+                // The thumb widens and brightens while hovered or dragged.
+                let (w, alpha) = if scrollbar_hot { (10., 0x55) } else { (6., (scrollbar_color.0 & 0xFF) as u8) };
+                let thumb = Bounds::new(point(bounds.right() - px(2. + w), y), size(px(w), px(thumb_h)));
+                scrollbar.push(fill(thumb, c(scrollbar_color.with_alpha(alpha))).corner_radii(px(w / 2.)));
+                geometry = Some(ScrollbarGeometry {
+                    track,
+                    thumb: Bounds::new(point(track.left(), y), size(track.size.width, px(thumb_h))),
+                    max_scroll,
+                });
+            }
 
-            ed.layout = Some(LayoutSnapshot { bounds, text_x, line_height, lines });
+            // Overview ruler: where the changes, problems, matches and the
+            // cursor are in the whole file, drawn along the scrollbar track.
+            let mut ruler = Vec::new();
+            {
+                let span = content_h.max(height);
+                let y_of = |line: usize| bounds.top() + px(line as f32 * lh / span * height);
+                let h_of = |lines: usize| px((lines as f32 * lh / span * height).max(2.));
+                let right = bounds.right();
+                if let Some((_, hunks)) = &ed.hunks {
+                    for h in hunks {
+                        let color = match h.kind {
+                            ember_git::HunkKind::Added => added,
+                            ember_git::HunkKind::Modified => modified,
+                            ember_git::HunkKind::Deleted => deleted,
+                        };
+                        let n = h.lines.end.saturating_sub(h.lines.start).max(1);
+                        ruler.push(fill(
+                            Bounds::new(point(right - px(SCROLLBAR_W), y_of(h.lines.start)), size(px(3.), h_of(n))),
+                            c(color),
+                        ));
+                    }
+                }
+                let mut last_y = None;
+                for m in ed.search_matches.iter().take(20_000) {
+                    let y = y_of(buffer.char_to_line(m.start));
+                    if last_y == Some(y) {
+                        continue;
+                    }
+                    last_y = Some(y);
+                    ruler.push(fill(
+                        Bounds::new(point(right - px(9.), y), size(px(4.), px(2.))),
+                        c(colors.find_match_active),
+                    ));
+                }
+                for d in &ed.diagnostics {
+                    let color = match d.severity {
+                        Severity::Error => diag_error,
+                        Severity::Warning => diag_warning,
+                        Severity::Info => continue,
+                    };
+                    let line = buffer.char_to_line(d.range.start.min(buffer.len_chars()));
+                    ruler.push(fill(Bounds::new(point(right - px(4.), y_of(line)), size(px(4.), px(3.))), c(color)));
+                }
+                ruler.push(fill(
+                    Bounds::new(point(right - px(SCROLLBAR_W), y_of(head_line)), size(px(SCROLLBAR_W), px(2.))),
+                    c(colors.cursor.with_alpha(0x99)),
+                ));
+            }
+
+            if caret_moving {
+                window.request_animation_frame();
+            }
+            ed.layout = Some(LayoutSnapshot { bounds, scrollbar: geometry, text_x, line_height, lines });
             ed.painted_focused = focused;
 
             Prepaint {
@@ -1244,6 +1465,8 @@ impl Element for EditorElement {
                 gutter,
                 cursors,
                 scrollbar,
+                ruler,
+                scrollbar_hitbox,
                 text_area,
                 line_height,
             }
@@ -1296,15 +1519,60 @@ impl Element for EditorElement {
         for q in p.markers.drain(..) {
             window.paint_quad(q);
         }
-        if let Some(q) = p.scrollbar.take() {
+        for q in p.scrollbar.drain(..).chain(p.ruler.drain(..)) {
             window.paint_quad(q);
         }
+        window.set_cursor_style(CursorStyle::Arrow, &p.scrollbar_hitbox);
+
+        // Repaint when the pointer enters or leaves the scrollbar, and keep
+        // dragging the thumb even when the pointer leaves the editor.
+        let hitbox = p.scrollbar_hitbox.clone();
+        let was_hovered = hitbox.is_hovered(window);
+        let editor = self.editor.clone();
+        let dragging = editor.read(cx).scrollbar_grab.is_some();
+        window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
+            if phase != DispatchPhase::Bubble {
+                return;
+            }
+            if dragging {
+                editor.update(cx, |e, cx| e.drag_scrollbar(ev.position.y, cx));
+            } else if hitbox.is_hovered(window) != was_hovered {
+                window.refresh();
+            }
+        });
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::display_text;
+    use super::{CARET_GLIDE, CaretAnim, display_text};
+    use gpui::point;
+    use std::time::Instant;
+
+    #[test]
+    fn caret_glides_on_moves_but_not_while_typing() {
+        let t0 = Instant::now();
+        let mut caret = CaretAnim::default();
+        let (at, moving) = caret.step(point(0., 0.), 1, 500., t0);
+        assert_eq!((at, moving), (point(0., 0.), false), "first frame: no glide");
+
+        // Arrow key: same buffer version, so the caret glides.
+        let (at, moving) = caret.step(point(100., 0.), 1, 500., t0);
+        assert!(moving && at.x < 100.);
+        let half = t0 + CARET_GLIDE / 2;
+        let (mid, _) = caret.step(point(100., 0.), 1, 500., half);
+        assert!(mid.x > 0. && mid.x < 100., "part-way at half time: {mid:?}");
+        let (end, moving) = caret.step(point(100., 0.), 1, 500., t0 + CARET_GLIDE);
+        assert_eq!((end, moving), (point(100., 0.), false));
+
+        // Typing bumps the version: jump straight there.
+        let (at, moving) = caret.step(point(108., 0.), 2, 500., t0 + CARET_GLIDE);
+        assert_eq!((at, moving), (point(108., 0.), false));
+
+        // Far jumps (beyond max_jump) don't glide either.
+        let (at, moving) = caret.step(point(0., 9000.), 2, 500., t0 + CARET_GLIDE);
+        assert_eq!((at, moving), (point(0., 9000.), false));
+    }
 
     #[test]
     fn tabs_expand_to_stops() {

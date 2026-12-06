@@ -43,6 +43,34 @@ fn typing_newline_indent_and_undo(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn dragging_the_scrollbar_scrolls(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton, point, px};
+    let long: String = (0..500).map(|i| format!("line {i}\n")).collect();
+    let (editor, cx) = editor_window(&long, cx);
+    cx.run_until_parked();
+    let (scroll, sb) = editor.read_with(cx, |e, _| e.scrollbar_for_test());
+    let track = sb.expect("a 500-line file has a scrollbar");
+    assert_eq!(scroll, 0.);
+
+    // Click near the bottom of the track: the thumb jumps there.
+    let x = track.center().x;
+    cx.simulate_mouse_down(point(x, track.bottom() - px(2.)), MouseButton::Left, Modifiers::none());
+    let (scroll, _) = editor.read_with(cx, |e, _| e.scrollbar_for_test());
+    assert!(scroll > 0., "track click scrolled ({scroll})");
+
+    // Drag back to the top (keeps dragging even far outside the editor).
+    cx.simulate_mouse_move(point(x - px(400.), track.top() - px(300.)), MouseButton::Left, Modifiers::none());
+    let (scroll, _) = editor.read_with(cx, |e, _| e.scrollbar_for_test());
+    assert_eq!(scroll, 0., "dragged to the top");
+    cx.simulate_mouse_up(point(x, track.top()), MouseButton::Left, Modifiers::none());
+
+    // A click in the text still places the cursor (not a scrollbar drag).
+    cx.simulate_click(point(track.left() - px(300.), track.top() + px(5.)), Modifiers::none());
+    let (scroll, _) = editor.read_with(cx, |e, _| e.scrollbar_for_test());
+    assert_eq!(scroll, 0.);
+}
+
+#[gpui::test]
 fn ctrl_d_renames_all_occurrences(cx: &mut TestAppContext) {
     let (editor, cx) = editor_window("let name = 1;\nprint(name);", cx);
     cx.simulate_keystrokes("right right right right right ctrl-d ctrl-d");
