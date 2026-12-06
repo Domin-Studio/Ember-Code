@@ -1094,6 +1094,16 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Shows or hides the minimap in every editor and remembers the choice.
+    fn on_toggle_minimap(&mut self, _: &ToggleMinimap, _: &mut Window, cx: &mut Context<Self>) {
+        let on = !cx.settings().editor.minimap;
+        cx.update_global::<SettingsState, _>(|s, _| s.0.editor.minimap = on);
+        if let Some(path) = crate::user_settings_path() {
+            let _ = ember_settings::set_value(&path, &["editor", "minimap"], on);
+        }
+        cx.refresh_windows();
+    }
+
     fn on_command_palette(&mut self, _: &CommandPalette, window: &mut Window, cx: &mut Context<Self>) {
         self.show_palette(PaletteMode::Commands, window, cx);
     }
@@ -1819,6 +1829,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_next_tab))
             .on_action(cx.listener(Self::on_prev_tab))
             .on_action(cx.listener(Self::on_toggle_sidebar))
+            .on_action(cx.listener(Self::on_toggle_minimap))
             .on_action(cx.listener(Self::on_command_palette))
             .on_action(cx.listener(Self::on_quick_open))
             .on_action(cx.listener(Self::on_select_theme))

@@ -76,6 +76,9 @@ pub struct Editor {
     completion_triggers: Vec<String>,
     /// Scrollbar drag in progress: how far below the thumb's top it was grabbed.
     scrollbar_grab: Option<f32>,
+    /// The drag above is on the minimap slider rather than the scrollbar.
+    drag_minimap: bool,
+    minimap_cache: Option<MinimapCache>,
     caret: CaretAnim,
 }
 
@@ -132,6 +135,77 @@ impl CaretAnim {
     }
 }
 
+/// Minimap: width, height of one line, width of one character.
+const MINIMAP_W: f32 = 96.;
+const MINIMAP_LINE_H: f32 = 3.;
+const MINIMAP_CHAR_W: f32 = 1.;
+
+#[derive(Clone)]
+struct MinimapGeometry {
+    bounds: Bounds<Pixels>,
+    slider: Bounds<Pixels>,
+    /// Slider travel in pixels when the file has more lines than fit (the
+    /// minimap then scrolls in proportion); None when every line fits.
+    room: Option<f32>,
+    max_scroll: f32,
+    line_height: f32,
+}
+
+/// Minimap blocks for a range of lines: (row, column, length, colour). Kept
+/// until the text, the range or the theme changes.
+struct MinimapCache {
+    key: (u64, usize, usize, String),
+    blocks: Vec<(usize, usize, usize, gpui::Hsla)>,
+}
+
+/// One block per run of non-blank characters of the same colour.
+#[allow(clippy::too_many_arguments)]
+fn minimap_blocks(
+    buffer: &Buffer,
+    syntax: Option<&ember_syntax::Syntax>,
+    first: usize,
+    count: usize,
+    tab: usize,
+    max_cols: usize,
+    theme: &ember_theme::Theme,
+    font: &gpui::Font,
+) -> Vec<(usize, usize, usize, gpui::Hsla)> {
+    let rope = buffer.rope();
+    let end = (first + count).min(buffer.len_lines());
+    let spans =
+        syntax.map(|s| s.highlights(rope, rope.line_to_byte(first)..rope.line_to_byte(end))).unwrap_or_default();
+    let mut next = 0;
+    let mut cache = HashMap::new();
+    let mut out = Vec::new();
+    for (row, line) in (first..end).enumerate() {
+        // Only the part that can be seen matters.
+        let src: String = buffer.line(line).chars().take(max_cols).collect();
+        let (txt, map) = display_text(&src, tab);
+        let mut highlight = Highlight { spans: &spans, next: &mut next, theme, cache: &mut cache, font };
+        let runs = highlight.runs(&src, &map, rope.line_to_byte(line), theme.editor.text);
+        let (mut pos, mut col) = (0, 0);
+        for run in runs {
+            let color = gpui::Hsla { a: run.color.a * 0.7, ..run.color };
+            let mut start = None;
+            for ch in txt[pos..pos + run.len].chars() {
+                if ch.is_whitespace() {
+                    if let Some(s) = start.take() {
+                        out.push((row, s, col - s, color));
+                    }
+                } else if start.is_none() {
+                    start = Some(col);
+                }
+                col += 1;
+            }
+            if let Some(s) = start {
+                out.push((row, s, col - s, color));
+            }
+            pos += run.len;
+        }
+    }
+    out
+}
+
 #[derive(Clone)]
 struct ScrollbarGeometry {
     track: Bounds<Pixels>,
@@ -149,6 +223,7 @@ struct DisplayLine {
 struct LayoutSnapshot {
     bounds: Bounds<Pixels>,
     scrollbar: Option<ScrollbarGeometry>,
+    minimap: Option<MinimapGeometry>,
     text_x: Pixels,
     line_height: Pixels,
     lines: Vec<DisplayLine>,
@@ -224,6 +299,8 @@ impl Editor {
             completion: None,
             completion_triggers: Vec::new(),
             scrollbar_grab: None,
+            drag_minimap: false,
+            minimap_cache: None,
             caret: CaretAnim::default(),
         }
     }
@@ -251,6 +328,12 @@ impl Editor {
                 self.hunks = Some((version, hunks));
             }
         }
+    }
+
+    /// Minimap bounds and the text area's right edge from the last frame.
+    #[cfg(test)]
+    pub(crate) fn minimap_for_test(&self) -> Option<Bounds<Pixels>> {
+        self.layout.as_ref().and_then(|l| l.minimap.as_ref()).map(|m| m.bounds)
     }
 
     /// Vertical scroll offset and the scrollbar track from the last frame.
@@ -441,9 +524,25 @@ impl Editor {
         window.focus(&self.focus_handle);
         self.hide_hover(cx);
         self.completion = None;
+        if let Some(mm) = self.layout.as_ref().and_then(|l| l.minimap.clone())
+            && mm.bounds.contains(&ev.position)
+        {
+            // Same as the scrollbar: grab the slider, or centre it on the click.
+            let y = f32::from(ev.position.y);
+            let grab = if mm.slider.contains(&ev.position) {
+                y - f32::from(mm.slider.top())
+            } else {
+                f32::from(mm.slider.size.height) / 2.
+            };
+            self.scrollbar_grab = Some(grab);
+            self.drag_minimap = true;
+            self.drag_scrollbar(ev.position.y, cx);
+            return;
+        }
         if let Some(sb) = self.layout.as_ref().and_then(|l| l.scrollbar.clone())
             && sb.track.contains(&ev.position)
         {
+            self.drag_minimap = false;
             // Grab the thumb where it was clicked; a click on the track
             // centres the thumb there and keeps dragging.
             let y = f32::from(ev.position.y);
@@ -500,12 +599,20 @@ impl Editor {
         }
     }
 
-    /// Moves the scrollbar thumb so the grab point is at `y`.
+    /// Moves the scrollbar thumb (or minimap slider) so the grab point is at `y`.
     fn drag_scrollbar(&mut self, y: Pixels, cx: &mut Context<Self>) {
-        let (Some(grab), Some(sb)) = (self.scrollbar_grab, self.layout.as_ref().and_then(|l| l.scrollbar.clone()))
-        else {
+        let Some(grab) = self.scrollbar_grab else { return };
+        if self.drag_minimap {
+            let Some(mm) = self.layout.as_ref().and_then(|l| l.minimap.clone()) else { return };
+            let top = f32::from(y - mm.bounds.top()) - grab;
+            self.scroll.y = match mm.room {
+                Some(room) if room > 0. => (top / room).clamp(0., 1.) * mm.max_scroll,
+                _ => (top / MINIMAP_LINE_H * mm.line_height).clamp(0., mm.max_scroll),
+            };
+            cx.notify();
             return;
-        };
+        }
+        let Some(sb) = self.layout.as_ref().and_then(|l| l.scrollbar.clone()) else { return };
         let room = f32::from(sb.track.size.height - sb.thumb.size.height);
         if room <= 0. {
             return;
@@ -988,6 +1095,8 @@ pub struct Prepaint {
     scrollbar: Vec<PaintQuad>,
     ruler: Vec<PaintQuad>,
     scrollbar_hitbox: Hitbox,
+    minimap: Vec<PaintQuad>,
+    minimap_hitbox: Option<Hitbox>,
     text_area: Bounds<Pixels>,
     line_height: Pixels,
 }
@@ -1044,7 +1153,20 @@ impl Element for EditorElement {
         let focused = self.editor.read(cx).focus_handle.is_focused(window);
         let track = Bounds::from_corners(point(bounds.right() - px(SCROLLBAR_W), bounds.top()), bounds.bottom_right());
         let scrollbar_hitbox = window.insert_hitbox(track, HitboxBehavior::Normal);
-        let scrollbar_hot = scrollbar_hitbox.is_hovered(window) || self.editor.read(cx).scrollbar_grab.is_some();
+        let (grabbed, on_minimap) = {
+            let e = self.editor.read(cx);
+            (e.scrollbar_grab.is_some(), e.drag_minimap)
+        };
+        let scrollbar_hot = scrollbar_hitbox.is_hovered(window) || (grabbed && !on_minimap);
+        // The minimap sits left of the scrollbar, in editors wide enough for it.
+        let minimap_rect = (es.minimap && f32::from(bounds.size.width) > 480.).then(|| {
+            Bounds::from_corners(
+                point(bounds.right() - px(SCROLLBAR_W + MINIMAP_W), bounds.top()),
+                point(bounds.right() - px(SCROLLBAR_W), bounds.bottom()),
+            )
+        });
+        let minimap_hitbox = minimap_rect.map(|r| window.insert_hitbox(r, HitboxBehavior::Normal));
+        let minimap_hot = minimap_hitbox.as_ref().is_some_and(|h| h.is_hovered(window)) || (grabbed && on_minimap);
         let now = Instant::now();
         let mut caret_moving = false;
 
@@ -1078,7 +1200,9 @@ impl Element for EditorElement {
             } else {
                 px(12.)
             };
-            let text_area = Bounds::from_corners(point(bounds.left() + gutter_w, bounds.top()), bounds.bottom_right());
+            let text_right = minimap_rect.map_or(bounds.right(), |r| r.left());
+            let text_area =
+                Bounds::from_corners(point(bounds.left() + gutter_w, bounds.top()), point(text_right, bounds.bottom()));
             let text_w = f32::from(text_area.size.width);
 
             // Keep the primary cursor in view after edits and movement.
@@ -1446,10 +1570,65 @@ impl Element for EditorElement {
                 ));
             }
 
+            // Minimap: the code in miniature, with a slider over the visible part.
+            let mut minimap = Vec::new();
+            let mut minimap_geometry = None;
+            if let Some(mb) = minimap_rect {
+                let mh = MINIMAP_LINE_H;
+                let cap = ((height / mh).floor() as usize).max(2);
+                let max_scroll = (line_count.saturating_sub(1)) as f32 * lh;
+                let ratio = if max_scroll > 0. { (ed.scroll.y / max_scroll).clamp(0., 1.) } else { 0. };
+                let (mm_first, room) = if line_count > cap {
+                    (((line_count - cap) as f32 * ratio).round() as usize, Some((cap - 1) as f32 * mh))
+                } else {
+                    (0, None)
+                };
+                let count = cap.min(line_count - mm_first);
+                let max_cols = ((MINIMAP_W - 10.) / MINIMAP_CHAR_W) as usize;
+                let key = (buffer.version(), mm_first, count, theme.name.clone());
+                if ed.minimap_cache.as_ref().is_none_or(|c| c.key != key) {
+                    let blocks = minimap_blocks(
+                        buffer,
+                        ed.syntax.as_ref(),
+                        mm_first,
+                        count,
+                        ed.state.tab_size,
+                        max_cols,
+                        &theme,
+                        &font,
+                    );
+                    ed.minimap_cache = Some(MinimapCache { key, blocks });
+                }
+                minimap.push(fill(Bounds::new(mb.origin, size(px(1.), mb.size.height)), c(colors.indent_guide)));
+                let x0 = mb.left() + px(8.);
+                if let Some(cache) = &ed.minimap_cache {
+                    for &(row, col, len, color) in &cache.blocks {
+                        if col >= max_cols {
+                            continue;
+                        }
+                        let w = len.min(max_cols - col) as f32 * MINIMAP_CHAR_W;
+                        let origin = point(x0 + px(col as f32 * MINIMAP_CHAR_W), mb.top() + px(row as f32 * mh));
+                        minimap.push(fill(Bounds::new(origin, size(px(w), px(mh - 1.))), color));
+                    }
+                }
+                let slider_y = mb.top() + px((ed.scroll.y / lh - mm_first as f32) * mh);
+                let slider = Bounds::new(point(mb.left(), slider_y), size(mb.size.width, px(height / lh * mh)));
+                let alpha = if minimap_hot { 0x30 } else { 0x16 };
+                minimap.push(fill(slider, c(scrollbar_color.with_alpha(alpha))));
+                minimap_geometry = Some(MinimapGeometry { bounds: mb, slider, room, max_scroll, line_height: lh });
+            }
+
             if caret_moving {
                 window.request_animation_frame();
             }
-            ed.layout = Some(LayoutSnapshot { bounds, scrollbar: geometry, text_x, line_height, lines });
+            ed.layout = Some(LayoutSnapshot {
+                bounds,
+                scrollbar: geometry,
+                minimap: minimap_geometry,
+                text_x,
+                line_height,
+                lines,
+            });
             ed.painted_focused = focused;
 
             Prepaint {
@@ -1467,6 +1646,8 @@ impl Element for EditorElement {
                 scrollbar,
                 ruler,
                 scrollbar_hitbox,
+                minimap,
+                minimap_hitbox,
                 text_area,
                 line_height,
             }
@@ -1519,6 +1700,14 @@ impl Element for EditorElement {
         for q in p.markers.drain(..) {
             window.paint_quad(q);
         }
+        if let Some(hitbox) = &p.minimap_hitbox {
+            window.with_content_mask(Some(ContentMask { bounds: hitbox.bounds }), |window| {
+                for q in p.minimap.drain(..) {
+                    window.paint_quad(q);
+                }
+            });
+            window.set_cursor_style(CursorStyle::Arrow, hitbox);
+        }
         for q in p.scrollbar.drain(..).chain(p.ruler.drain(..)) {
             window.paint_quad(q);
         }
@@ -1527,7 +1716,11 @@ impl Element for EditorElement {
         // Repaint when the pointer enters or leaves the scrollbar, and keep
         // dragging the thumb even when the pointer leaves the editor.
         let hitbox = p.scrollbar_hitbox.clone();
-        let was_hovered = hitbox.is_hovered(window);
+        let minimap_hitbox = p.minimap_hitbox.clone();
+        let hovered = move |window: &Window| {
+            hitbox.is_hovered(window) || minimap_hitbox.as_ref().is_some_and(|h| h.is_hovered(window))
+        };
+        let was_hovered = hovered(window);
         let editor = self.editor.clone();
         let dragging = editor.read(cx).scrollbar_grab.is_some();
         window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
@@ -1536,7 +1729,7 @@ impl Element for EditorElement {
             }
             if dragging {
                 editor.update(cx, |e, cx| e.drag_scrollbar(ev.position.y, cx));
-            } else if hitbox.is_hovered(window) != was_hovered {
+            } else if hovered(window) != was_hovered {
                 window.refresh();
             }
         });
@@ -1548,6 +1741,22 @@ mod tests {
     use super::{CARET_GLIDE, CaretAnim, display_text};
     use gpui::point;
     use std::time::Instant;
+
+    #[test]
+    fn minimap_blocks_follow_words() {
+        let buffer = ember_text::Buffer::from_text("fn main() {\n\tlet x = 1;\n}");
+        let theme = ember_theme::ember_dark();
+        let font = gpui::font("Consolas");
+        let blocks = super::minimap_blocks(&buffer, None, 0, 3, 4, 80, &theme, &font);
+        let cells: Vec<(usize, usize, usize)> = blocks.iter().map(|&(r, c, l, _)| (r, c, l)).collect();
+        assert_eq!(
+            cells,
+            vec![(0, 0, 2), (0, 3, 6), (0, 10, 1), (1, 4, 3), (1, 8, 1), (1, 10, 1), (1, 12, 2), (2, 0, 1)],
+            "tabs expand to the tab size; blanks split blocks"
+        );
+        let only_first = super::minimap_blocks(&buffer, None, 1, 1, 4, 5, &theme, &font);
+        assert_eq!(only_first.iter().map(|b| (b.0, b.1, b.2)).collect::<Vec<_>>(), vec![(0, 4, 3)], "range and width");
+    }
 
     #[test]
     fn caret_glides_on_moves_but_not_while_typing() {

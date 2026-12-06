@@ -7,6 +7,7 @@
 "cmd.close_editor" = "文件：关闭编辑器"
 "cmd.go_to_file" = "转到文件…"
 "cmd.toggle_sidebar" = "视图：切换侧边栏"
+"cmd.toggle_minimap" = "视图：切换小地图"
 "cmd.next_editor" = "视图：下一个编辑器"
 "cmd.prev_editor" = "视图：上一个编辑器"
 "cmd.color_theme" = "首选项：颜色主题"

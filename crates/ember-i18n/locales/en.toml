@@ -8,6 +8,7 @@
 "cmd.close_editor" = "File: Close Editor"
 "cmd.go_to_file" = "Go to File…"
 "cmd.toggle_sidebar" = "View: Toggle Sidebar"
+"cmd.toggle_minimap" = "View: Toggle Minimap"
 "cmd.next_editor" = "View: Next Editor"
 "cmd.prev_editor" = "View: Previous Editor"
 "cmd.color_theme" = "Preferences: Color Theme"

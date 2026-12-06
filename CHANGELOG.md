@@ -11,6 +11,9 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 - Editor: indent guides, matching-bracket highlight, occurrence highlight for the word or selection
   under the cursor (`editor.occurrence_highlight`), rounded selections, and a smooth caret that
   glides on cursor moves but never while typing (`editor.smooth_caret`).
+- Minimap (`editor.minimap`, on by default; *View: Toggle Minimap*): the file in miniature with syntax
+  colours beside the scrollbar, scrolling in proportion for long files; click or drag the slider to
+  move. Its blocks are cached per text version, so idle repaints (cursor blink) don't recompute them.
 - Scrollbar: drag the thumb or click the track (dragging continues outside the editor); it widens on
   hover. An overview ruler along it marks Git changes, errors and warnings, search matches and the
   cursor across the whole file.

@@ -7,6 +7,7 @@
 "cmd.close_editor" = "Datei: Editor schließen"
 "cmd.go_to_file" = "Gehe zu Datei…"
 "cmd.toggle_sidebar" = "Ansicht: Seitenleiste ein/aus"
+"cmd.toggle_minimap" = "Ansicht: Minimap ein/aus"
 "cmd.next_editor" = "Ansicht: Nächster Editor"
 "cmd.prev_editor" = "Ansicht: Vorheriger Editor"
 "cmd.color_theme" = "Einstellungen: Farbdesign"

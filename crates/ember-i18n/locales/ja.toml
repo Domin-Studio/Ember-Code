@@ -7,6 +7,7 @@
 "cmd.close_editor" = "ファイル: エディターを閉じる"
 "cmd.go_to_file" = "ファイルに移動…"
 "cmd.toggle_sidebar" = "表示: サイドバーの切り替え"
+"cmd.toggle_minimap" = "表示: ミニマップの切り替え"
 "cmd.next_editor" = "表示: 次のエディター"
 "cmd.prev_editor" = "表示: 前のエディター"
 "cmd.color_theme" = "基本設定: 配色テーマ"

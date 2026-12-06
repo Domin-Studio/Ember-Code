@@ -41,7 +41,7 @@ impl Default for EditorSettings {
             smooth_caret: true,
             occurrence_highlight: true,
             word_wrap: false,
-            minimap: false,
+            minimap: true,
         }
     }
 }

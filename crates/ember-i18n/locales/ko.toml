@@ -7,6 +7,7 @@
 "cmd.close_editor" = "파일: 편집기 닫기"
 "cmd.go_to_file" = "파일로 이동…"
 "cmd.toggle_sidebar" = "보기: 사이드바 표시/숨기기"
+"cmd.toggle_minimap" = "보기: 미니맵 표시/숨기기"
 "cmd.next_editor" = "보기: 다음 편집기"
 "cmd.prev_editor" = "보기: 이전 편집기"
 "cmd.color_theme" = "기본 설정: 색 테마"

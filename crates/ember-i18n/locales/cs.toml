@@ -7,6 +7,7 @@
 "cmd.close_editor" = "Soubor: Zavřít editor"
 "cmd.go_to_file" = "Přejít na soubor…"
 "cmd.toggle_sidebar" = "Zobrazení: Zobrazit/skrýt postranní panel"
+"cmd.toggle_minimap" = "Zobrazení: Zobrazit/skrýt minimapu"
 "cmd.next_editor" = "Zobrazení: Další editor"
 "cmd.prev_editor" = "Zobrazení: Předchozí editor"
 "cmd.color_theme" = "Předvolby: Barevný motiv"

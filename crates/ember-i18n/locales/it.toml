@@ -7,6 +7,7 @@
 "cmd.close_editor" = "File: Chiudi editor"
 "cmd.go_to_file" = "Vai al file…"
 "cmd.toggle_sidebar" = "Visualizza: Mostra/nascondi barra laterale"
+"cmd.toggle_minimap" = "Visualizza: Mostra/nascondi minimappa"
 "cmd.next_editor" = "Visualizza: Editor successivo"
 "cmd.prev_editor" = "Visualizza: Editor precedente"
 "cmd.color_theme" = "Preferenze: Tema colori"

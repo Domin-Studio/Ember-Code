@@ -71,6 +71,19 @@ fn dragging_the_scrollbar_scrolls(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn minimap_follows_the_setting(cx: &mut TestAppContext) {
+    let (editor, cx) = editor_window("fn main() {}\n", cx);
+    cx.run_until_parked();
+    let mm = editor.read_with(cx, |e, _| e.minimap_for_test());
+    assert!(mm.is_some(), "on by default in a wide editor");
+
+    cx.update(|_, cx| gpui::BorrowAppContext::update_global::<SettingsState, _>(cx, |s, _| s.0.editor.minimap = false));
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    assert_eq!(editor.read_with(cx, |e, _| e.minimap_for_test()), None);
+}
+
+#[gpui::test]
 fn ctrl_d_renames_all_occurrences(cx: &mut TestAppContext) {
     let (editor, cx) = editor_window("let name = 1;\nprint(name);", cx);
     cx.simulate_keystrokes("right right right right right ctrl-d ctrl-d");
