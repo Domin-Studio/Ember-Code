@@ -42,7 +42,8 @@ Each milestone ships as reviewed pull requests. Nothing is called "supported" un
 - ✅ Project search (Ctrl+Shift+F): parallel, gitignore-aware, regex / case / whole word, streamed results
 - ✅ Project-wide replace (confirmed; open files in-editor, others atomically on disk), include/exclude globs
 - ✅ tree-sitter highlighting with incremental parsing: Rust, Python, JS/JSX, TS/TSX, JSON, TOML, C, C++, C#, Java, Go, Shell, HTML, CSS, YAML
-- ⏳ More grammars (Markdown, PHP, Lua, SQL, Ruby…), language injections (e.g. CSS/JS inside HTML)
+- ✅ More grammars: Markdown (block level), PHP, Lua, Ruby, SQL, XML, Swift
+- ⏳ Language injections (CSS/JS inside HTML, Markdown inline + fenced code), Kotlin, PowerShell, Dockerfile
 - ✅ LSP client: diagnostics (underlines + status-bar counts), hover, go to definition (F12 / Ctrl+Click), completion (Ctrl+Space + trigger characters), format document; servers found on PATH (rust-analyzer, typescript-language-server, pyright, gopls, clangd, vscode-*-language-server)
 - ✅ LSP: references, rename, code actions (with server `workspace/applyEdit`), signature help, incremental sync
 - ⏳ LSP: per-language server settings, document symbols / outline, inlay hints, semantic tokens

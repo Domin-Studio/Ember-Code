@@ -74,6 +74,15 @@ fn build(id: &str) -> Option<Result<Grammar, String>> {
         "yaml" => g("yaml", tree_sitter_yaml::LANGUAGE.into(), &[tree_sitter_yaml::HIGHLIGHTS_QUERY]),
         "java" => g("java", tree_sitter_java::LANGUAGE.into(), &[tree_sitter_java::HIGHLIGHTS_QUERY]),
         "csharp" => g("csharp", tree_sitter_c_sharp::LANGUAGE.into(), &[tree_sitter_c_sharp::HIGHLIGHTS_QUERY]),
+        // Block structure only (headings, code blocks, lists, quotes); inline
+        // emphasis would need the second, injected grammar.
+        "markdown" => g("markdown", tree_sitter_md::LANGUAGE.into(), &[tree_sitter_md::HIGHLIGHT_QUERY_BLOCK]),
+        "php" => g("php", tree_sitter_php::LANGUAGE_PHP.into(), &[tree_sitter_php::HIGHLIGHTS_QUERY]),
+        "lua" => g("lua", tree_sitter_lua::LANGUAGE.into(), &[tree_sitter_lua::HIGHLIGHTS_QUERY]),
+        "ruby" => g("ruby", tree_sitter_ruby::LANGUAGE.into(), &[tree_sitter_ruby::HIGHLIGHTS_QUERY]),
+        "sql" => g("sql", tree_sitter_sequel::LANGUAGE.into(), &[tree_sitter_sequel::HIGHLIGHTS_QUERY]),
+        "xml" => g("xml", tree_sitter_xml::LANGUAGE_XML.into(), &[tree_sitter_xml::XML_HIGHLIGHT_QUERY]),
+        "swift" => g("swift", tree_sitter_swift::LANGUAGE.into(), &[tree_sitter_swift::HIGHLIGHTS_QUERY]),
         _ => None,
     }
 }
@@ -98,6 +107,13 @@ pub const SUPPORTED: &[&str] = &[
     "yaml",
     "java",
     "csharp",
+    "markdown",
+    "php",
+    "lua",
+    "ruby",
+    "sql",
+    "xml",
+    "swift",
 ];
 
 /// The grammar for a language id, compiled on first use and kept for the
@@ -281,6 +297,27 @@ mod tests {
         assert_eq!(name_of(&spans, "\"ember\""), Some("string"));
         let comment = spans.iter().find(|(t, _)| t.starts_with("// hi")).map(|(_, n)| *n);
         assert!(comment.is_some_and(|n| n.starts_with("comment")), "{spans:?}");
+    }
+
+    #[test]
+    fn new_grammars_highlight_their_keywords() {
+        let first = |spans: &[(String, &'static str)], text: &str| {
+            name_of(spans, text).map(|n| n.split('.').next().unwrap().to_string())
+        };
+        let php = spans_of("php", "<?php function greet($name) { return \"hi\"; }");
+        assert_eq!(first(&php, "function").as_deref(), Some("keyword"), "{php:?}");
+        let lua = spans_of("lua", "local function f() return 1 end");
+        assert_eq!(first(&lua, "local").as_deref(), Some("keyword"), "{lua:?}");
+        let ruby = spans_of("ruby", "def greet\n  puts 'hi'\nend");
+        assert_eq!(first(&ruby, "def").as_deref(), Some("keyword"), "{ruby:?}");
+        let sql = spans_of("sql", "SELECT id FROM users WHERE id = 1;");
+        assert!(first(&sql, "SELECT").is_some_and(|n| n == "keyword"), "{sql:?}");
+        let swift = spans_of("swift", "func greet() -> String { return \"hi\" }");
+        assert_eq!(first(&swift, "func").as_deref(), Some("keyword"), "{swift:?}");
+        let md = spans_of("markdown", "# Title\n\n```rust\nlet x = 1;\n```\n");
+        assert!(md.iter().any(|(_, n)| n.starts_with("text.title")), "{md:?}");
+        let xml = spans_of("xml", "<a href=\"x\">t</a>");
+        assert!(xml.iter().any(|(_, n)| n.starts_with("tag")), "{xml:?}");
     }
 
     #[test]
