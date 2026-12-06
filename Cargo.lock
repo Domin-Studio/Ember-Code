@@ -1832,6 +1832,7 @@ name = "ember-plugin-host"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "ed25519-dalek",
  "serde",
  "sha2 0.10.9",
@@ -1933,6 +1934,8 @@ name = "ember-ui"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
+ "ed25519-dalek",
  "ember-core",
  "ember-discord",
  "ember-git",
@@ -1950,6 +1953,7 @@ dependencies = [
  "futures",
  "gpui",
  "ropey",
+ "semver",
  "serde",
  "serde_json",
  "tempfile",

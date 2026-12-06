@@ -5,10 +5,12 @@ mod actions;
 mod assets;
 mod editor;
 mod explorer;
+mod extensions_page;
 mod find;
 mod git;
 mod input;
 mod lsp;
+mod marketplace;
 mod palette;
 mod plugins;
 mod search;
@@ -103,7 +105,7 @@ pub fn run(paths: Vec<PathBuf>) {
                 });
             })
             .ok();
-        // Debug builds only: `EMBER_DEV_OPEN=terminal,replace,diff,settings` opens panels at startup, so
+        // Debug builds only: `EMBER_DEV_OPEN=terminal,replace,diff,settings,extensions` opens panels at startup, so
         // the UI can be checked with screenshots without sending keystrokes.
         #[cfg(debug_assertions)]
         if let Ok(what) = std::env::var("EMBER_DEV_OPEN") {
@@ -114,6 +116,7 @@ pub fn run(paths: Vec<PathBuf>) {
                             "terminal" => window.dispatch_action(Box::new(actions::ToggleTerminal), cx),
                             "replace" => window.dispatch_action(Box::new(actions::ReplaceInFiles), cx),
                             "settings" => window.dispatch_action(Box::new(actions::OpenSettings), cx),
+                            "extensions" => window.dispatch_action(Box::new(actions::ShowExtensions), cx),
                             // After the folder and file have loaded.
                             "diff" => window
                                 .spawn(cx, async move |cx| {

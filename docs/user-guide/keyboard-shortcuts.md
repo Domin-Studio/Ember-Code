@@ -17,6 +17,7 @@ Default shortcuts (Windows and Linux). A keybinding editor is planned; see the r
 | Explorer | `Ctrl+Shift+E` |
 | Toggle Word Wrap | `Alt+Z` |
 | Settings | `Ctrl+,` |
+| Extensions (installed plugins, marketplace) | `Ctrl+Shift+X` |
 | Color Theme | `Ctrl+K Ctrl+T` |
 | Quit | `Ctrl+Q` |
 

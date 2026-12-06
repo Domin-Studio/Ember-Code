@@ -804,8 +804,13 @@ fn git_status_markers_and_commit(cx: &mut TestAppContext) {
 }
 
 /// Pumps the executor until `done` holds (real threads deliver LSP replies).
-fn wait_until(cx: &mut VisualTestContext, mut done: impl FnMut(&mut VisualTestContext) -> bool) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+fn wait_until(cx: &mut VisualTestContext, done: impl FnMut(&mut VisualTestContext) -> bool) {
+    wait_until_for(cx, 10, done)
+}
+
+/// [`wait_until`] with a longer limit, for real processes such as shells.
+fn wait_until_for(cx: &mut VisualTestContext, seconds: u64, mut done: impl FnMut(&mut VisualTestContext) -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
     loop {
         cx.run_until_parked();
         if done(cx) {
@@ -1270,14 +1275,12 @@ fn terminal_output_links_point_at_files_and_addresses(cx: &mut TestAppContext) {
         cx.set_global(SettingsState(settings));
     });
     let dir = tempfile::tempdir().unwrap();
-    std::fs::write(
-        dir.path().join("a.txt"),
-        "1
-2
-3
-",
-    )
-    .unwrap();
+    std::fs::write(dir.path().join("a.txt"), "1\n2\n3\n").unwrap();
+    // Opening the folder reloads settings: pin the quick shell there too
+    // (PowerShell can take longer than the test's patience to start on CI).
+    std::fs::create_dir(dir.path().join(".ember")).unwrap();
+    let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
+    std::fs::write(dir.path().join(".ember/settings.toml"), format!("[terminal]\nshell = \"{shell}\"\n")).unwrap();
     let (ws, cx) = cx.add_window_view(Workspace::new);
     cx.update(|window, cx| window.focus(&ws.focus_handle(cx)));
     cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_folder(dir.path().to_path_buf(), window, cx)));
@@ -1297,7 +1300,7 @@ fn terminal_output_links_point_at_files_and_addresses(cx: &mut TestAppContext) {
             .find(|(_, l)| l.contains("a.txt:3 missing") && !l.contains("echo"))
             .map(|(i, l)| (i, l.to_string()))
     };
-    wait_until(cx, |cx| line(cx).is_some());
+    wait_until_for(cx, 30, |cx| line(cx).is_some());
     let (r, text) = line(cx).unwrap();
     let col = |needle: &str| text[..text.find(needle).unwrap()].chars().count() + 1;
     let target = view.read_with(cx, |v, _| v.link_target_for_test(r, col("a.txt"))).expect("the file link");
@@ -1445,4 +1448,92 @@ fn installing_a_plugin_package_asks_then_adds_its_commands(cx: &mut TestAppConte
     assert!(plugins.path().join("ember.word-count/plugin.wasm").is_file(), "unpacked into the plugins folder");
     let labels: Vec<String> = store.read_with(cx, |s, _| s.commands().into_iter().map(|c| c.label).collect());
     assert_eq!(labels, ["Word Count: Count Words in Active File"]);
+}
+
+/// The word-count example built for wasm32 and packed as a .ember-plugin.
+fn word_count_package() -> Vec<u8> {
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let example = manifest_dir.join("../../sdk/examples/word-count");
+    let target = manifest_dir.join("../../target/plugin-fixtures");
+    let status = std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
+        .args(["build", "--release", "-q", "--target", "wasm32-unknown-unknown", "--manifest-path"])
+        .arg(example.join("Cargo.toml"))
+        .arg("--target-dir")
+        .arg(&target)
+        .status()
+        .unwrap();
+    assert!(status.success(), "needs `rustup target add wasm32-unknown-unknown`");
+    let staging = tempfile::tempdir().unwrap();
+    std::fs::copy(example.join("plugin.toml"), staging.path().join("plugin.toml")).unwrap();
+    std::fs::copy(target.join("wasm32-unknown-unknown/release/word_count.wasm"), staging.path().join("plugin.wasm"))
+        .unwrap();
+    ember_plugin_host::package::pack(staging.path()).unwrap().1
+}
+
+#[gpui::test]
+fn marketplace_installs_verified_packages_and_uninstalls(cx: &mut TestAppContext) {
+    let bytes = word_count_package();
+    let url = "https://github.com/Domin-Studio/Ember-Code-Plugins/releases/download/test/word-count.ember-plugin";
+    let index = crate::marketplace::parse(
+        format!(
+            r#"{{"schema_version": 1, "plugins": [{{"id": "ember.word-count", "name": "Word Count", "publisher": "ember",
+            "description": "Words in the status bar.", "trust": "official", "versions": [{{"version": "0.1.0", "engines": {{}},
+            "download_url": "{url}", "sha256": "{}", "size": {}, "published_at": "2026-12-06T00:00:00Z",
+            "permissions": ["ui.statusbar"]}}]}}]}}"#,
+            ember_plugin_host::package::sha256_hex(&bytes),
+            bytes.len()
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    crate::extensions_page::TEST_REGISTRY.with(|r| *r.borrow_mut() = Some(index));
+    crate::plugins::TEST_DOWNLOADS.lock().unwrap().insert(url.into(), bytes);
+
+    init(cx);
+    let plugins = tempfile::tempdir().unwrap();
+    crate::workspace::TEST_PLUGINS_DIR.with(|d| *d.borrow_mut() = Some(plugins.path().to_path_buf()));
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    cx.update(|window, cx| window.focus(&ws.focus_handle(cx)));
+    cx.simulate_keystrokes("ctrl-shift-x");
+    let page = ws.read_with(cx, |ws, _| ws.extensions_page_for_test()).expect("Extensions tab");
+    assert_eq!(page.read_with(cx, |p, cx| p.counts_for_test(cx)), (0, 1), "nothing installed, one available");
+
+    cx.update(|_, cx| page.update(cx, |p, cx| p.install_for_test("ember.word-count", cx)));
+    wait_until(cx, |cx| cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Allow");
+    let store = ws.read_with(cx, |ws, _| ws.plugins_for_test());
+    wait_until(cx, |cx| !store.read_with(cx, |s, _| s.commands().is_empty()));
+    assert_eq!(page.read_with(cx, |p, cx| p.counts_for_test(cx)).0, 1);
+
+    cx.update(|_, cx| store.update(cx, |s, cx| s.uninstall("ember.word-count", cx)));
+    assert!(store.read_with(cx, |s, _| s.commands().is_empty()), "its commands are gone");
+    assert!(!plugins.path().join("ember.word-count").exists(), "its files are gone");
+    assert_eq!(page.read_with(cx, |p, cx| p.counts_for_test(cx)).0, 0);
+}
+
+#[gpui::test]
+fn marketplace_refuses_packages_that_do_not_match_the_registry(cx: &mut TestAppContext) {
+    let url = "https://github.com/Domin-Studio/Ember-Code-Plugins/releases/download/test/tampered.ember-plugin";
+    let index = crate::marketplace::parse(
+        format!(
+            r#"{{"schema_version": 1, "plugins": [{{"id": "ember.tampered", "name": "Tampered", "publisher": "ember",
+            "description": "d", "trust": "community", "versions": [{{"version": "1.0.0", "engines": {{}},
+            "download_url": "{url}", "sha256": "{}", "size": 8, "published_at": "2026-12-06T00:00:00Z", "permissions": []}}]}}]}}"#,
+            "0".repeat(64)
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    crate::extensions_page::TEST_REGISTRY.with(|r| *r.borrow_mut() = Some(index));
+    crate::plugins::TEST_DOWNLOADS.lock().unwrap().insert(url.into(), b"12345678".to_vec());
+    init(cx);
+    let plugins = tempfile::tempdir().unwrap();
+    crate::workspace::TEST_PLUGINS_DIR.with(|d| *d.borrow_mut() = Some(plugins.path().to_path_buf()));
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    cx.update(|window, cx| window.focus(&ws.focus_handle(cx)));
+    cx.simulate_keystrokes("ctrl-shift-x");
+    let page = ws.read_with(cx, |ws, _| ws.extensions_page_for_test()).unwrap();
+    cx.update(|_, cx| page.update(cx, |p, cx| p.install_for_test("ember.tampered", cx)));
+    wait_until(cx, |cx| ws.read_with(cx, |ws, _| ws.notices_for_test()).iter().any(|n| n.contains("SHA-256")));
+    assert!(!plugins.path().join("ember.tampered").exists(), "nothing was installed");
 }

@@ -278,6 +278,21 @@ pub fn install_from_folder(host: &Host, src: &Path, plugins_dir: &Path) -> Resul
     Ok(Installed { dir: dest, manifest })
 }
 
+/// Public keys (base64 ed25519) whose signatures mark a registry package as
+/// official. Empty until the owner generates the signing key
+/// (`ember-plugin keygen`) and adds its public half here.
+pub const OFFICIAL_SIGNING_KEYS: &[&str] = &[];
+
+pub fn official_keys() -> Vec<ed25519_dalek::VerifyingKey> {
+    use base64::Engine as _;
+    OFFICIAL_SIGNING_KEYS
+        .iter()
+        .filter_map(|k| base64::engine::general_purpose::STANDARD.decode(k).ok())
+        .filter_map(|b| <[u8; 32]>::try_from(b).ok())
+        .filter_map(|b| ed25519_dalek::VerifyingKey::from_bytes(&b).ok())
+        .collect()
+}
+
 /// Installs a `.ember-plugin` package into `plugins_dir/<id>` after checking
 /// that its entry is a valid plugin.
 pub fn install_package(host: &Host, bytes: &[u8], plugins_dir: &Path) -> Result<Installed> {
