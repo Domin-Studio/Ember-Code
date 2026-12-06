@@ -10,6 +10,12 @@ use std::sync::{Arc, Mutex};
 
 pub enum PluginEvent {
     Notice(String, bool),
+    /// A plugin (with `terminal.run`) wants a program in a terminal tab.
+    OpenTerminal {
+        title: String,
+        program: String,
+        args: Vec<String>,
+    },
     /// A plugin wants to run; the user must approve its permissions first.
     NeedsApproval {
         id: String,
@@ -43,6 +49,9 @@ pub struct PluginStore {
     active_file: Option<String>,
     /// Every plugin found on disk (running or not), by id.
     installed: BTreeMap<String, (PathBuf, Manifest)>,
+    /// Discord presences plugins set (by plugin id), and when this session began.
+    presences: BTreeMap<String, (String, ember_discord::Presence)>,
+    session_start: u64,
 }
 
 impl EventEmitter<PluginEvent> for PluginStore {}
@@ -64,6 +73,10 @@ impl PluginStore {
             workspace: None,
             active_file: None,
             installed: BTreeMap::new(),
+            presences: BTreeMap::new(),
+            session_start: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs()),
         };
         store.load_all(cx);
         store
@@ -145,6 +158,14 @@ impl PluginStore {
     /// Compiles, instantiates and activates a plugin on a background thread.
     fn start(&mut self, installed: Installed, cx: &mut Context<Self>) {
         let Some(host) = self.host() else { return };
+        // The plugin's own section of the settings, as text.
+        let config: BTreeMap<String, String> = cx
+            .try_global::<crate::theme::SettingsState>()
+            .and_then(|s| s.0.plugins.get(&installed.manifest.id))
+            .map(|t| {
+                t.iter().map(|(k, v)| (k.clone(), v.as_str().map_or_else(|| v.to_string(), str::to_string))).collect()
+            })
+            .unwrap_or_default();
         let plugins = self.plugins.clone();
         let workspace = self.workspace.clone();
         let active = self.active_file.clone();
@@ -155,7 +176,7 @@ impl PluginStore {
                     let entry = m.entry.clone().ok_or_else(|| format!("{} has no code to run", m.name))?;
                     let wasm = std::fs::read(installed.dir.join(&entry)).map_err(|e| format!("{}: {e}", m.name))?;
                     let granted: HashSet<String> = m.permissions.iter().cloned().collect();
-                    let mut p = host.load(m, &wasm, granted, workspace).map_err(|e| e.to_string())?;
+                    let mut p = host.load(m, &wasm, granted, workspace, config).map_err(|e| e.to_string())?;
                     let mut effects = p.activate().map_err(|e| e.to_string())?;
                     effects.extend(p.set_active_file(active).map_err(|e| e.to_string())?);
                     plugins.lock().unwrap_or_else(|e| e.into_inner()).push(p);
@@ -177,9 +198,49 @@ impl PluginStore {
                 Effect::Notice { message, is_error } => cx.emit(PluginEvent::Notice(message, is_error)),
                 Effect::Log(line) => log_line(&line),
                 Effect::Status(_) => {}
+                Effect::OpenTerminal { title, program, args } => {
+                    cx.emit(PluginEvent::OpenTerminal { title, program, args })
+                }
+                Effect::Discord { plugin, client_id, activity } => self.set_presence(plugin, client_id, activity),
             }
         }
         cx.notify();
+    }
+
+    /// Shows (or clears) a plugin's Discord presence through the local Discord app.
+    fn set_presence(&mut self, plugin: String, client_id: String, activity: Option<(String, String)>) {
+        let Some((details, state)) = activity else {
+            self.presences.remove(&plugin); // dropping it clears the presence
+            return;
+        };
+        if self.presences.get(&plugin).is_none_or(|(id, _)| *id != client_id) {
+            // Tests never talk to a Discord app that may be running on the machine.
+            let p = if cfg!(test) {
+                ember_discord::Presence::detached()
+            } else {
+                ember_discord::Presence::start(client_id.clone())
+            };
+            self.presences.insert(plugin.clone(), (client_id, p));
+        }
+        if let Some((_, p)) = self.presences.get(&plugin) {
+            p.update(Some(ember_discord::Activity {
+                details,
+                state,
+                start: self.session_start,
+                large_image: "ember-code".into(),
+                large_text: "Ember Code".into(),
+            }));
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn apply_for_test(&mut self, effects: Vec<Effect>, cx: &mut Context<Self>) {
+        self.apply(effects, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn presences_for_test(&self) -> Vec<(String, String)> {
+        self.presences.iter().map(|(p, (id, _))| (p.clone(), id.clone())).collect()
     }
 
     /// Runs `f` on every plugin in the background, then applies the effects.
@@ -277,6 +338,7 @@ impl PluginStore {
         if self.approvals.remove(id).is_some() {
             self.save_approvals();
         }
+        self.presences.remove(id);
         if let Some((dir, manifest)) = self.installed.remove(id) {
             match std::fs::remove_dir_all(&dir) {
                 Ok(()) => cx.emit(PluginEvent::Notice(tf("plugins.uninstalled", &[("name", &manifest.name)]), false)),

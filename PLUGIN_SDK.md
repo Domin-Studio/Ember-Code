@@ -1,6 +1,6 @@
 # Plugin SDK
 
-> **Status: plugin API 0.1, the `ember-plugin` tool and `.ember-plugin` packages work.** Plugins load, ask for permission, add palette commands and status-bar text, and read files in the open folder. Panels, settings, HTTP, secrets and the marketplace UI come next (see the roadmap).
+> **Status: plugin API 0.2, the `ember-plugin` tool and `.ember-plugin` packages work.** Plugins load, ask for permission, add palette commands and status-bar text, read files in the open folder and their own settings, show a Discord presence and start programs in a terminal tab. Panels, HTTP and secrets come next (see the roadmap). Plugins built for API 0.1 still load.
 
 Plugins are **WebAssembly components** implementing the `ember:plugin` WIT world in [`sdk/wit/ember-plugin.wit`](sdk/wit/ember-plugin.wit) ([ADR-0002](docs/adr/0002-plugin-runtime-wasm.md)).
 
@@ -10,7 +10,7 @@ Plugins are **WebAssembly components** implementing the `ember:plugin` WIT world
 - **File access** (`workspace.read`) is confined to the open folder: absolute paths, `..` and symlinks pointing outside are rejected.
 - **Limits:** 64 MB of memory per plugin and a fuel budget per call. A runaway plugin is stopped with an error instead of freezing Ember Code. Plugin code runs on a background thread.
 
-## API 0.1
+## API 0.2
 | Host function | Permission |
 |---|---|
 | `log(message)` | none |
@@ -18,6 +18,16 @@ Plugins are **WebAssembly components** implementing the `ember:plugin` WIT world
 | `set-status(text)` | `ui.statusbar` |
 | `active-file() -> option<string>` | `workspace.read` |
 | `read-file(path) -> result<string, string>` | `workspace.read` |
+
+New in 0.2, the `integrations` interface:
+
+| Host function | Permission |
+|---|---|
+| `get-config(key) -> option<string>` | none: the plugin's own `[plugins."<id>"]` table in `settings.toml` |
+| `workspace-name() -> option<string>` | `workspace.read` |
+| `discord-set-activity(client-id, details, state)` | `ipc:discord`; the host talks to the local Discord app, the plugin never sees the socket. `client-id` is the numeric application ID; texts are cut to 128 characters |
+| `discord-clear()` | `ipc:discord` |
+| `open-terminal(title, program, args)` | `terminal.run`; opens a terminal tab running `program` (looked up on PATH; `.cmd`/`.bat` run through `cmd.exe`). The user sees the tab and the program |
 
 | Plugin export | Called |
 |---|---|

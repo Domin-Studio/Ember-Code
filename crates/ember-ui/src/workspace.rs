@@ -101,9 +101,6 @@ pub struct Workspace {
     rename_target: Option<(Entity<Editor>, usize)>,
     /// Pending inline-blame lookup (replaced on every cursor move).
     blame_task: Option<Task<()>>,
-    /// Discord Rich Presence while enabled (with the client id it uses).
-    presence: Option<(String, ember_discord::Presence)>,
-    session_start: u64,
     debug: Entity<crate::debug::DebugModel>,
     debug_panel: Entity<crate::debug::DebugPanel>,
     /// Where execution is stopped (1-based line), while debugging.
@@ -233,6 +230,9 @@ impl Workspace {
         let plugins = cx.new(|cx| PluginStore::new(plugins_dir, cx));
         let plugins_sub = cx.subscribe_in(&plugins, window, |this, store, ev: &PluginEvent, window, cx| match ev {
             PluginEvent::Notice(msg, is_error) => this.notify(msg.clone(), *is_error, cx),
+            PluginEvent::OpenTerminal { title, program, args } => {
+                this.open_plugin_terminal(&title.clone(), &program.clone(), &args.clone(), window, cx)
+            }
             PluginEvent::NeedsApproval { id, name, permissions } => {
                 let detail = if permissions.is_empty() {
                     t("prompt.plugin_no_permissions").to_string()
@@ -259,7 +259,7 @@ impl Workspace {
         let updates_notice =
             cx.subscribe(&updates, |this, _, n: &UpdatesNotice, cx| this.notify(n.message.clone(), n.is_error, cx));
         let updates_changed = cx.observe(&updates, |_, _, cx| cx.notify());
-        let mut this = Self {
+        Self {
             root: None,
             explorer,
             search,
@@ -288,10 +288,6 @@ impl Workspace {
             active_page: None,
             task_choices: Vec::new(),
             last_task: None,
-            presence: None,
-            session_start: std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_secs()),
             theme_before_preview: None,
             files: None,
             files_task: None,
@@ -321,9 +317,7 @@ impl Workspace {
                 updates_notice,
                 updates_changed,
             ],
-        };
-        this.sync_presence(cx);
-        this
+        }
     }
 
     // ------------------------------------------------------------ notices
@@ -389,7 +383,6 @@ impl Workspace {
         for e in errors {
             self.notify(e.to_string(), true, cx);
         }
-        self.sync_presence(cx);
     }
 
     fn index_files(&mut self, cx: &mut Context<Self>) {
@@ -1101,12 +1094,18 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Runs the user's installed Claude Code (Anthropic's own app) in a
-    /// terminal tab. Sign-in with a Claude account happens inside it, so
-    /// Ember Code never handles Claude credentials.
-    fn on_open_claude_code(&mut self, _: &OpenClaudeCode, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(profile) = claude_code_profile() else {
-            self.notify(t("claude.not_installed"), false, cx);
+    /// A plugin with `terminal.run` asked for a program in a terminal tab
+    /// (e.g. the Claude Code plugin starting Anthropic's `claude`).
+    fn open_plugin_terminal(
+        &mut self,
+        title: &str,
+        program: &str,
+        args: &[String],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(profile) = program_profile(title, program, args) else {
+            self.notify(tf("plugins.program_missing", &[("program", &program)]), false, cx);
             return;
         };
         let panel = self.terminal_panel(window, cx);
@@ -1292,7 +1291,6 @@ impl Workspace {
                     let _ = this;
                     cx.refresh_windows(); // labels are looked up while rendering
                 }
-                SettingsPageEvent::Changed("discord", _) => this.sync_presence(cx),
                 SettingsPageEvent::Changed(..) => {}
             });
             self.settings_page = Some((page, sub));
@@ -1404,61 +1402,7 @@ impl Workspace {
         self.active_editor().cloned()
     }
 
-    /// Starts, stops or restarts Discord Rich Presence to match the settings.
-    pub(crate) fn sync_presence(&mut self, cx: &App) {
-        let s = &cx.settings().discord;
-        let want = (s.enabled && !s.client_id.trim().is_empty()).then(|| s.client_id.trim().to_string());
-        match (&self.presence, want) {
-            (Some((id, _)), Some(want)) if *id == want => {}
-            (_, Some(id)) => {
-                // Tests never talk to a Discord app that may be running on the machine.
-                let p = if cfg!(test) {
-                    ember_discord::Presence::detached()
-                } else {
-                    ember_discord::Presence::start(id.clone())
-                };
-                self.presence = Some((id, p));
-            }
-            (_, None) => self.presence = None, // dropping it clears the presence
-        }
-        self.update_presence(cx);
-    }
-
-    /// What Discord shows: only what the privacy settings allow.
-    fn presence_activity(&self, cx: &App) -> ember_discord::Activity {
-        let s = &cx.settings().discord;
-        let file = self.active_editor().and_then(|e| e.read(cx).path().map(Path::to_path_buf));
-        let details = match file.as_ref().and_then(|p| p.file_name()) {
-            Some(name) if s.show_file_name => tf("discord.editing_file", &[("name", &name.to_string_lossy())]),
-            Some(_) => t("discord.editing").to_string(),
-            None => t("discord.idle").to_string(),
-        };
-        let state = match &self.root {
-            Some(r) if s.show_project => tf("discord.in_project", &[("name", &r.name())]),
-            _ => String::new(),
-        };
-        ember_discord::Activity {
-            details,
-            state,
-            start: self.session_start,
-            large_image: "ember-code".into(),
-            large_text: "Ember Code".into(),
-        }
-    }
-
-    fn update_presence(&self, cx: &App) {
-        if let Some((_, p)) = &self.presence {
-            p.update(Some(self.presence_activity(cx)));
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn presence_for_test(&self, cx: &App) -> (bool, ember_discord::Activity) {
-        (self.presence.is_some(), self.presence_activity(cx))
-    }
-
     fn update_title(&self, window: &mut Window, cx: &App) {
-        self.update_presence(cx);
         let mut parts = Vec::new();
         if let Some(page) = self.active_page {
             parts.push(Self::page_title(page).to_string());
@@ -2719,16 +2663,23 @@ impl Workspace {
     }
 }
 
-/// How to start Claude Code, if it's installed. npm installs a `.cmd`
-/// script on Windows, which has to run through `cmd.exe`.
-fn claude_code_profile() -> Option<ember_terminal::Profile> {
-    let exe = ember_lsp::find_executable("claude")?;
+/// How to start `program` (looked up on PATH unless it's a path). npm and
+/// others install `.cmd` scripts on Windows, which run through `cmd.exe`.
+pub(crate) fn program_profile(title: &str, program: &str, args: &[String]) -> Option<ember_terminal::Profile> {
+    let exe = if Path::new(program).is_absolute() {
+        Some(PathBuf::from(program))
+    } else {
+        ember_lsp::find_executable(program)
+    }?;
     let path = exe.to_string_lossy().into_owned();
     let is_script = exe.extension().is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
     Some(if is_script {
-        ember_terminal::Profile::new("Claude Code", "cmd.exe", &["/d", "/c", &path])
+        let mut all = vec!["/d", "/c", path.as_str()];
+        all.extend(args);
+        ember_terminal::Profile::new(title, "cmd.exe", &all)
     } else {
-        ember_terminal::Profile::new("Claude Code", &path, &[])
+        ember_terminal::Profile::new(title, &path, &args)
     })
 }
 
@@ -2884,7 +2835,6 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_git_stash_pop))
             .on_action(cx.listener(Self::on_git_refresh))
             .on_action(cx.listener(Self::on_new_terminal))
-            .on_action(cx.listener(Self::on_open_claude_code))
             .on_action(cx.listener(Self::on_kill_terminal))
             .on_action(cx.listener(Self::on_find_next))
             .on_action(cx.listener(Self::on_find_prev))

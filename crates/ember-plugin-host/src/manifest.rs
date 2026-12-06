@@ -2,8 +2,11 @@
 
 use serde::Deserialize;
 
-/// The WIT API version this host implements.
-pub const PLUGIN_API: &str = "0.1";
+/// The newest plugin API this host implements (new plugins target it).
+pub const PLUGIN_API: &str = "0.2";
+/// Every API version this host can run: 0.2 only added the `integrations`
+/// interface, so 0.1 plugins keep working.
+pub const SUPPORTED_APIS: &[&str] = &["0.1", "0.2"];
 
 /// Every permission a manifest may request (same list as the schema).
 const PERMISSIONS: &[&str] = &[
@@ -60,10 +63,12 @@ impl Manifest {
         if !valid_id {
             return Err(format!("invalid id \"{}\" (expected publisher.name in lowercase)", self.id));
         }
-        if self.engines.plugin_api != PLUGIN_API {
+        if !SUPPORTED_APIS.contains(&self.engines.plugin_api.as_str()) {
             return Err(format!(
-                "{} needs plugin API {}, but this version of Ember Code provides {PLUGIN_API}",
-                self.name, self.engines.plugin_api
+                "{} needs plugin API {}, but this version of Ember Code provides {}",
+                self.name,
+                self.engines.plugin_api,
+                SUPPORTED_APIS.join(" and ")
             ));
         }
         for p in &self.permissions {

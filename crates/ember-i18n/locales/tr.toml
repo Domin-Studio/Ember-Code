@@ -199,8 +199,6 @@
 "plugins.install_failed" = "Eklenti yüklenemedi: {error}"
 "plugins.install_title" = "Eklenti Yükle"
 
-"cmd.claude_code" = "Claude: Claude Code'u Aç"
-"claude.not_installed" = "Claude Code yüklü değil. claude.com/claude-code adresinden yükleyin, ardından bu komutu yeniden çalıştırıp Claude hesabınızla oturum açın."
 "welcome.recent" = "Son açılanlar"
 
 "tip.explorer" = "Gezgin"
@@ -322,19 +320,6 @@
 "palette.tasks" = "Çalıştırılacak görevi seçin"
 "tasks.none" = "Görev bulunamadı. Kendi görevlerinizi .ember/tasks.toml dosyasına ekleyin."
 
-"settings.section.discord" = "Discord"
-"settings.discord.enabled" = "Rich Presence"
-"settings.discord.enabled.desc" = "Discord'da Ember Code kullandığınızı göster. Varsayılan olarak kapalı; Discord uygulamasının açık olması gerekir."
-"settings.discord.client_id" = "Uygulama Kimliği"
-"settings.discord.client_id.desc" = "Discord Developer Portal'dan (bkz. docs/user-guide/discord.md)."
-"settings.discord.show_file_name" = "Dosya adını göster"
-"settings.discord.show_file_name.desc" = "Düzenlenen dosyanın adını göster (aksi halde yalnızca “Düzenliyor”)."
-"settings.discord.show_project" = "Proje adını göster"
-"settings.discord.show_project.desc" = "Açık klasörün adını göster."
-"discord.editing" = "Düzenliyor"
-"discord.editing_file" = "{name} düzenleniyor"
-"discord.in_project" = "{name} içinde"
-"discord.idle" = "Boşta"
 
 "cmd.plugin_install_package" = "Eklentiler: Paket Dosyasından Yükle…"
 "cmd.plugin_install_url" = "Eklentiler: URL'den Yükle…"
@@ -368,6 +353,7 @@
 "cmd.show_extensions" = "Görünüm: Uzantılar"
 "plugins.uninstalled" = "{name} kaldırıldı."
 "plugins.installed_official" = "{name} yüklendi (resmî, imza doğrulandı)."
+"plugins.program_missing" = "{program} yüklü değil veya PATH içinde değil. Yükleyin ve komutu yeniden çalıştırın."
 
 "debug.title" = "ÇALIŞTIR VE HATA AYIKLA"
 "debug.configurations" = "YAPILANDIRMALAR"

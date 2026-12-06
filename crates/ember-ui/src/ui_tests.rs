@@ -1048,17 +1048,22 @@ fn display_language_switches_the_ui(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn open_claude_code_explains_how_to_install_when_missing(cx: &mut TestAppContext) {
+fn plugin_terminal_requests_explain_a_missing_program(cx: &mut TestAppContext) {
     init(cx);
+    let plugins = tempfile::tempdir().unwrap();
+    crate::workspace::TEST_PLUGINS_DIR.with(|d| *d.borrow_mut() = Some(plugins.path().to_path_buf()));
     let (ws, cx) = cx.add_window_view(Workspace::new);
-    cx.update(|window, cx| window.focus(&ws.focus_handle(cx)));
-    if ember_lsp::find_executable("claude").is_some() {
-        return; // installed on this machine: the command opens it instead
-    }
-    cx.dispatch_action(actions::OpenClaudeCode);
+    let store = ws.read_with(cx, |ws, _| ws.plugins_for_test());
+    let effect = ember_plugin_host::Effect::OpenTerminal {
+        title: "Tool".into(),
+        program: "ember-no-such-program-xyz".into(),
+        args: vec![],
+    };
+    cx.update(|_, cx| store.update(cx, |s, cx| s.apply_for_test(vec![effect], cx)));
+    cx.run_until_parked();
     let notices = ws.read_with(cx, |ws, _| ws.notices_for_test());
-    assert!(notices.iter().any(|n| n.contains("claude.com/claude-code")), "{notices:?}");
-    assert!(ws.read_with(cx, |ws, _| ws.terminal_for_test()).is_none(), "no terminal without Claude Code");
+    assert!(notices.iter().any(|n| n.contains("ember-no-such-program-xyz")), "{notices:?}");
+    assert!(ws.read_with(cx, |ws, _| ws.terminal_for_test()).is_none(), "no terminal for a missing program");
 }
 
 #[gpui::test]
@@ -1207,7 +1212,7 @@ fn settings_page_changes_apply_at_once(cx: &mut TestAppContext) {
     cx.update(|window, cx| window.focus(&ws.focus_handle(cx)));
     cx.simulate_keystrokes("ctrl-,");
     let page = ws.read_with(cx, |ws, _| ws.settings_page_for_test()).expect("settings tab is shown");
-    assert_eq!(page.read_with(cx, |p, cx| p.visible_for_test(cx)), 29);
+    assert_eq!(page.read_with(cx, |p, cx| p.visible_for_test(cx)), 25);
 
     // Search narrows the list (labels, descriptions and keys).
     cx.update(|_, cx| page.update(cx, |p, cx| p.set_search_for_test("minimap", cx)));
@@ -1374,41 +1379,32 @@ fn run_task_types_the_command_into_a_new_terminal(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn discord_presence_is_off_by_default_and_private(cx: &mut TestAppContext) {
+fn plugin_discord_presence_follows_its_requests_and_uninstall(cx: &mut TestAppContext) {
+    use ember_plugin_host::Effect;
     init(cx);
-    let dir = tempfile::tempdir().unwrap();
-    let folder = dir.path().join("secret-project");
-    std::fs::create_dir(&folder).unwrap();
-    std::fs::write(folder.join("plans.txt"), "x").unwrap();
+    let plugins = tempfile::tempdir().unwrap();
+    crate::workspace::TEST_PLUGINS_DIR.with(|d| *d.borrow_mut() = Some(plugins.path().to_path_buf()));
     let (ws, cx) = cx.add_window_view(Workspace::new);
-    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_folder(folder.clone(), window, cx)));
-    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(folder.join("plans.txt"), window, cx)));
-    cx.run_until_parked();
-    let state = |cx: &mut VisualTestContext| ws.read_with(cx, |ws, cx| ws.presence_for_test(cx));
-    assert!(!state(cx).0, "nothing runs until it is switched on");
-
-    let set = |cx: &mut VisualTestContext, f: &dyn Fn(&mut ember_settings::DiscordSettings)| {
-        cx.update(|_, cx| {
-            let mut s = crate::theme::ActiveTheme::settings(&*cx).clone();
-            f(&mut s.discord);
-            cx.set_global(SettingsState(s));
-        });
-        cx.update(|_, cx| ws.update(cx, |ws, cx| ws.sync_presence(cx)));
+    let store = ws.read_with(cx, |ws, _| ws.plugins_for_test());
+    let apply = |cx: &mut VisualTestContext, e: Effect| {
+        cx.update(|_, cx| store.update(cx, |s, cx| s.apply_for_test(vec![e], cx)))
     };
-    set(cx, &|d| d.enabled = true);
-    assert!(!state(cx).0, "no application id: still off");
-    set(cx, &|d| d.client_id = "1234".into());
-    let (on, activity) = state(cx);
-    assert!(on);
-    assert_eq!((activity.details.as_str(), activity.state.as_str()), ("Editing", ""), "no names by default");
-    set(cx, &|d| {
-        d.show_file_name = true;
-        d.show_project = true;
-    });
-    let (_, activity) = state(cx);
-    assert_eq!((activity.details.as_str(), activity.state.as_str()), ("Editing plans.txt", "in secret-project"));
-    set(cx, &|d| d.enabled = false);
-    assert!(!state(cx).0, "switching it off stops it");
+    let presences = |cx: &mut VisualTestContext| store.read_with(cx, |s, _| s.presences_for_test());
+    let set = |id: &str| Effect::Discord {
+        plugin: "ember.discord-presence".into(),
+        client_id: id.into(),
+        activity: Some(("Editing".into(), String::new())),
+    };
+    assert!(presences(cx).is_empty(), "nothing runs until a plugin asks");
+    apply(cx, set("1234"));
+    assert_eq!(presences(cx), [("ember.discord-presence".to_string(), "1234".to_string())]);
+    apply(cx, set("5678"));
+    assert_eq!(presences(cx), [("ember.discord-presence".to_string(), "5678".to_string())], "a new id restarts it");
+    apply(cx, Effect::Discord { plugin: "ember.discord-presence".into(), client_id: "5678".into(), activity: None });
+    assert!(presences(cx).is_empty(), "clearing stops it");
+    apply(cx, set("1234"));
+    cx.update(|_, cx| store.update(cx, |s, cx| s.uninstall("ember.discord-presence", cx)));
+    assert!(presences(cx).is_empty(), "uninstalling stops it");
 }
 
 #[gpui::test]
@@ -1594,4 +1590,18 @@ fn debugging_breakpoints_stepping_variables_and_console(cx: &mut TestAppContext)
     wait_until(cx, |cx| debug.read_with(cx, |d, _| d.state == crate::debug::State::Idle));
     assert_eq!(editor.read_with(cx, |e, _| e.debug_marks_for_test()), (vec![2], None), "breakpoints stay");
     assert!(debug.read_with(cx, |d, _| d.console.iter().any(|(_, t)| t.contains("code 0"))));
+}
+
+#[test]
+fn plugin_programs_run_scripts_through_cmd() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("tool.cmd");
+    std::fs::write(&script, "@echo off\n").unwrap();
+    let path = script.to_string_lossy().into_owned();
+    let p = crate::workspace::program_profile("Tool", &path, &["--flag".into()]).unwrap();
+    assert_eq!((p.name.as_str(), p.program.as_str()), ("Tool", "cmd.exe"));
+    assert_eq!(p.args, ["/d", "/c", path.as_str(), "--flag"]);
+    let exe = dir.path().join("tool.exe");
+    let p = crate::workspace::program_profile("Tool", &exe.to_string_lossy(), &["x".into()]).unwrap();
+    assert_eq!((p.program.as_str(), p.args.as_slice()), (&*exe.to_string_lossy(), &["x".to_string()][..]));
 }

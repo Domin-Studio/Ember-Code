@@ -10,10 +10,10 @@
 mod manifest;
 pub mod package;
 
-pub use manifest::{Engines, Manifest, PLUGIN_API};
+pub use manifest::{Engines, Manifest, PLUGIN_API, SUPPORTED_APIS};
 
 use anyhow::{Context as _, Result, anyhow};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use wasmtime::component::{Component as WasmComponent, HasSelf, Linker};
 use wasmtime::{Config, Engine, Store, StoreLimits, StoreLimitsBuilder};
@@ -36,12 +36,32 @@ const MAX_READ: u64 = 4 << 20;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Effect {
     Log(String),
-    Notice { message: String, is_error: bool },
+    Notice {
+        message: String,
+        is_error: bool,
+    },
     Status(String),
+    /// Set (`Some(details, state)`) or clear (`None`) this plugin's Discord presence.
+    Discord {
+        plugin: String,
+        client_id: String,
+        activity: Option<(String, String)>,
+    },
+    /// Open a terminal tab running a program.
+    OpenTerminal {
+        title: String,
+        program: String,
+        args: Vec<String>,
+    },
 }
 
 pub struct State {
+    plugin_id: String,
     granted: HashSet<String>,
+    /// This plugin's own settings (`[plugins."<id>"]`), as text.
+    config: BTreeMap<String, String>,
+    /// The Discord application last used, so `discord-clear` knows it.
+    discord_client: Option<String>,
     workspace: Option<PathBuf>,
     active_file: Option<String>,
     effects: Vec<Effect>,
@@ -110,6 +130,55 @@ impl ember::plugin::host::Host for State {
     }
 }
 
+impl ember::plugin::integrations::Host for State {
+    fn discord_set_activity(&mut self, client_id: String, details: String, state: String) -> Result<(), String> {
+        if !self.allowed("ipc:discord", "discord-set-activity") {
+            return Err("permission \"ipc:discord\" not granted".into());
+        }
+        if client_id.is_empty() || client_id.len() > 32 || !client_id.chars().all(|c| c.is_ascii_digit()) {
+            return Err("the Discord application id is a number from the Discord Developer Portal".into());
+        }
+        let clip = |s: String| s.chars().take(128).collect::<String>();
+        self.discord_client = Some(client_id.clone());
+        self.effects.push(Effect::Discord {
+            plugin: self.plugin_id.clone(),
+            client_id,
+            activity: Some((clip(details), clip(state))),
+        });
+        Ok(())
+    }
+
+    fn discord_clear(&mut self) {
+        if self.allowed("ipc:discord", "discord-clear")
+            && let Some(client_id) = self.discord_client.clone()
+        {
+            self.effects.push(Effect::Discord { plugin: self.plugin_id.clone(), client_id, activity: None });
+        }
+    }
+
+    fn open_terminal(&mut self, title: String, program: String, args: Vec<String>) -> Result<(), String> {
+        if !self.allowed("terminal.run", "open-terminal") {
+            return Err("permission \"terminal.run\" not granted".into());
+        }
+        if program.trim().is_empty() {
+            return Err("no program given".into());
+        }
+        self.effects.push(Effect::OpenTerminal { title: title.chars().take(60).collect(), program, args });
+        Ok(())
+    }
+
+    fn get_config(&mut self, key: String) -> Option<String> {
+        self.config.get(&key).cloned()
+    }
+
+    fn workspace_name(&mut self) -> Option<String> {
+        if !self.allowed("workspace.read", "workspace-name") {
+            return None;
+        }
+        self.workspace.as_ref()?.file_name().map(|n| n.to_string_lossy().into_owned())
+    }
+}
+
 /// Accepts a component, or a core module built with `wit-bindgen` (which
 /// embeds the component type), and returns component bytes.
 pub fn componentize(wasm: &[u8]) -> Result<Vec<u8>> {
@@ -149,20 +218,29 @@ impl Host {
         let component = WasmComponent::new(&self.engine, componentize(wasm)?)?;
         let ty = component.component_type();
         let exported = ty.exports(&self.engine).any(|(name, _)| name == "ember:plugin/plugin@0.1.0");
-        if exported { Ok(()) } else { Err(anyhow!("this isn't an Ember Code plugin (plugin API {PLUGIN_API})")) }
+        if exported {
+            Ok(())
+        } else {
+            Err(anyhow!("this isn't an Ember Code plugin (plugin API {})", SUPPORTED_APIS.join(" / ")))
+        }
     }
 
-    /// Compiles and instantiates a plugin. `granted`: the permissions the user approved.
+    /// Compiles and instantiates a plugin. `granted`: the permissions the user
+    /// approved; `config`: the plugin's own settings.
     pub fn load(
         &self,
         manifest: Manifest,
         wasm: &[u8],
         granted: HashSet<String>,
         workspace: Option<PathBuf>,
+        config: BTreeMap<String, String>,
     ) -> Result<Plugin> {
         let component = WasmComponent::new(&self.engine, componentize(wasm)?)?;
         let state = State {
+            plugin_id: manifest.id.clone(),
             granted,
+            config,
+            discord_client: None,
             workspace,
             active_file: None,
             effects: Vec::new(),
@@ -214,9 +292,12 @@ impl Plugin {
     }
 
     pub fn activate(&mut self) -> Result<Vec<Effect>> {
-        let (commands, effects) = self.call(|b, s| b.ember_plugin_plugin().call_activate(s))?;
-        let allowed = self.store.data_mut().allowed("ui.commands", "commands");
+        let (commands, mut effects) = self.call(|b, s| b.ember_plugin_plugin().call_activate(s))?;
+        // Only a plugin that offers commands needs `ui.commands`.
+        let allowed = commands.is_empty() || self.store.data_mut().allowed("ui.commands", "commands");
         self.commands = if allowed { commands.into_iter().map(|c| (c.id, c.title)).collect() } else { Vec::new() };
+        // A refusal is reported with this call, not the next one.
+        effects.append(&mut self.store.data_mut().effects);
         Ok(effects)
     }
 

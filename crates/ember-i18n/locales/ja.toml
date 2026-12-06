@@ -199,8 +199,6 @@
 "plugins.install_failed" = "プラグインをインストールできませんでした: {error}"
 "plugins.install_title" = "プラグインのインストール"
 
-"cmd.claude_code" = "Claude: Claude Code を開く"
-"claude.not_installed" = "Claude Code がインストールされていません。claude.com/claude-code からインストールし、このコマンドをもう一度実行して Claude アカウントでサインインしてください。"
 "welcome.recent" = "最近使用した項目"
 
 "tip.explorer" = "エクスプローラー"
@@ -322,19 +320,6 @@
 "palette.tasks" = "実行するタスクを選択"
 "tasks.none" = "タスクが見つかりません。.ember/tasks.toml に独自のタスクを追加してください。"
 
-"settings.section.discord" = "Discord"
-"settings.discord.enabled" = "Rich Presence"
-"settings.discord.enabled.desc" = "Ember Code を使用中であることを Discord に表示します。既定ではオフ。Discord アプリの起動が必要です。"
-"settings.discord.client_id" = "アプリケーション ID"
-"settings.discord.client_id.desc" = "Discord Developer Portal で取得します (docs/user-guide/discord.md を参照)。"
-"settings.discord.show_file_name" = "ファイル名を表示"
-"settings.discord.show_file_name.desc" = "編集中のファイル名を表示します (オフの場合は「編集中」のみ)。"
-"settings.discord.show_project" = "プロジェクト名を表示"
-"settings.discord.show_project.desc" = "開いているフォルダー名を表示します。"
-"discord.editing" = "編集中"
-"discord.editing_file" = "{name} を編集中"
-"discord.in_project" = "{name} 内"
-"discord.idle" = "アイドル"
 
 "cmd.plugin_install_package" = "プラグイン: パッケージ ファイルからインストール…"
 "cmd.plugin_install_url" = "プラグイン: URL からインストール…"
@@ -368,6 +353,7 @@
 "cmd.show_extensions" = "表示: 拡張機能"
 "plugins.uninstalled" = "{name} をアンインストールしました。"
 "plugins.installed_official" = "{name} をインストールしました (公式、署名を確認済み)。"
+"plugins.program_missing" = "{program} がインストールされていないか、PATH にありません。インストールしてから、もう一度コマンドを実行してください。"
 
 "debug.title" = "実行とデバッグ"
 "debug.configurations" = "構成"
