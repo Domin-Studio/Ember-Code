@@ -24,6 +24,11 @@ fn word_count() -> &'static [u8] {
     W.get_or_init(|| build("../../sdk/examples/word-count", "word_count.wasm"))
 }
 
+fn integrations() -> &'static [u8] {
+    static W: OnceLock<Vec<u8>> = OnceLock::new();
+    W.get_or_init(|| build("tests/fixtures/integrations", "integrations_plugin.wasm"))
+}
+
 fn spin() -> &'static [u8] {
     static W: OnceLock<Vec<u8>> = OnceLock::new();
     W.get_or_init(|| build("tests/fixtures/spin", "spin_plugin.wasm"))
@@ -59,7 +64,9 @@ fn word_count_plugin_end_to_end() {
     std::fs::write(dir.path().join("a.txt"), "one two three\nfour\n").unwrap();
     let all = ["workspace.read", "ui.statusbar", "ui.commands"];
     let host = Host::new().unwrap();
-    let mut p = host.load(manifest(&all), word_count(), grant(&all), Some(dir.path().to_path_buf())).unwrap();
+    let mut p = host
+        .load(manifest(&all), word_count(), grant(&all), Some(dir.path().to_path_buf()), Default::default())
+        .unwrap();
 
     let effects = p.activate().unwrap();
     assert_eq!(p.commands, [("count".to_string(), "Count Words in Active File".to_string())]);
@@ -81,7 +88,8 @@ fn permissions_are_enforced() {
     std::fs::write(dir.path().join("a.txt"), "secret words").unwrap();
     let host = Host::new().unwrap();
     // Nothing granted: no commands, no status, no file access.
-    let mut p = host.load(manifest(&[]), word_count(), grant(&[]), Some(dir.path().to_path_buf())).unwrap();
+    let mut p =
+        host.load(manifest(&[]), word_count(), grant(&[]), Some(dir.path().to_path_buf()), Default::default()).unwrap();
     p.activate().unwrap();
     assert!(p.commands.is_empty(), "ui.commands not granted");
     let effects = p.set_active_file(Some("a.txt".into())).unwrap();
@@ -98,7 +106,9 @@ fn plugins_cannot_read_outside_the_folder() {
     let ws = outer.path().join("ws");
     std::fs::create_dir(&ws).unwrap();
     let host = Host::new().unwrap();
-    let mut p = host.load(manifest(&["workspace.read"]), spin(), grant(&["workspace.read"]), Some(ws)).unwrap();
+    let mut p = host
+        .load(manifest(&["workspace.read"]), spin(), grant(&["workspace.read"]), Some(ws), Default::default())
+        .unwrap();
     p.activate().unwrap();
     let effects = p.run_command("escape").unwrap();
     assert_eq!(notices(&effects), ["Word Count: only paths inside the open folder are allowed"]);
@@ -107,7 +117,7 @@ fn plugins_cannot_read_outside_the_folder() {
 #[test]
 fn runaway_plugins_are_stopped() {
     let host = Host::new().unwrap();
-    let mut p = host.load(manifest(&[]), spin(), grant(&[]), None).unwrap();
+    let mut p = host.load(manifest(&[]), spin(), grant(&[]), None, Default::default()).unwrap();
     p.activate().unwrap();
     let started = std::time::Instant::now();
     let err = p.run_command("spin").unwrap_err().to_string();
@@ -142,4 +152,41 @@ fn install_discover_and_reject_garbage() {
     std::fs::write(src.path().join("plugin.wasm"), plain).unwrap();
     assert!(install_from_folder(&host, src.path(), plugins.path()).is_err());
     assert!(host.check(word_count()).is_ok());
+}
+
+#[test]
+fn integrations_follow_permissions_and_config() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path().join("my-project");
+    std::fs::create_dir(&ws).unwrap();
+    let host = Host::new().unwrap();
+    let config: BTreeMap<String, String> = [("client_id".to_string(), "1234".to_string())].into();
+    let all = ["ui.commands", "ipc:discord", "terminal.run", "workspace.read"];
+    let mut m = manifest(&all);
+    m.id = "test.integrations".into();
+    let mut p = host.load(m.clone(), integrations(), grant(&all), Some(ws.clone()), config.clone()).unwrap();
+    p.activate().unwrap();
+    let effects = p.run_command("all").unwrap();
+    assert!(effects.contains(&Effect::Log("config=1234 workspace=my-project".into())), "{effects:?}");
+    let discord = |a: Option<(&str, &str)>| Effect::Discord {
+        plugin: "test.integrations".into(),
+        client_id: "1234".into(),
+        activity: a.map(|(d, s)| (d.to_string(), s.to_string())),
+    };
+    assert!(effects.contains(&discord(Some(("Editing", "in my-project")))));
+    assert!(effects.contains(&discord(None)), "cleared");
+    assert!(effects.contains(&Effect::OpenTerminal {
+        title: "Tool".into(),
+        program: "tool".into(),
+        args: vec!["--flag".into()]
+    }));
+
+    // Without the permissions nothing reaches Discord or a terminal.
+    let few = ["ui.commands"];
+    let mut p = host.load(m, integrations(), grant(&few), Some(ws), config).unwrap();
+    p.activate().unwrap();
+    let effects = p.run_command("all").unwrap();
+    assert!(!effects.iter().any(|e| matches!(e, Effect::Discord { .. } | Effect::OpenTerminal { .. })), "{effects:?}");
+    assert!(effects.contains(&Effect::Log("config=1234 workspace=-".into())), "no workspace.read: no name");
+    assert!(notices(&effects).iter().any(|n| n.contains("ipc:discord")), "the refusal reaches the plugin as an error");
 }

@@ -199,8 +199,6 @@
 "plugins.install_failed" = "플러그인을 설치할 수 없습니다: {error}"
 "plugins.install_title" = "플러그인 설치"
 
-"cmd.claude_code" = "Claude: Claude Code 열기"
-"claude.not_installed" = "Claude Code가 설치되어 있지 않습니다. claude.com/claude-code에서 설치한 다음 이 명령을 다시 실행하고 Claude 계정으로 로그인하세요."
 "welcome.recent" = "최근 항목"
 
 "tip.explorer" = "탐색기"
@@ -322,19 +320,6 @@
 "palette.tasks" = "실행할 작업 선택"
 "tasks.none" = "작업이 없습니다. .ember/tasks.toml에 직접 추가하세요."
 
-"settings.section.discord" = "Discord"
-"settings.discord.enabled" = "Rich Presence"
-"settings.discord.enabled.desc" = "Discord에 Ember Code 사용 중임을 표시합니다. 기본값은 꺼짐이며 Discord 앱이 실행 중이어야 합니다."
-"settings.discord.client_id" = "애플리케이션 ID"
-"settings.discord.client_id.desc" = "Discord Developer Portal에서 확인합니다(docs/user-guide/discord.md 참조)."
-"settings.discord.show_file_name" = "파일 이름 표시"
-"settings.discord.show_file_name.desc" = "편집 중인 파일 이름을 표시합니다(끄면 '편집 중'만 표시)."
-"settings.discord.show_project" = "프로젝트 이름 표시"
-"settings.discord.show_project.desc" = "열린 폴더 이름을 표시합니다."
-"discord.editing" = "편집 중"
-"discord.editing_file" = "{name} 편집 중"
-"discord.in_project" = "{name}에서"
-"discord.idle" = "대기 중"
 
 "cmd.plugin_install_package" = "플러그인: 패키지 파일에서 설치…"
 "cmd.plugin_install_url" = "플러그인: URL에서 설치…"
@@ -368,6 +353,7 @@
 "cmd.show_extensions" = "보기: 확장"
 "plugins.uninstalled" = "{name}을(를) 제거했습니다."
 "plugins.installed_official" = "{name}을(를) 설치했습니다(공식, 서명 확인됨)."
+"plugins.program_missing" = "{program}이(가) 설치되지 않았거나 PATH에 없습니다. 설치한 후 명령을 다시 실행하세요."
 
 "debug.title" = "실행 및 디버그"
 "debug.configurations" = "구성"

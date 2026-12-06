@@ -199,8 +199,6 @@
 "plugins.install_failed" = "无法安装插件：{error}"
 "plugins.install_title" = "安装插件"
 
-"cmd.claude_code" = "Claude：打开 Claude Code"
-"claude.not_installed" = "未安装 Claude Code。请从 claude.com/claude-code 安装，然后重新运行此命令并使用你的 Claude 帐户登录。"
 "welcome.recent" = "最近打开"
 
 "tip.explorer" = "资源管理器"
@@ -322,19 +320,6 @@
 "palette.tasks" = "选择要运行的任务"
 "tasks.none" = "未找到任务。请在 .ember/tasks.toml 中添加你自己的任务。"
 
-"settings.section.discord" = "Discord"
-"settings.discord.enabled" = "Rich Presence"
-"settings.discord.enabled.desc" = "在 Discord 中显示你正在使用 Ember Code。默认关闭；需要 Discord 应用正在运行。"
-"settings.discord.client_id" = "应用程序 ID"
-"settings.discord.client_id.desc" = "来自 Discord Developer Portal（参见 docs/user-guide/discord.md）。"
-"settings.discord.show_file_name" = "显示文件名"
-"settings.discord.show_file_name.desc" = "显示正在编辑的文件名（否则只显示“正在编辑”）。"
-"settings.discord.show_project" = "显示项目名称"
-"settings.discord.show_project.desc" = "显示打开的文件夹名称。"
-"discord.editing" = "正在编辑"
-"discord.editing_file" = "正在编辑 {name}"
-"discord.in_project" = "位于 {name}"
-"discord.idle" = "空闲"
 
 "cmd.plugin_install_package" = "插件：从包文件安装…"
 "cmd.plugin_install_url" = "插件：从 URL 安装…"
@@ -368,6 +353,7 @@
 "cmd.show_extensions" = "视图：扩展"
 "plugins.uninstalled" = "已卸载 {name}。"
 "plugins.installed_official" = "已安装 {name}（官方，签名已验证）。"
+"plugins.program_missing" = "{program} 未安装或不在 PATH 中。请安装后重新运行该命令。"
 
 "debug.title" = "运行和调试"
 "debug.configurations" = "配置"

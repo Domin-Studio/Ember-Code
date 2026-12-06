@@ -199,8 +199,6 @@
 "plugins.install_failed" = "Modul nelze nainstalovat: {error}"
 "plugins.install_title" = "Nainstalovat modul"
 
-"cmd.claude_code" = "Claude: Otevřít Claude Code"
-"claude.not_installed" = "Claude Code není nainstalovaný. Nainstalujte ho ze stránky claude.com/claude-code, pak tento příkaz spusťte znovu a přihlaste se účtem Claude."
 "welcome.recent" = "Nedávné"
 
 "tip.explorer" = "Průzkumník"
@@ -322,19 +320,6 @@
 "palette.tasks" = "Vyberte úlohu ke spuštění"
 "tasks.none" = "Nebyly nalezeny žádné úlohy. Přidejte vlastní do .ember/tasks.toml."
 
-"settings.section.discord" = "Discord"
-"settings.discord.enabled" = "Rich Presence"
-"settings.discord.enabled.desc" = "Zobrazovat v Discordu, že používáte Ember Code. Ve výchozím stavu vypnuto; vyžaduje spuštěnou aplikaci Discord."
-"settings.discord.client_id" = "ID aplikace"
-"settings.discord.client_id.desc" = "Z Discord Developer Portal (viz docs/user-guide/discord.md)."
-"settings.discord.show_file_name" = "Zobrazovat název souboru"
-"settings.discord.show_file_name.desc" = "Zobrazovat název upravovaného souboru (jinak jen „Upravuje“)."
-"settings.discord.show_project" = "Zobrazovat název projektu"
-"settings.discord.show_project.desc" = "Zobrazovat název otevřené složky."
-"discord.editing" = "Upravuje"
-"discord.editing_file" = "Upravuje {name}"
-"discord.in_project" = "v {name}"
-"discord.idle" = "Nečinný"
 
 "cmd.plugin_install_package" = "Pluginy: Nainstalovat ze souboru balíčku…"
 "cmd.plugin_install_url" = "Pluginy: Nainstalovat z adresy URL…"
@@ -368,6 +353,7 @@
 "cmd.show_extensions" = "Zobrazení: Rozšíření"
 "plugins.uninstalled" = "{name} odinstalován."
 "plugins.installed_official" = "{name} nainstalován (oficiální, podpis ověřen)."
+"plugins.program_missing" = "{program} není nainstalován nebo není v PATH. Nainstalujte ho a spusťte příkaz znovu."
 
 "debug.title" = "SPUSTIT A LADIT"
 "debug.configurations" = "KONFIGURACE"

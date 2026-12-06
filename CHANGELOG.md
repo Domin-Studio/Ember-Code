@@ -23,9 +23,12 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
   `.ember-plugin` format (a zip checked for unsafe paths and size; ed25519 signatures over its SHA-256 for
   the registry). *Plugins: Install from Package File…* and *Install from URL…* (`https://` package or Git
   repository); sideloaded plugins still ask for permission first.
-- Discord Rich Presence (`ember-discord`), off by default: Settings → Discord. Shows "Editing" and the session
-  time through the local Discord app; the file and folder names only if you turn them on. Needs an
-  application ID from the Discord Developer Portal (see `docs/user-guide/discord.md`).
+- Plugin API 0.2 (`integrations` interface): plugins read their own `[plugins."<id>"]` settings, and with
+  permission show a Discord presence through the local Discord app (`ipc:discord`) or open a program in a
+  terminal tab (`terminal.run`). API 0.1 plugins still load.
+- Discord Rich Presence and *Open Claude Code* moved out of the IDE into plugins (`ember.discord-presence`,
+  `ember.claude-code`) in the Ember-Code-Plugins repository. The presence shows "Editing" and the session
+  time; file and folder names only if you turn them on (see `docs/user-guide/discord.md`).
 - Tasks: *Tasks: Run Task…* (`Ctrl+Shift+B`) lists the folder's tasks — your own from `.ember/tasks.toml`
   first, then `cargo build/run/test/check/clippy` and `package.json` scripts (via pnpm/yarn when their
   lockfile is present) — and runs the chosen one in a new terminal tab with your shell. *Rerun Last Task*.
@@ -75,9 +78,6 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
   translations bundled for 15 languages: English, Polish, German, French, Spanish, Italian, Portuguese
   (Brazil), Dutch, Czech, Ukrainian, Russian, Turkish, Japanese, Korean and Simplified Chinese.
   *Preferences: Display Language* switches it at runtime. Missing strings fall back to English.
-- *Claude: Open Claude Code* runs the user's installed Claude Code (Anthropic's app) in a terminal tab
-  in the open folder; signing in with a Claude account happens inside Claude Code, so Ember Code
-  never handles Claude credentials.
 - Research: VS Code pain points, UI framework and plugin runtime evaluations.
 - Architecture, roadmap and ADR-0001 (GPUI) / ADR-0002 (WASM plugins).
 - First runnable editor (`ember`): open folders/files, explorer, tabs, multi-cursor editing,

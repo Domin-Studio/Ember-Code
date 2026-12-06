@@ -40,7 +40,31 @@ interface plugin {
     active-file-changed: func(path: option<string>);
 }
 
+/// Added in plugin API 0.2: things the host does on the plugin's behalf,
+/// each behind a permission. The plugin itself still has no sockets,
+/// processes or files.
+interface integrations {
+    /// Sets this plugin's Discord Rich Presence through the local Discord app,
+    /// for the Discord application `client-id`. Needs `ipc:discord`.
+    discord-set-activity: func(client-id: string, details: string, state: string) -> result<_, string>;
+
+    /// Clears this plugin's Discord presence. Needs `ipc:discord`.
+    discord-clear: func();
+
+    /// Opens a terminal tab running `program` (looked up on PATH) with `args`,
+    /// in the open folder. Needs `terminal.run`.
+    open-terminal: func(title: string, program: string, args: list<string>) -> result<_, string>;
+
+    /// A value from this plugin's own settings — `[plugins."<plugin id>"]` in
+    /// settings.toml — as text. Always allowed (only its own section).
+    get-config: func(key: string) -> option<string>;
+
+    /// The open folder's name. Needs `workspace.read`.
+    workspace-name: func() -> option<string>;
+}
+
 world extension {
     import host;
+    import integrations;
     export plugin;
 }

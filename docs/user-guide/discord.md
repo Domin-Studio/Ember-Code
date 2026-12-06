@@ -1,15 +1,17 @@
 # Discord Rich Presence
 
-Ember Code can show in your Discord profile that you're coding in it. It is **off by default**.
+Rich Presence comes from the **Discord Presence** plugin (`ember.discord-presence`), kept in
+[Ember-Code-Plugins](https://github.com/Domin-Studio/Ember-Code-Plugins/tree/main/plugins/discord-presence).
+Ember Code shows nothing in Discord unless you install it.
 
 ## Privacy
-- Nothing is sent unless you switch **Settings → Discord → Rich Presence** on.
+- The plugin asks for `ipc:discord` (talk to the Discord app on this computer) and `workspace.read`
+  (see which file and folder are open) before it first runs.
 - Ember Code talks only to the Discord app running on your computer (its local IPC socket); it never
-  contacts Discord's servers itself.
-- With only Rich Presence on, Discord shows "Editing" (or "Idle") and how long the session has run.
-  The **file name** and the **project (folder) name** are each shown only if you turn on *Show file
-  name* / *Show project name*.
-- Turning Rich Presence off (or closing Ember Code) clears the presence.
+  contacts Discord's servers itself. The plugin never touches the socket: the host does it for it.
+- By default Discord shows "Editing" (or "Idle") and how long the session has run. The **file name** and
+  the **project (folder) name** are shown only if you turn on `show_file_name` / `show_project`.
+- Uninstalling the plugin (or closing Ember Code) clears the presence.
 
 ## Setup: an application ID
 Discord needs an application to show a presence for. Create one once:
@@ -17,20 +19,16 @@ Discord needs an application to show a presence for. Create one once:
 1. Open the [Discord Developer Portal](https://discord.com/developers/applications) and choose **New
    Application**. The name you give it (for example "Ember Code") is what Discord shows.
 2. Copy the **Application ID** from *General Information*.
-3. In Ember Code: **Settings** (`Ctrl+,`) → **Discord** → paste it into *Application ID*, and switch
-   *Rich Presence* on.
-4. Optional: under **Rich Presence → Art Assets**, upload an image with the key `ember-code` to show the
-   logo.
-
-Or in `settings.toml`:
+3. Put it in `settings.toml` (command palette → *Preferences: Open Settings File (TOML)*):
 
 ```toml
-[discord]
-enabled = true
+[plugins."ember.discord-presence"]
 client_id = "123456789012345678"
 show_file_name = false
 show_project = false
 ```
 
-Why it is built in rather than a plugin: plugins run sandboxed without access to local sockets, by
-design; Rich Presence needs one.
+4. Optional: under **Rich Presence → Art Assets**, upload an image with the key `ember-code` to show the
+   logo.
+
+The plugin reads its settings when it starts, so restart Ember Code after changing them.

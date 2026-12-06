@@ -199,8 +199,6 @@
 "plugins.install_failed" = "Не вдалося встановити плагін: {error}"
 "plugins.install_title" = "Встановити плагін"
 
-"cmd.claude_code" = "Claude: Відкрити Claude Code"
-"claude.not_installed" = "Claude Code не встановлено. Встановіть його з claude.com/claude-code, потім запустіть цю команду знову й увійдіть у свій обліковий запис Claude."
 "welcome.recent" = "Нещодавні"
 
 "tip.explorer" = "Провідник"
@@ -322,19 +320,6 @@
 "palette.tasks" = "Виберіть завдання для запуску"
 "tasks.none" = "Завдань не знайдено. Додайте власні в .ember/tasks.toml."
 
-"settings.section.discord" = "Discord"
-"settings.discord.enabled" = "Rich Presence"
-"settings.discord.enabled.desc" = "Показувати в Discord, що ви використовуєте Ember Code. Типово вимкнено; потрібен запущений Discord."
-"settings.discord.client_id" = "ID застосунку"
-"settings.discord.client_id.desc" = "З Discord Developer Portal (див. docs/user-guide/discord.md)."
-"settings.discord.show_file_name" = "Показувати назву файлу"
-"settings.discord.show_file_name.desc" = "Показувати назву файлу, що редагується (інакше лише «Редагує»)."
-"settings.discord.show_project" = "Показувати назву проєкту"
-"settings.discord.show_project.desc" = "Показувати назву відкритої папки."
-"discord.editing" = "Редагує"
-"discord.editing_file" = "Редагує {name}"
-"discord.in_project" = "у {name}"
-"discord.idle" = "Неактивний"
 
 "cmd.plugin_install_package" = "Плагіни: Установити з файлу пакета…"
 "cmd.plugin_install_url" = "Плагіни: Установити з URL…"
@@ -368,6 +353,7 @@
 "cmd.show_extensions" = "Вигляд: Розширення"
 "plugins.uninstalled" = "{name} видалено."
 "plugins.installed_official" = "{name} установлено (офіційний, підпис перевірено)."
+"plugins.program_missing" = "{program} не встановлено або його немає в PATH. Встановіть його та знову виконайте команду."
 
 "debug.title" = "ЗАПУСК І НАЛАГОДЖЕННЯ"
 "debug.configurations" = "КОНФІГУРАЦІЇ"

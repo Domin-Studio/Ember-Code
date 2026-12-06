@@ -140,18 +140,6 @@ impl Default for TerminalSettings {
     }
 }
 
-/// Discord Rich Presence. Off by default; even when on, file and project
-/// names stay private unless switched on separately.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct DiscordSettings {
-    pub enabled: bool,
-    /// Application ID from the Discord Developer Portal.
-    pub client_id: String,
-    pub show_file_name: bool,
-    pub show_project: bool,
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct TelemetrySettings {
@@ -168,7 +156,8 @@ pub struct Settings {
     pub files: FilesSettings,
     pub update: UpdateSettings,
     pub terminal: TerminalSettings,
-    pub discord: DiscordSettings,
+    /// Each plugin's own settings, by plugin id: `[plugins."ember.discord-presence"]`.
+    pub plugins: std::collections::BTreeMap<String, toml::Table>,
     pub telemetry: TelemetrySettings,
 }
 

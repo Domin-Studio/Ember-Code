@@ -199,8 +199,6 @@
 "plugins.install_failed" = "Não foi possível instalar o plugin: {error}"
 "plugins.install_title" = "Instalar plugin"
 
-"cmd.claude_code" = "Claude: Abrir Claude Code"
-"claude.not_installed" = "O Claude Code não está instalado. Instale-o em claude.com/claude-code, execute este comando novamente e entre com sua conta Claude."
 "welcome.recent" = "Recentes"
 
 "tip.explorer" = "Explorador"
@@ -322,19 +320,6 @@
 "palette.tasks" = "Selecione uma tarefa para executar"
 "tasks.none" = "Nenhuma tarefa encontrada. Adicione as suas em .ember/tasks.toml."
 
-"settings.section.discord" = "Discord"
-"settings.discord.enabled" = "Rich Presence"
-"settings.discord.enabled.desc" = "Mostrar no Discord que você está usando o Ember Code. Desativado por padrão; precisa do aplicativo Discord aberto."
-"settings.discord.client_id" = "ID do aplicativo"
-"settings.discord.client_id.desc" = "Do Discord Developer Portal (veja docs/user-guide/discord.md)."
-"settings.discord.show_file_name" = "Mostrar nome do arquivo"
-"settings.discord.show_file_name.desc" = "Mostrar o nome do arquivo em edição (senão apenas “Editando”)."
-"settings.discord.show_project" = "Mostrar nome do projeto"
-"settings.discord.show_project.desc" = "Mostrar o nome da pasta aberta."
-"discord.editing" = "Editando"
-"discord.editing_file" = "Editando {name}"
-"discord.in_project" = "em {name}"
-"discord.idle" = "Inativo"
 
 "cmd.plugin_install_package" = "Plugins: Instalar de arquivo de pacote…"
 "cmd.plugin_install_url" = "Plugins: Instalar de URL…"
@@ -368,6 +353,7 @@
 "cmd.show_extensions" = "Exibir: Extensões"
 "plugins.uninstalled" = "{name} desinstalado."
 "plugins.installed_official" = "{name} instalado (oficial, assinatura verificada)."
+"plugins.program_missing" = "{program} não está instalado ou não está no PATH. Instale-o e execute o comando novamente."
 
 "debug.title" = "EXECUTAR E DEPURAR"
 "debug.configurations" = "CONFIGURAÇÕES"

@@ -62,8 +62,8 @@ Each milestone ships as reviewed pull requests. Nothing is called "supported" un
 - ⏳ Plugin API 0.2: panels, settings, HTTP (`net:`), secrets
 
 ## Phase 5 — Official plugins
-- ✅ Discord Rich Presence: built in (plugins can't open local sockets), off by default, file/folder names opt-in; needs the owner's Discord application ID
-- ✅ Claude Code inside Ember: *Claude: Open Claude Code* runs Anthropic's Claude Code in a terminal tab (sign-in with your Claude account happens there)
+- ✅ Discord Rich Presence: the `ember.discord-presence` plugin (Ember-Code-Plugins), through the host's `ipc:discord` integration; file/folder names opt-in; needs the owner's Discord application ID; publishing needs the owner's signing key
+- ✅ Claude Code inside Ember: the `ember.claude-code` plugin runs Anthropic's Claude Code in a terminal tab (`terminal.run`; sign-in with your Claude account happens there)
 - ⏳ Claude assistant panel (Console sign-in): chat, diffs, tool approval
 - ⏳ Multi-account management + failover on hard quota
 - ⏳ Additional providers: OpenAI, Gemini, OpenRouter, Ollama
