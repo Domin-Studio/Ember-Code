@@ -31,7 +31,8 @@ Each milestone ships as reviewed pull requests. Nothing is called "supported" un
 ## Phase 3 — Essential developer tools
 - ⏳ Integrated terminal (ConPTY / pty), profiles for PowerShell, CMD, Git Bash, WSL
 - ⏳ Git: status, staging, diff, commit, history, branches, conflicts
-- ⏳ Project search & replace (regex)
+- ✅ Project search (Ctrl+Shift+F): parallel, gitignore-aware, regex / case / whole word, streamed results
+- ⏳ Project-wide replace, include/exclude globs
 - ✅ tree-sitter highlighting with incremental parsing: Rust, Python, JS/JSX, TS/TSX, JSON, TOML, C, C++, C#, Java, Go, Shell, HTML, CSS, YAML
 - ⏳ More grammars (Markdown, PHP, Lua, SQL, Ruby…), language injections (e.g. CSS/JS inside HTML)
 - ⏳ LSP client: completion, hover, go-to-definition, references, rename, diagnostics, formatting

@@ -21,6 +21,7 @@ ember-project = { path = "crates/ember-project" }
 ember-core = { path = "crates/ember-core" }
 ember-updater = { path = "crates/ember-updater" }
 ember-syntax = { path = "crates/ember-syntax" }
+ember-search = { path = "crates/ember-search" }
 ropey = "1.6"
 serde = { version = "1", features = ["derive"] }
 toml = "1"

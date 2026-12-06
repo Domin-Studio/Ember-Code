@@ -1554,6 +1554,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ember-search"
+version = "0.1.0"
+dependencies = [
+ "ember-text",
+ "tempfile",
+]
+
+[[package]]
 name = "ember-settings"
 version = "0.1.0"
 dependencies = [
@@ -1611,6 +1619,7 @@ dependencies = [
  "anyhow",
  "ember-core",
  "ember-project",
+ "ember-search",
  "ember-settings",
  "ember-syntax",
  "ember-text",

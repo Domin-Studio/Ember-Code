@@ -69,6 +69,7 @@ actions!(
         Quit,
         Find,
         FindReplace,
+        FindInFiles,
         CheckForUpdates,
         RestartToUpdate,
         ShowReleaseNotes,
@@ -105,6 +106,7 @@ pub fn commands() -> Vec<Command> {
         cmd!("Preferences: Color Theme", Some("ctrl-k ctrl-t"), SelectTheme),
         cmd!("Find", Some("ctrl-f"), Find),
         cmd!("Replace", Some("ctrl-h"), FindReplace),
+        cmd!("Search: Find in Files", Some("ctrl-shift-f"), FindInFiles),
         cmd!("Edit: Undo", Some("ctrl-z"), Undo),
         cmd!("Edit: Redo", Some("ctrl-y"), Redo),
         cmd!("Edit: Toggle Line Comment", Some("ctrl-/"), ToggleComment),
@@ -141,6 +143,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-q", Quit, None),
         KeyBinding::new("ctrl-f", Find, None),
         KeyBinding::new("ctrl-h", FindReplace, None),
+        KeyBinding::new("ctrl-shift-f", FindInFiles, None),
         // Editor
         KeyBinding::new("left", MoveLeft, e),
         KeyBinding::new("right", MoveRight, e),
@@ -202,6 +205,7 @@ pub fn bind_keys(cx: &mut App) {
     crate::input::bind_keys(cx);
     crate::explorer::bind_keys(cx);
     crate::find::bind_keys(cx);
+    crate::search::bind_keys(cx);
 }
 
 /// Formats a GPUI keystroke string for display: `ctrl-shift-p` → `Ctrl+Shift+P`.

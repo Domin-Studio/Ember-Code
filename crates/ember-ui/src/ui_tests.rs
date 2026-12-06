@@ -389,3 +389,36 @@ fn syntax_highlighting_follows_edits_and_language(cx: &mut TestAppContext) {
     cx.update(|_, cx| editor.update(cx, |e, cx| e.set_path(txt.clone(), cx)));
     assert!(names(cx).is_empty());
 }
+
+#[gpui::test]
+fn find_in_files_lists_matches_and_opens_them(cx: &mut TestAppContext) {
+    init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.rs"), "fn ember() {}\n").unwrap();
+    std::fs::write(dir.path().join("b.txt"), "nothing here\n").unwrap();
+    std::fs::create_dir(dir.path().join("docs")).unwrap();
+    std::fs::write(dir.path().join("docs/d.md"), "Ember\nember again\n").unwrap();
+    let root = dir.path().to_path_buf();
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    cx.update(|window, cx| window.focus(&ws.focus_handle(cx)));
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_folder(root.clone(), window, cx)));
+    cx.run_until_parked();
+
+    cx.simulate_keystrokes("ctrl-shift-f");
+    cx.simulate_input("ember");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let search = ws.read_with(cx, |ws, _| ws.search_for_test());
+    assert_eq!(search.read_with(cx, |s, _| s.debug_state()), (2, 3, false, None), "2 files, 3 matches");
+
+    cx.simulate_keystrokes("alt-c");
+    cx.run_until_parked();
+    assert_eq!(search.read_with(cx, |s, _| s.debug_state()).1, 2, "Match Case drops 'Ember'");
+
+    // Results are sorted by path: a.rs first. Row 1 is its first match line.
+    cx.update(|_, cx| search.update(cx, |s, cx| s.click_row_for_test(1, cx)));
+    cx.run_until_parked();
+    let editor = ws.read_with(cx, |ws, _| ws.active_editor_for_test().expect("a.rs opened"));
+    assert_eq!(editor.read_with(cx, |e, _| e.path().map(|p| p.to_path_buf())), Some(root.join("a.rs")));
+    assert_eq!(selection(&editor, cx), 3..8, "the match is selected");
+}

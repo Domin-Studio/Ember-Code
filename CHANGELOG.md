@@ -29,3 +29,6 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 - Syntax highlighting (`ember-syntax`, tree-sitter) for 15 languages with incremental re-parsing
   driven by the buffer's edit log; only visible lines are highlighted; theme colours, bold and italic.
   Files over 4 MB, or parses taking over 500 ms, fall back to plain text.
+- Find in Files (`Ctrl+Shift+F`, `ember-search`): searches the open folder on all cores, respects
+  `.gitignore` and `files.exclude`, skips binary and non-UTF-8 files, streams results grouped by file,
+  and opens a match at its exact position. The activity bar's search icon now opens this panel.

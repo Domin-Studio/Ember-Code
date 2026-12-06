@@ -1,0 +1,16 @@
+[package]
+name = "ember-search"
+description = "Project-wide search for Ember Code: parallel, cancellable, gitignore-aware"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+ember-text.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

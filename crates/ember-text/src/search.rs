@@ -66,6 +66,11 @@ impl Search {
             .take(MAX_MATCHES)
     }
 
+    /// Byte ranges of matches in a plain string (for searching files on disk).
+    pub fn find_bytes(&self, text: &str) -> Vec<Range<usize>> {
+        self.byte_matches(text).map(|c| c.get(0).expect("group 0").range()).collect()
+    }
+
     /// All matches as char ranges, in document order.
     pub fn find_all(&self, buffer: &Buffer) -> Vec<Range<usize>> {
         let text = buffer.text();

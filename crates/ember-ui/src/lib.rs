@@ -8,6 +8,7 @@ mod explorer;
 mod find;
 mod input;
 mod palette;
+mod search;
 mod theme;
 mod updates;
 mod workspace;

@@ -25,11 +25,11 @@ Files are saved atomically (a crash mid-save can't truncate the original) and ke
 
 Syntax highlighting (tree-sitter) covers Rust, Python, JavaScript/JSX, TypeScript/TSX, JSON, TOML, C, C++, C#, Java, Go, Shell, HTML, CSS and YAML. Other files open as plain text.
 
-`Ctrl+F` finds and `Ctrl+H` replaces in the current file (regex, match case and whole word supported).
+`Ctrl+F` finds and `Ctrl+H` replaces in the current file; `Ctrl+Shift+F` searches every file in the folder (regex, match case and whole word supported).
 
 ## Customize
 - **Theme:** `Ctrl+K Ctrl+T`, then use ↑/↓ to preview Ember Dark, Ember Light and Ember Midnight.
 - **Settings:** see [Settings](settings.md).
 
 ## Not available yet
-Language servers (completion, go to definition), the terminal, Git, debugging, search across files, split editors and plugins are planned. See the [roadmap](../../ROADMAP.md).
+Language servers (completion, go to definition), the terminal, Git, debugging, replace across files, split editors and plugins are planned. See the [roadmap](../../ROADMAP.md).

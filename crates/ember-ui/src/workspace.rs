@@ -6,6 +6,7 @@ use crate::editor::{Editor, EditorEvent};
 use crate::explorer::{Explorer, ExplorerEvent};
 use crate::find::{FindBar, FindEvent};
 use crate::palette::{Palette, PaletteEvent, PaletteMode};
+use crate::search::{SearchEvent, SearchPanel};
 use crate::theme::{ActiveTheme, SettingsState, ThemeState, c};
 use crate::updates::{UpdateStatus, Updates, UpdatesNotice};
 use ember_project::Root;
@@ -24,9 +25,19 @@ struct Notice {
     is_error: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SidebarView {
+    Explorer,
+    Search,
+}
+
 pub struct Workspace {
     root: Option<Arc<Root>>,
     explorer: Entity<Explorer>,
+    search: Entity<SearchPanel>,
+    sidebar_view: SidebarView,
+    /// A position to select once a file being opened has loaded.
+    pending_reveal: Option<(PathBuf, usize, std::ops::Range<usize>)>,
     editors: Vec<Entity<Editor>>,
     active: usize,
     sidebar_visible: bool,
@@ -53,6 +64,12 @@ impl Workspace {
             ExplorerEvent::Error(msg) => this.notify(msg.clone(), true, cx),
             ExplorerEvent::Renamed { from, to } => this.follow_rename(from, to, window, cx),
         });
+        let search = cx.new(SearchPanel::new);
+        let search_sub = cx.subscribe_in(&search, window, |this, _, ev: &SearchEvent, window, cx| match ev {
+            SearchEvent::Open { path, line, columns } => {
+                this.open_file_at(path.clone(), *line, columns.clone(), window, cx)
+            }
+        });
         let updates = cx.new(Updates::new);
         let updates_notice =
             cx.subscribe(&updates, |this, _, n: &UpdatesNotice, cx| this.notify(n.message.clone(), n.is_error, cx));
@@ -60,6 +77,9 @@ impl Workspace {
         Self {
             root: None,
             explorer,
+            search,
+            sidebar_view: SidebarView::Explorer,
+            pending_reveal: None,
             editors: Vec::new(),
             active: 0,
             sidebar_visible: cx.settings().workbench.sidebar_visible,
@@ -74,7 +94,7 @@ impl Workspace {
             find_visible: false,
             watcher: None,
             focus_handle: cx.focus_handle(),
-            _subscriptions: vec![sub, updates_notice, updates_changed],
+            _subscriptions: vec![sub, search_sub, updates_notice, updates_changed],
         }
     }
 
@@ -143,6 +163,7 @@ impl Workspace {
             this.update(cx, |this, cx| {
                 this.files = Some(files.clone());
                 let root = this.root.as_ref().map(|r| r.path.clone());
+                this.search.update(cx, |s, cx| s.set_files(root.clone(), Some(files.clone()), cx));
                 if let Some((palette, _)) = &this.palette {
                     palette.update(cx, |p, cx| {
                         if p.mode() == PaletteMode::Files {
@@ -190,6 +211,32 @@ impl Workspace {
         .detach();
     }
 
+    /// Opens `path` (if needed) and selects `columns` on 0-based `line`.
+    pub fn open_file_at(
+        &mut self,
+        path: PathBuf,
+        line: usize,
+        columns: std::ops::Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(editor) = self.editors.iter().find(|e| e.read(cx).path() == Some(path.as_path())).cloned() {
+            Self::reveal_in(&editor, line, columns, cx);
+            self.open_file(path, window, cx);
+        } else {
+            self.pending_reveal = Some((path.clone(), line, columns));
+            self.open_file(path, window, cx);
+        }
+    }
+
+    fn reveal_in(editor: &Entity<Editor>, line: usize, columns: std::ops::Range<usize>, cx: &mut App) {
+        editor.update(cx, |e, cx| {
+            let b = &e.state.buffer;
+            let range = b.pos_at(line, columns.start)..b.pos_at(line, columns.end);
+            e.reveal_range(range, cx);
+        });
+    }
+
     fn add_editor(&mut self, buffer: Buffer, path: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         let editor = cx.new(|cx| Editor::new(buffer, path, cx));
         self._subscriptions.push(cx.observe(&editor, |_, _, cx| cx.notify()));
@@ -208,6 +255,14 @@ impl Workspace {
             EditorEvent::Error(msg) => this.notify(msg.clone(), true, cx),
             EditorEvent::Edited => {}
         }));
+        let opened = editor.read(cx).path().map(Path::to_path_buf);
+        if let (Some((p, line, cols)), Some(path)) = (self.pending_reveal.take(), &opened) {
+            if &p == path {
+                Self::reveal_in(&editor, line, cols, cx);
+            } else {
+                self.pending_reveal = Some((p, line, cols));
+            }
+        }
         self.editors.push(editor);
         let ix = self.editors.len() - 1;
         self.activate(ix, window, cx);
@@ -346,6 +401,19 @@ impl Workspace {
         let range = e.state.selections().primary().range();
         let text = e.state.buffer.slice(range).to_string();
         (!text.is_empty() && !text.contains('\n') && text.chars().count() <= 200).then_some(text)
+    }
+
+    fn on_find_in_files(&mut self, _: &FindInFiles, window: &mut Window, cx: &mut Context<Self>) {
+        let seed = self.find_seed(cx);
+        self.sidebar_visible = true;
+        self.sidebar_view = SidebarView::Search;
+        self.search.update(cx, |s, cx| s.focus_query(seed, window, cx));
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn search_for_test(&self) -> Entity<SearchPanel> {
+        self.search.clone()
     }
 
     fn on_find(&mut self, _: &Find, window: &mut Window, cx: &mut Context<Self>) {
@@ -794,12 +862,22 @@ impl Workspace {
                 div()
                     .flex()
                     .flex_col()
-                    .child(button("act-explorer", "icons/files.svg", sidebar).on_click(
-                        cx.listener(|this, _, window, cx| this.on_toggle_sidebar(&ToggleSidebar, window, cx)),
-                    ))
-                    .child(button("act-quick-open", "icons/search.svg", false).on_click(
-                        cx.listener(|this, _, window, cx| this.show_palette(PaletteMode::Files, window, cx)),
-                    )),
+                    .child(
+                        button(
+                            "act-explorer",
+                            "icons/files.svg",
+                            sidebar && self.sidebar_view == SidebarView::Explorer,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.toggle_sidebar_view(SidebarView::Explorer, window, cx)
+                        })),
+                    )
+                    .child(
+                        button("act-search", "icons/search.svg", sidebar && self.sidebar_view == SidebarView::Search)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_sidebar_view(SidebarView::Search, window, cx)
+                            })),
+                    ),
             )
             .child(
                 div()
@@ -815,11 +893,28 @@ impl Workspace {
             )
     }
 
+    /// Activity-bar behaviour: clicking the active view hides the sidebar,
+    /// clicking another view switches to it.
+    fn toggle_sidebar_view(&mut self, view: SidebarView, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sidebar_visible && self.sidebar_view == view {
+            self.sidebar_visible = false;
+        } else {
+            self.sidebar_visible = true;
+            self.sidebar_view = view;
+            if view == SidebarView::Search {
+                self.search.update(cx, |s, cx| s.focus_query(None, window, cx));
+            }
+        }
+        cx.notify();
+    }
+
     fn sidebar(&self, cx: &Context<Self>) -> impl IntoElement {
         let ui = cx.theme().ui.clone();
         let width = cx.settings().workbench.sidebar_width;
         div().w(px(width)).flex_none().bg(c(ui.sidebar)).border_r_1().border_color(c(ui.border)).map(|d| {
-            if self.root.is_some() {
+            if self.sidebar_view == SidebarView::Search {
+                d.child(self.search.clone())
+            } else if self.root.is_some() {
                 d.child(self.explorer.clone())
             } else {
                 d.flex()
@@ -1117,6 +1212,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_quit))
             .on_action(cx.listener(Self::on_find))
             .on_action(cx.listener(Self::on_find_replace))
+            .on_action(cx.listener(Self::on_find_in_files))
             .on_action(cx.listener(Self::on_find_next))
             .on_action(cx.listener(Self::on_find_prev))
             .on_action(cx.listener(Self::on_check_for_updates))
