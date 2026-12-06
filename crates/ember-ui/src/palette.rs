@@ -1,0 +1,448 @@
+//! Command palette, quick open and theme picker — one fuzzy-filtered list.
+
+use crate::actions::{self, Confirm, DeleteChar, Dismiss, SelectNext, SelectPrev, display_keys};
+use crate::theme::{ActiveTheme, c};
+use ember_core::fuzzy::fuzzy_match;
+use gpui::{
+    Action, App, Bounds, Context, ElementInputHandler, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
+    IntoElement, Pixels, Point, Render, ScrollStrategy, SharedString, UTF16Selection, UniformListScrollHandle, Window,
+    canvas, div, prelude::*, px, uniform_list,
+};
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum PaletteMode {
+    Commands,
+    Files,
+    Themes,
+    Branches,
+}
+
+pub enum PaletteEvent {
+    Dismissed,
+    Run(Box<dyn Action>),
+    OpenFile(PathBuf),
+    PreviewTheme(String),
+    ChooseTheme(String),
+    ChooseBranch(ember_git::Branch),
+    RunPlugin { plugin_id: String, command: String },
+}
+
+impl EventEmitter<PaletteEvent> for Palette {}
+
+#[derive(Clone)]
+enum Payload {
+    Command(fn() -> Box<dyn Action>),
+    File(PathBuf),
+    Theme(String),
+    Branch(ember_git::Branch),
+    Plugin(String, String),
+}
+
+struct Item {
+    label: String,
+    detail: Option<String>,
+    payload: Payload,
+}
+
+pub struct Palette {
+    mode: PaletteMode,
+    query: String,
+    items: Vec<Item>,
+    /// (item index, matched char positions) in rank order.
+    matches: Vec<(usize, Vec<usize>)>,
+    selected: usize,
+    focus_handle: FocusHandle,
+    scroll: UniformListScrollHandle,
+    loading: bool,
+}
+
+const MAX_RESULTS: usize = 200;
+
+impl Palette {
+    /// The command list plus plugin commands (`label`, plugin id, command id).
+    pub fn commands_with(plugin_commands: Vec<(String, String, String)>, cx: &mut Context<Self>) -> Self {
+        let mut items: Vec<Item> = actions::commands()
+            .into_iter()
+            .map(|cmd| Item {
+                label: cmd.label.into(),
+                detail: cmd.keys.map(display_keys),
+                payload: Payload::Command(cmd.action),
+            })
+            .collect();
+        items.extend(plugin_commands.into_iter().map(|(label, plugin, command)| Item {
+            label,
+            detail: Some("plugin".into()),
+            payload: Payload::Plugin(plugin, command),
+        }));
+        Self::with_items(PaletteMode::Commands, items, cx)
+    }
+
+    pub fn themes(current: &str, cx: &mut Context<Self>) -> Self {
+        let items: Vec<Item> = ember_theme::builtin_themes()
+            .into_iter()
+            .map(|t| Item { label: t.name.clone(), detail: None, payload: Payload::Theme(t.name) })
+            .collect();
+        let mut p = Self::with_items(PaletteMode::Themes, items, cx);
+        if let Some(ix) = p.matches.iter().position(|(i, _)| p.items[*i].label == current) {
+            p.selected = ix;
+        }
+        p
+    }
+
+    /// Quick open. `files` may arrive later via [`Palette::set_files`].
+    pub fn branches(branches: Vec<ember_git::Branch>, cx: &mut Context<Self>) -> Self {
+        let items = branches
+            .into_iter()
+            .map(|b| Item {
+                label: b.name.clone(),
+                detail: Some(
+                    if b.is_current {
+                        "current"
+                    } else if b.is_remote {
+                        "remote"
+                    } else {
+                        ""
+                    }
+                    .to_string(),
+                )
+                .filter(|d| !d.is_empty()),
+                payload: Payload::Branch(b),
+            })
+            .collect();
+        Self::with_items(PaletteMode::Branches, items, cx)
+    }
+
+    pub fn files(root: Option<&Path>, files: Option<Arc<Vec<PathBuf>>>, cx: &mut Context<Self>) -> Self {
+        let mut p = Self::with_items(PaletteMode::Files, Vec::new(), cx);
+        p.loading = files.is_none();
+        if let Some(files) = files {
+            p.set_files(root, &files);
+        }
+        p
+    }
+
+    pub fn set_files(&mut self, root: Option<&Path>, files: &[PathBuf]) {
+        self.items = files
+            .iter()
+            .map(|path| {
+                let rel = root.and_then(|r| path.strip_prefix(r).ok()).unwrap_or(path);
+                Item {
+                    label: rel.to_string_lossy().replace('\\', "/"),
+                    detail: None,
+                    payload: Payload::File(path.clone()),
+                }
+            })
+            .collect();
+        self.loading = false;
+        self.refilter();
+    }
+
+    fn with_items(mode: PaletteMode, items: Vec<Item>, cx: &mut Context<Self>) -> Self {
+        let mut p = Self {
+            mode,
+            query: String::new(),
+            items,
+            matches: Vec::new(),
+            selected: 0,
+            focus_handle: cx.focus_handle(),
+            scroll: UniformListScrollHandle::new(),
+            loading: false,
+        };
+        p.refilter();
+        p
+    }
+
+    pub fn mode(&self) -> PaletteMode {
+        self.mode
+    }
+
+    #[cfg(test)]
+    pub(crate) fn debug_state(&self) -> (String, usize, usize, bool) {
+        (self.query.clone(), self.items.len(), self.matches.len(), self.loading)
+    }
+
+    fn refilter(&mut self) {
+        let mut scored: Vec<(i64, usize, Vec<usize>)> = self
+            .items
+            .iter()
+            .enumerate()
+            .filter_map(|(i, item)| fuzzy_match(&self.query, &item.label).map(|m| (m.score, i, m.positions)))
+            .collect();
+        if !self.query.is_empty() {
+            scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        }
+        scored.truncate(MAX_RESULTS);
+        self.matches = scored.into_iter().map(|(_, i, pos)| (i, pos)).collect();
+        self.selected = 0;
+        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+    }
+
+    fn preview(&self, cx: &mut Context<Self>) {
+        if let Some((i, _)) = self.matches.get(self.selected)
+            && let Payload::Theme(name) = &self.items[*i].payload
+        {
+            cx.emit(PaletteEvent::PreviewTheme(name.clone()));
+        }
+    }
+
+    fn select(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if self.matches.is_empty() {
+            return;
+        }
+        let n = self.matches.len() as isize;
+        self.selected = ((self.selected as isize + delta).rem_euclid(n)) as usize;
+        self.scroll.scroll_to_item(self.selected, ScrollStrategy::Center);
+        self.preview(cx);
+        cx.notify();
+    }
+
+    fn confirm_ix(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let Some((i, _)) = self.matches.get(ix) else { return };
+        let event = match self.items[*i].payload.clone() {
+            Payload::Command(f) => PaletteEvent::Run(f()),
+            Payload::File(p) => PaletteEvent::OpenFile(p),
+            Payload::Theme(t) => PaletteEvent::ChooseTheme(t),
+            Payload::Branch(b) => PaletteEvent::ChooseBranch(b),
+            Payload::Plugin(plugin_id, command) => PaletteEvent::RunPlugin { plugin_id, command },
+        };
+        cx.emit(event);
+    }
+
+    fn on_confirm(&mut self, _: &Confirm, _: &mut Window, cx: &mut Context<Self>) {
+        self.confirm_ix(self.selected, cx);
+    }
+    fn on_prev(&mut self, _: &SelectPrev, _: &mut Window, cx: &mut Context<Self>) {
+        self.select(-1, cx);
+    }
+    fn on_next(&mut self, _: &SelectNext, _: &mut Window, cx: &mut Context<Self>) {
+        self.select(1, cx);
+    }
+    fn on_dismiss(&mut self, _: &Dismiss, _: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(PaletteEvent::Dismissed);
+    }
+    fn on_delete(&mut self, _: &DeleteChar, _: &mut Window, cx: &mut Context<Self>) {
+        if self.query.pop().is_some() {
+            self.refilter();
+            self.preview(cx);
+            cx.notify();
+        }
+    }
+
+    fn push_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        let clean: String = text.chars().filter(|c| !c.is_control()).collect();
+        if !clean.is_empty() {
+            self.query.push_str(&clean);
+            self.refilter();
+            self.preview(cx);
+            cx.notify();
+        }
+    }
+
+    fn placeholder(&self) -> &'static str {
+        match self.mode {
+            PaletteMode::Commands => "Type a command",
+            PaletteMode::Files => "Search files by name",
+            PaletteMode::Themes => "Select a color theme (↑↓ to preview)",
+            PaletteMode::Branches => "Switch to branch",
+        }
+    }
+}
+
+impl Focusable for Palette {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+/// The query is append/backspace-only, so the handler maps every insertion to
+/// the end of the query. Composition (IME) text is committed when final.
+impl EntityInputHandler for Palette {
+    fn text_for_range(
+        &mut self,
+        range: Range<usize>,
+        actual: &mut Option<Range<usize>>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<String> {
+        let utf16: Vec<u16> = self.query.encode_utf16().collect();
+        let r = range.start.min(utf16.len())..range.end.min(utf16.len());
+        actual.replace(r.clone());
+        Some(String::from_utf16_lossy(&utf16[r]))
+    }
+    fn selected_text_range(&mut self, _: bool, _: &mut Window, _: &mut Context<Self>) -> Option<UTF16Selection> {
+        let end = self.query.encode_utf16().count();
+        Some(UTF16Selection { range: end..end, reversed: false })
+    }
+    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
+        None
+    }
+    fn unmark_text(&mut self, _: &mut Window, _: &mut Context<Self>) {}
+    fn replace_text_in_range(&mut self, _: Option<Range<usize>>, text: &str, _: &mut Window, cx: &mut Context<Self>) {
+        self.push_text(text, cx);
+    }
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        _: Option<Range<usize>>,
+        _: &str,
+        _: Option<Range<usize>>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) {
+        // In-progress IME composition isn't shown in the palette yet; the final
+        // text arrives through `replace_text_in_range`.
+    }
+    fn bounds_for_range(
+        &mut self,
+        _: Range<usize>,
+        bounds: Bounds<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        Some(bounds)
+    }
+    fn character_index_for_point(&mut self, _: Point<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
+        None
+    }
+}
+
+/// Splits `label` into (text, highlighted) runs.
+fn segments(label: &str, positions: &[usize]) -> Vec<(String, bool)> {
+    let mut out: Vec<(String, bool)> = Vec::new();
+    for (i, ch) in label.chars().enumerate() {
+        let hl = positions.contains(&i);
+        match out.last_mut() {
+            Some((s, h)) if *h == hl => s.push(ch),
+            _ => out.push((ch.to_string(), hl)),
+        }
+    }
+    out
+}
+
+impl Render for Palette {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let ui = cx.theme().ui.clone();
+        let query_empty = self.query.is_empty();
+        let status: Option<SharedString> = if self.loading {
+            Some("Indexing files…".into())
+        } else if self.matches.is_empty() {
+            Some("No matching results".into())
+        } else {
+            None
+        };
+        let row_h = 28.;
+        let list_h = (self.matches.len().min(12) as f32 * row_h).max(if status.is_some() { 0. } else { row_h });
+        div()
+            .key_context("Palette")
+            .track_focus(&self.focus_handle)
+            .on_action(cx.listener(Self::on_confirm))
+            .on_action(cx.listener(Self::on_prev))
+            .on_action(cx.listener(Self::on_next))
+            .on_action(cx.listener(Self::on_dismiss))
+            .on_action(cx.listener(Self::on_delete))
+            .w(px(620.))
+            .flex()
+            .flex_col()
+            .bg(c(ui.surface_raised))
+            .border_1()
+            .border_color(c(ui.border))
+            .rounded_lg()
+            .shadow_lg()
+            .overflow_hidden()
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .h(px(38.))
+                    .px_3()
+                    .child({
+                        // Registers this palette as the platform text-input target
+                        // (typing and IME composition both arrive here).
+                        let entity = cx.entity();
+                        let focus = self.focus_handle.clone();
+                        canvas(
+                            |_, _, _| (),
+                            move |bounds, _, window, cx| {
+                                window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx)
+                            },
+                        )
+                        .absolute()
+                        .size_full()
+                    })
+                    .border_b_1()
+                    .border_color(c(ui.border))
+                    .child(if query_empty {
+                        div().text_color(c(ui.text_muted)).child(self.placeholder())
+                    } else {
+                        div().text_color(c(ui.text)).child(self.query.clone())
+                    })
+                    .child(div().w(px(2.)).h(px(18.)).ml(px(1.)).bg(c(ui.accent))),
+            )
+            .when_some(status, |d, s| d.child(div().px_3().py_2().text_color(c(ui.text_muted)).child(s)))
+            .child(
+                uniform_list(
+                    "palette-items",
+                    self.matches.len(),
+                    cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                        let ui = cx.theme().ui.clone();
+                        range
+                            .map(|ix| {
+                                let (i, positions) = &this.matches[ix];
+                                let item = &this.items[*i];
+                                let selected = ix == this.selected;
+                                div()
+                                    .id(ix)
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .h(px(row_h))
+                                    .px_3()
+                                    .cursor_pointer()
+                                    .when(selected, |d| d.bg(c(ui.list_selected)))
+                                    .hover(|d| d.bg(c(ui.hover)))
+                                    .child(div().flex().overflow_hidden().whitespace_nowrap().children(
+                                        segments(&item.label, positions).into_iter().map(|(text, hl)| {
+                                            div()
+                                                .text_color(c(if hl { ui.accent } else { ui.text }))
+                                                .when(hl, |d| d.font_weight(gpui::FontWeight::SEMIBOLD))
+                                                .child(text)
+                                        }),
+                                    ))
+                                    .when_some(item.detail.clone(), |d, detail| {
+                                        d.child(
+                                            div()
+                                                .ml_4()
+                                                .px_1p5()
+                                                .rounded_sm()
+                                                .bg(c(ui.hover))
+                                                .text_xs()
+                                                .text_color(c(ui.text_muted))
+                                                .child(detail),
+                                        )
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| this.confirm_ix(ix, cx)))
+                            })
+                            .collect()
+                    }),
+                )
+                .track_scroll(self.scroll.clone())
+                .h(px(list_h)),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::segments;
+
+    #[test]
+    fn highlight_segments() {
+        assert_eq!(
+            segments("Open File", &[0, 5]),
+            vec![("O".into(), true), ("pen ".into(), false), ("F".into(), true), ("ile".into(), false)]
+        );
+    }
+}

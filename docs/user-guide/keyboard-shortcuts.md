@@ -1,0 +1,90 @@
+# Keyboard shortcuts
+
+Default shortcuts (Windows and Linux). A keybinding editor is planned; see the roadmap.
+
+## Workbench
+| Action | Keys |
+|---|---|
+| Command Palette | `Ctrl+Shift+P`, `F1` |
+| Go to File | `Ctrl+P` |
+| Open Folder | `Ctrl+K Ctrl+O` |
+| Open File | `Ctrl+O` |
+| New Untitled File | `Ctrl+N` |
+| Save | `Ctrl+S` |
+| Close Editor | `Ctrl+W` (or middle-click the tab) |
+| Next / Previous Editor | `Ctrl+Tab` / `Ctrl+Shift+Tab` |
+| Toggle Sidebar | `Ctrl+B` |
+| Color Theme | `Ctrl+K Ctrl+T` |
+| Quit | `Ctrl+Q` |
+
+## Editing
+| Action | Keys |
+|---|---|
+| Undo / Redo | `Ctrl+Z` / `Ctrl+Y`, `Ctrl+Shift+Z` |
+| Cut / Copy / Paste | `Ctrl+X` / `Ctrl+C` / `Ctrl+V` (with no selection: the whole line) |
+| Delete word left / right | `Ctrl+Backspace` / `Ctrl+Delete` |
+| Indent / Outdent | `Tab` / `Shift+Tab` |
+| Toggle line comment | `Ctrl+/` |
+| New line (keeps indentation, indents after `{ ( [`) | `Enter` |
+
+## Explorer
+| Action | Keys |
+|---|---|
+| Rename selected file or folder | `F2` |
+| Move selected item to the Recycle Bin / Trash | `Delete` (asks first) |
+| New file / folder, copy path, reveal | right-click menu or the buttons in the explorer header |
+
+## Find & replace
+| Action | Keys |
+|---|---|
+| Find (seeded with the selected text) | `Ctrl+F` |
+| Replace | `Ctrl+H` |
+| Next / previous match | `Enter` / `Shift+Enter` in the find field, `F3` / `Shift+F3` anywhere |
+| Match case / whole word / regular expression | `Alt+C` / `Alt+W` / `Alt+R` |
+| Switch between find and replace fields | `Tab` |
+| Replace current match and go to the next | `Enter` in the replace field |
+| Replace all (one undo step) | `Ctrl+Alt+Enter` |
+| Close | `Escape` |
+| Find in Files (the open folder) | `Ctrl+Shift+F`; `Enter` to search now, `Alt+C/W/R` toggles |
+
+In regular-expression mode the replacement can use `$1`, `${name}`, `$0`, `\n` and `\t`.
+
+## Terminal
+| Action | Keys |
+|---|---|
+| Show / hide the terminal | ``Ctrl+` `` |
+| New terminal (default shell) | ``Ctrl+Shift+` ``; pick another shell from the ⌄ menu in the panel |
+| Copy / paste | `Ctrl+Shift+C` / `Ctrl+Shift+V` or `Ctrl+V`; `Ctrl+C` copies if text is selected, otherwise interrupts |
+| Right-click | copy the selection, or paste if nothing is selected |
+
+Inside the terminal, `Ctrl+W`, `Ctrl+B`, `Ctrl+N`, `Ctrl+O`, `Ctrl+F`, `Ctrl+H`, `Ctrl+K` and `F3` go to the shell, not the editor. The command palette, Go to File, Find in Files, tab switching and Quit still work.
+
+## Git
+| Action | Keys |
+|---|---|
+| Source Control panel | `Ctrl+Shift+G` |
+| Commit (from the message box) | `Ctrl+Enter`; with nothing staged, all changes are committed |
+| Switch branch | click the branch in the status bar, or *Git: Switch Branch…* in the palette |
+| Fetch / Pull / Push | *Git: Fetch*, *Git: Pull*, *Git: Push* in the palette |
+
+## Language features (needs a language server)
+| Action | Keys |
+|---|---|
+| Go to definition | `F12` or `Ctrl+Click` |
+| Show suggestions | `Ctrl+Space` (also after `.` and other trigger characters); `↑`/`↓`, `Enter`/`Tab` to accept, `Esc` to close |
+| Format document | `Shift+Alt+F` |
+| Hover information | rest the mouse on a symbol or an underlined problem |
+
+## Selection & cursors
+| Action | Keys |
+|---|---|
+| Select all | `Ctrl+A` |
+| Expand selection to line | `Ctrl+L` (or triple-click) |
+| Select word | double-click |
+| Add next occurrence | `Ctrl+D` |
+| Add cursor above / below | `Ctrl+Alt+Up` / `Ctrl+Alt+Down` |
+| Add cursor at click | `Alt+Click` |
+| Back to a single cursor | `Escape` |
+| Move / select by word | `Ctrl+Left/Right`, with `Shift` to select |
+| Line start (smart) / end | `Home` / `End` |
+| Document start / end | `Ctrl+Home` / `Ctrl+End` |

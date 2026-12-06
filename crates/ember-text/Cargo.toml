@@ -1,0 +1,14 @@
+[package]
+name = "ember-text"
+description = "Text buffer, selections, transactions and editing commands for Ember Code (UI-independent)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+regex = "1"
+ropey.workspace = true
+
+[lints]
+workspace = true

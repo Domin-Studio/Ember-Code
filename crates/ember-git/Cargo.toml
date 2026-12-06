@@ -1,0 +1,16 @@
+[package]
+name = "ember-git"
+description = "Git integration for Ember Code: status, staging, commits, branches, line diffs (via the git CLI)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+similar = "3.2.1"
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

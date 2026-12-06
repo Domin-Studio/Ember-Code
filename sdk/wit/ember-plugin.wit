@@ -1,0 +1,46 @@
+// The Ember Code plugin API, version 0.1. Plugins are WebAssembly components
+// that import `host` and export `plugin`. They get no WASI: no files, network,
+// clock or environment except what `host` provides, and `host` checks the
+// permissions the user granted.
+package ember:plugin@0.1.0;
+
+interface host {
+    /// Writes a line to the Ember Code log. Always allowed.
+    log: func(message: string);
+
+    /// Shows a notification. Always allowed (rate-limited by the host).
+    notify: func(message: string, is-error: bool);
+
+    /// Sets this plugin's status-bar text; empty hides it. Needs `ui.statusbar`.
+    set-status: func(text: string);
+
+    /// The active file, relative to the open folder. Needs `workspace.read`.
+    active-file: func() -> option<string>;
+
+    /// Reads a UTF-8 file inside the open folder (relative path). Needs `workspace.read`.
+    read-file: func(path: string) -> result<string, string>;
+}
+
+interface plugin {
+    record command {
+        /// Unique within the plugin, e.g. "count-lines".
+        id: string,
+        /// Shown in the command palette as "<Plugin name>: <title>".
+        title: string,
+    }
+
+    /// Called once after loading. Returns the commands to add to the palette
+    /// (only kept if the plugin has `ui.commands`).
+    activate: func() -> list<command>;
+
+    /// One of this plugin's commands was chosen.
+    run-command: func(id: string) -> result<_, string>;
+
+    /// The active editor changed (relative path, if it's inside the folder).
+    active-file-changed: func(path: option<string>);
+}
+
+world extension {
+    import host;
+    export plugin;
+}

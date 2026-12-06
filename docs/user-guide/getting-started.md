@@ -1,0 +1,44 @@
+# Getting started
+
+> Ember Code is **pre-alpha**. This page describes only what works today.
+
+## Install
+There are no release builds yet. Build from source:
+
+```sh
+git clone https://github.com/Domin-Studio/Ember-Code
+cd Ember-Code
+cargo run --release -p ember-app
+```
+
+Once releases start, downloads will be on the [Releases page](https://github.com/Domin-Studio/Ember-Code/releases), and Ember Code will update itself from there.
+
+## Open a project
+- **Open Folder:** `Ctrl+K Ctrl+O`, the button in the empty sidebar, or pass a path: `ember path/to/project`
+- **Open File:** `Ctrl+O`, or `ember path/to/file.rs`
+- **Go to File:** `Ctrl+P` and type part of a name. Matching is fuzzy and respects `.gitignore`.
+
+## Edit
+Multiple cursors are built in: `Ctrl+D` selects the next occurrence, `Ctrl+Alt+Up/Down` adds a cursor above or below, and `Alt+Click` adds a cursor anywhere. See [Keyboard shortcuts](keyboard-shortcuts.md).
+
+Files are saved atomically (a crash mid-save can't truncate the original) and keep their line endings (LF or CRLF). If a file changes on disk while it's open, Ember Code reloads it, unless you have unsaved changes, in which case it warns you.
+
+Syntax highlighting (tree-sitter) covers Rust, Python, JavaScript/JSX, TypeScript/TSX, JSON, TOML, C, C++, C#, Java, Go, Shell, HTML, CSS and YAML. Other files open as plain text.
+
+`Ctrl+F` finds and `Ctrl+H` replaces in the current file; `Ctrl+Shift+F` searches every file in the folder (regex, match case and whole word supported).
+
+## Customize
+- **Theme:** `Ctrl+K Ctrl+T`, then use ↑/↓ to preview Ember Dark, Ember Light and Ember Midnight.
+- **Settings:** see [Settings](settings.md).
+
+## Not available yet
+Debugging, replace across files, split editors and plugins are planned.
+
+## Language servers
+Ember Code uses language servers that are **already installed** and on your `PATH`; it doesn't download anything. For Rust: `rustup component add rust-analyzer`. Others: `typescript-language-server`, `pyright-langserver`, `gopls`, `clangd`, `vscode-json-language-server` / `-css-` / `-html-`. When one is found, you get error underlines (counts in the status bar), hover, `F12` go to definition, `Ctrl+Space` completion and `Shift+Alt+F` formatting.
+
+## Git
+In a Git repository the status bar shows the branch, the explorer marks changed (**M**), new (**U**) and conflicted files, and the gutter marks lines changed since the last commit. `Ctrl+Shift+G` opens Source Control to stage, discard and commit. Ember Code runs your installed `git`, so your hooks, credential helper and commit signing apply as usual.
+
+## Terminal
+``Ctrl+` `` opens a terminal in the open folder. On Windows it uses PowerShell 7 if installed, otherwise Windows PowerShell; Command Prompt, Git Bash and WSL are offered when present. On Linux and macOS it uses your `$SHELL`. See the `[terminal]` section in [Settings](settings.md). See the [roadmap](../../ROADMAP.md).

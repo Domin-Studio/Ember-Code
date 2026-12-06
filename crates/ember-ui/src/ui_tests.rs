@@ -1,0 +1,673 @@
+//! Headless UI tests: real keystrokes go through the real keymap into the real
+//! views, on GPUI's test platform (no window on the user's desktop).
+
+use crate::actions;
+use crate::editor::Editor;
+use crate::theme::{SettingsState, ThemeState};
+use crate::workspace::Workspace;
+use ember_text::Buffer;
+use gpui::{Entity, Focusable, TestAppContext, VisualTestContext};
+
+fn init(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        cx.set_global(SettingsState(ember_settings::Settings::default()));
+        cx.set_global(ThemeState(ember_theme::ember_dark()));
+        actions::bind_keys(cx);
+    });
+}
+
+fn editor_window<'a>(text: &str, cx: &'a mut TestAppContext) -> (Entity<Editor>, &'a mut VisualTestContext) {
+    init(cx);
+    let text = text.to_string();
+    let (editor, vcx) = cx.add_window_view(|_, cx| Editor::new(Buffer::from_text(&text), None, cx));
+    vcx.update(|window, cx| window.focus(&editor.focus_handle(cx)));
+    (editor, vcx)
+}
+
+fn text(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> String {
+    editor.read_with(cx, |e, _| e.state.buffer.text())
+}
+
+#[gpui::test]
+fn typing_newline_indent_and_undo(cx: &mut TestAppContext) {
+    let (editor, cx) = editor_window("fn main() {\n    let name = 1;\n}", cx);
+    cx.simulate_keystrokes("down end enter");
+    cx.simulate_input("// typed");
+    assert_eq!(text(&editor, cx), "fn main() {\n    let name = 1;\n    // typed\n}");
+    cx.simulate_keystrokes("ctrl-z");
+    assert_eq!(text(&editor, cx), "fn main() {\n    let name = 1;\n    \n}");
+    cx.simulate_keystrokes("ctrl-z");
+    assert_eq!(text(&editor, cx), "fn main() {\n    let name = 1;\n}");
+    cx.simulate_keystrokes("ctrl-y ctrl-y");
+    assert_eq!(text(&editor, cx), "fn main() {\n    let name = 1;\n    // typed\n}");
+}
+
+#[gpui::test]
+fn ctrl_d_renames_all_occurrences(cx: &mut TestAppContext) {
+    let (editor, cx) = editor_window("let name = 1;\nprint(name);", cx);
+    cx.simulate_keystrokes("right right right right right ctrl-d ctrl-d");
+    cx.simulate_input("flame");
+    assert_eq!(text(&editor, cx), "let flame = 1;\nprint(flame);");
+}
+
+#[gpui::test]
+fn multi_cursor_and_comment_toggle(cx: &mut TestAppContext) {
+    let (editor, cx) = editor_window("a\nb\nc", cx);
+    cx.simulate_keystrokes("ctrl-alt-down ctrl-alt-down");
+    cx.simulate_input("x");
+    assert_eq!(text(&editor, cx), "xa\nxb\nxc");
+    cx.simulate_keystrokes("escape ctrl-a ctrl-/");
+    // Untitled buffers are plain text: no comment syntax, so nothing changes.
+    assert_eq!(text(&editor, cx), "xa\nxb\nxc");
+}
+
+#[gpui::test]
+fn clipboard_roundtrip(cx: &mut TestAppContext) {
+    let (editor, cx) = editor_window("one\ntwo", cx);
+    cx.simulate_keystrokes("ctrl-x");
+    assert_eq!(text(&editor, cx), "two");
+    cx.simulate_keystrokes("end ctrl-v");
+    assert_eq!(text(&editor, cx), "twoone\n");
+}
+
+#[gpui::test]
+fn open_folder_quick_open_edit_and_save(cx: &mut TestAppContext) {
+    init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("src")).unwrap();
+    std::fs::write(dir.path().join("src/lib.rs"), "pub fn a() {}\r\n").unwrap();
+    std::fs::write(dir.path().join("README.md"), "# demo\n").unwrap();
+    let root = dir.path().to_path_buf();
+
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    // Same as `run()`: the workspace has focus at startup.
+    cx.update(|window, cx| window.focus(&ws.focus_handle(cx)));
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_folder(root.clone(), window, cx)));
+    cx.run_until_parked();
+
+    // Quick open, fuzzy-find lib.rs, open it.
+    assert_eq!(ws.read_with(cx, |ws, _| ws.files_for_test()), Some(2), "files indexed");
+    cx.simulate_keystrokes("ctrl-p");
+    let palette = ws.read_with(cx, |ws, _| ws.palette_for_test()).expect("ctrl-p opens quick open");
+    cx.simulate_input("lib");
+    let (query, items, matches, loading) = palette.read_with(cx, |p, _| p.debug_state());
+    assert_eq!((query.as_str(), items, matches, loading), ("lib", 2, 1, false));
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let editor = ws.read_with(cx, |ws, _| ws.active_editor_for_test().expect("an editor is open"));
+    assert_eq!(editor.read_with(cx, |e, _| e.path().map(|p| p.to_path_buf())), Some(root.join("src/lib.rs")));
+
+    // Edit and save; CRLF line endings must survive.
+    cx.simulate_keystrokes("ctrl-end");
+    cx.simulate_input("// end");
+    assert!(editor.read_with(cx, |e, _| e.state.is_dirty()));
+    cx.simulate_keystrokes("ctrl-s");
+    cx.run_until_parked();
+    assert!(!editor.read_with(cx, |e, _| e.state.is_dirty()));
+    let saved = std::fs::read_to_string(root.join("src/lib.rs")).unwrap();
+    assert_eq!(saved, "pub fn a() {}\r\n// end");
+}
+
+#[gpui::test]
+fn check_for_updates_explains_why_a_dev_build_cannot_update(cx: &mut TestAppContext) {
+    init(cx);
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    cx.update(|window, cx| window.focus(&ws.focus_handle(cx)));
+    cx.dispatch_action(actions::CheckForUpdates);
+    cx.run_until_parked();
+    let notices = ws.read_with(cx, |ws, _| ws.notices_for_test());
+    // Test builds are never official release builds, so nothing is downloaded.
+    assert!(
+        notices.iter().any(|n| n.contains("can't update itself: this is not an official release build")
+            || n.contains("no data folder")),
+        "{notices:?}"
+    );
+}
+
+#[gpui::test]
+fn check_for_updates_respects_channel_none(cx: &mut TestAppContext) {
+    init(cx);
+    cx.update(|cx| {
+        let mut settings = ember_settings::Settings::default();
+        settings.update.channel = ember_settings::UpdateChannel::None;
+        cx.set_global(SettingsState(settings));
+    });
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    cx.update(|window, cx| window.focus(&ws.focus_handle(cx)));
+    cx.dispatch_action(actions::CheckForUpdates);
+    cx.run_until_parked();
+    let notices = ws.read_with(cx, |ws, _| ws.notices_for_test());
+    assert!(notices.iter().any(|n| n.contains("turned off")), "{notices:?}");
+}
+
+/// A workspace with one file open and focused in the editor.
+fn workspace_with_file<'a>(
+    content: &str,
+    cx: &'a mut TestAppContext,
+) -> (Entity<Workspace>, Entity<Editor>, tempfile::TempDir, &'a mut VisualTestContext) {
+    init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("notes.txt");
+    std::fs::write(&file, content).unwrap();
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    cx.update(|window, cx| window.focus(&ws.focus_handle(cx)));
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(file.clone(), window, cx)));
+    cx.run_until_parked();
+    let editor = ws.read_with(cx, |ws, _| ws.active_editor_for_test().expect("file opened"));
+    (ws, editor, dir, cx)
+}
+
+const FIRE: &str = "fire one\nfire two\nFIRE three\nfirefly\n";
+
+fn find_state(ws: &Entity<Workspace>, cx: &mut VisualTestContext) -> (usize, Option<usize>, Option<String>) {
+    let bar = ws.read_with(cx, |ws, _| ws.find_bar_for_test()).expect("find bar is open");
+    bar.read_with(cx, |b, _| b.debug_state())
+}
+
+fn selection(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> std::ops::Range<usize> {
+    editor.read_with(cx, |e, _| e.state.selections().primary().range())
+}
+
+#[gpui::test]
+fn find_steps_through_matches_and_toggles_options(cx: &mut TestAppContext) {
+    let (ws, editor, _dir, cx) = workspace_with_file(FIRE, cx);
+    cx.simulate_keystrokes("ctrl-f");
+    cx.simulate_input("fire");
+    assert_eq!(find_state(&ws, cx), (4, Some(0), None), "case-insensitive, includes 'firefly'");
+    assert_eq!(selection(&editor, cx), 0..4);
+
+    cx.simulate_keystrokes("enter");
+    assert_eq!(find_state(&ws, cx).1, Some(1));
+    assert_eq!(selection(&editor, cx), 9..13);
+    cx.simulate_keystrokes("shift-enter shift-enter");
+    assert_eq!(find_state(&ws, cx).1, Some(3), "wraps backwards to the last match");
+
+    cx.simulate_keystrokes("alt-c");
+    assert_eq!(find_state(&ws, cx).0, 3, "Match Case drops FIRE");
+    cx.simulate_keystrokes("alt-w");
+    assert_eq!(find_state(&ws, cx).0, 2, "Whole Word drops firefly");
+
+    cx.simulate_keystrokes("escape");
+    assert!(ws.read_with(cx, |ws, _| ws.find_bar_for_test()).is_none(), "Escape closes the bar");
+    assert!(cx.update(|window, cx| editor.focus_handle(cx).is_focused(window)), "focus returns to the editor");
+}
+
+#[gpui::test]
+fn replace_all_is_one_undo_step_from_the_editor(cx: &mut TestAppContext) {
+    let (ws, editor, _dir, cx) = workspace_with_file(FIRE, cx);
+    cx.simulate_keystrokes("ctrl-h");
+    cx.simulate_input("fire");
+    cx.simulate_keystrokes("tab");
+    cx.simulate_input("ember");
+    cx.simulate_keystrokes("ctrl-alt-enter");
+    assert_eq!(text(&editor, cx), "ember one\nember two\nember three\nemberfly\n");
+    assert_eq!(find_state(&ws, cx).0, 0, "matches are recomputed after the edit");
+
+    cx.simulate_keystrokes("escape ctrl-z");
+    assert_eq!(text(&editor, cx), FIRE);
+}
+
+#[gpui::test]
+fn replace_next_with_regex_groups(cx: &mut TestAppContext) {
+    let (ws, editor, _dir, cx) = workspace_with_file(FIRE, cx);
+    cx.simulate_keystrokes("ctrl-h alt-r alt-c");
+    cx.simulate_input(r"fire (\w+)");
+    assert_eq!(find_state(&ws, cx), (2, Some(0), None));
+    cx.simulate_keystrokes("tab");
+    cx.simulate_input("$1 fire");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(text(&editor, cx), "one fire\nfire two\nFIRE three\nfirefly\n");
+    assert_eq!(selection(&editor, cx), 9..17, "moved to the next match");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(text(&editor, cx), "one fire\ntwo fire\nFIRE three\nfirefly\n");
+}
+
+#[gpui::test]
+fn invalid_regex_is_reported_not_fatal(cx: &mut TestAppContext) {
+    let (ws, _editor, _dir, cx) = workspace_with_file(FIRE, cx);
+    cx.simulate_keystrokes("ctrl-f alt-r");
+    cx.simulate_input("fire(");
+    let (n, active, error) = find_state(&ws, cx);
+    assert_eq!((n, active), (0, None));
+    assert!(error.is_some_and(|e| e.contains("unclosed")));
+}
+
+#[gpui::test]
+fn find_is_seeded_from_the_selection(cx: &mut TestAppContext) {
+    let (ws, editor, _dir, cx) = workspace_with_file(FIRE, cx);
+    cx.update(|_, cx| editor.update(cx, |e, cx| e.reveal_range(9..13, cx)));
+    cx.simulate_keystrokes("ctrl-f");
+    assert_eq!(find_state(&ws, cx), (4, Some(1), None), "query 'fire' from the selection, current match kept");
+}
+
+/// A workspace on a temp folder (`src/lib.rs`, `README.md`) with the explorer focused.
+fn workspace_with_explorer(
+    cx: &mut TestAppContext,
+) -> (Entity<Workspace>, Entity<crate::explorer::Explorer>, tempfile::TempDir, &mut VisualTestContext) {
+    init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("src")).unwrap();
+    std::fs::write(dir.path().join("src/lib.rs"), "").unwrap();
+    std::fs::write(dir.path().join("README.md"), "").unwrap();
+    let root = dir.path().to_path_buf();
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_folder(root, window, cx)));
+    cx.run_until_parked();
+    let explorer = ws.read_with(cx, |ws, _| ws.explorer_for_test());
+    cx.update(|window, cx| window.focus(&explorer.focus_handle(cx)));
+    (ws, explorer, dir, cx)
+}
+
+fn rows(explorer: &Entity<crate::explorer::Explorer>, cx: &mut VisualTestContext) -> Vec<String> {
+    explorer.read_with(cx, |e, _| e.debug_rows())
+}
+
+#[gpui::test]
+fn explorer_creates_and_renames_files_and_tabs_follow(cx: &mut TestAppContext) {
+    let (ws, explorer, dir, cx) = workspace_with_explorer(cx);
+    assert_eq!(rows(&explorer, cx), ["src", "README.md"]);
+
+    cx.dispatch_action(crate::explorer::NewFile);
+    assert!(explorer.read_with(cx, |e, _| e.is_editing()));
+    cx.simulate_input("notes.md");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(dir.path().join("notes.md").is_file(), "file created on disk");
+    assert_eq!(rows(&explorer, cx), ["src", "notes.md", "README.md"]);
+    let paths = ws.read_with(cx, |ws, cx| ws.editor_paths_for_test(cx));
+    assert_eq!(paths, [Some(dir.path().join("notes.md"))], "new file opens in a tab");
+
+    // F2 renames the selected (new) file; the stem is preselected, so typing replaces it.
+    cx.update(|window, cx| window.focus(&explorer.focus_handle(cx)));
+    cx.simulate_keystrokes("f2");
+    cx.simulate_input("todo");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(dir.path().join("todo.md").is_file() && !dir.path().join("notes.md").exists());
+    let paths = ws.read_with(cx, |ws, cx| ws.editor_paths_for_test(cx));
+    assert_eq!(paths, [Some(dir.path().join("todo.md"))], "open tab follows the rename");
+}
+
+#[gpui::test]
+fn explorer_new_folder_inside_selected_folder_and_escape_cancels(cx: &mut TestAppContext) {
+    let (_ws, explorer, dir, cx) = workspace_with_explorer(cx);
+    // Select "src" (expands it), then create a folder inside it.
+    cx.update(|_, cx| explorer.update(cx, |e, cx| e.reveal(&dir.path().join("src"), cx)));
+    cx.dispatch_action(crate::explorer::NewFolder);
+    cx.simulate_input("util");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(dir.path().join("src/util").is_dir());
+    assert_eq!(rows(&explorer, cx), ["src", "  util", "  lib.rs", "README.md"]);
+
+    cx.update(|window, cx| window.focus(&explorer.focus_handle(cx)));
+    cx.dispatch_action(crate::explorer::NewFile);
+    cx.simulate_input("never.txt");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(!explorer.read_with(cx, |e, _| e.is_editing()));
+    assert!(!dir.path().join("src/util/never.txt").exists(), "Escape creates nothing");
+}
+
+#[gpui::test]
+fn explorer_rejects_invalid_names(cx: &mut TestAppContext) {
+    let (ws, _explorer, dir, cx) = workspace_with_explorer(cx);
+    cx.dispatch_action(crate::explorer::NewFile);
+    cx.simulate_input("a/b.txt");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(!dir.path().join("a").exists());
+    let notices = ws.read_with(cx, |ws, _| ws.notices_for_test());
+    assert!(!notices.is_empty(), "an error is shown");
+}
+
+#[gpui::test]
+fn explorer_delete_asks_first(cx: &mut TestAppContext) {
+    let (_ws, explorer, dir, cx) = workspace_with_explorer(cx);
+    let readme = dir.path().join("README.md");
+    cx.update(|_, cx| explorer.update(cx, |e, cx| e.reveal(&readme, cx)));
+    cx.simulate_keystrokes("delete");
+    assert!(cx.has_pending_prompt(), "Delete asks for confirmation");
+    // Cancel: the test must never move real files to the user's Recycle Bin.
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert!(readme.exists());
+}
+
+#[gpui::test]
+fn files_changed_on_disk_reload_unless_dirty(cx: &mut TestAppContext) {
+    let (ws, editor, _dir, cx) = workspace_with_file("one\n", cx);
+    let path = editor.read_with(cx, |e, _| e.path().unwrap().to_path_buf());
+    let changed =
+        |p: &std::path::Path| ember_project::watch::Changes { dirs: vec![], files: vec![p.to_path_buf()], git: false };
+
+    // Clean editor: adopt the new contents and stay clean.
+    std::fs::write(&path, "two\r\n").unwrap();
+    cx.update(|_, cx| ws.update(cx, |ws, cx| ws.on_disk_changes(changed(&path), cx)));
+    cx.run_until_parked();
+    assert_eq!(text(&editor, cx), "two\n");
+    assert!(!editor.read_with(cx, |e, _| e.state.is_dirty()));
+    // The reload is undoable like any edit.
+    cx.simulate_keystrokes("ctrl-z");
+    assert_eq!(text(&editor, cx), "one\n");
+    cx.simulate_keystrokes("ctrl-y");
+
+    // Dirty editor: keep the user's text and warn.
+    cx.simulate_keystrokes("ctrl-end");
+    cx.simulate_input("mine");
+    std::fs::write(&path, "theirs\n").unwrap();
+    cx.update(|_, cx| ws.update(cx, |ws, cx| ws.on_disk_changes(changed(&path), cx)));
+    cx.run_until_parked();
+    assert_eq!(text(&editor, cx), "two\nmine");
+    let notices = ws.read_with(cx, |ws, _| ws.notices_for_test());
+    assert!(notices.iter().any(|n| n.contains("changed on disk")), "{notices:?}");
+}
+
+#[gpui::test]
+fn syntax_highlighting_follows_edits_and_language(cx: &mut TestAppContext) {
+    init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("main.rs");
+    std::fs::write(&file, "fn main() {}\n").unwrap();
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(file.clone(), window, cx)));
+    cx.run_until_parked();
+    let editor = ws.read_with(cx, |ws, _| ws.active_editor_for_test().unwrap());
+    let names = |cx: &mut VisualTestContext| editor.update(cx, |e, _| e.highlight_names_for_test());
+
+    let before = names(cx);
+    assert!(before.contains(&("fn".to_string(), "keyword")), "{before:?}");
+
+    // Typing a string literal is picked up by the incremental re-parse.
+    cx.simulate_keystrokes("ctrl-end");
+    cx.simulate_input("const S: &str = \"ember\";");
+    let after = names(cx);
+    assert!(after.iter().any(|(t, n)| t == "\"ember\"" && *n == "string"), "{after:?}");
+    assert!(after.contains(&("const".to_string(), "keyword")), "{after:?}");
+
+    // Renaming to a language without a grammar turns highlighting off.
+    let txt = dir.path().join("main.txt");
+    cx.update(|_, cx| editor.update(cx, |e, cx| e.set_path(txt.clone(), cx)));
+    assert!(names(cx).is_empty());
+}
+
+#[gpui::test]
+fn find_in_files_lists_matches_and_opens_them(cx: &mut TestAppContext) {
+    init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.rs"), "fn ember() {}\n").unwrap();
+    std::fs::write(dir.path().join("b.txt"), "nothing here\n").unwrap();
+    std::fs::create_dir(dir.path().join("docs")).unwrap();
+    std::fs::write(dir.path().join("docs/d.md"), "Ember\nember again\n").unwrap();
+    let root = dir.path().to_path_buf();
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    cx.update(|window, cx| window.focus(&ws.focus_handle(cx)));
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_folder(root.clone(), window, cx)));
+    cx.run_until_parked();
+
+    cx.simulate_keystrokes("ctrl-shift-f");
+    cx.simulate_input("ember");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let search = ws.read_with(cx, |ws, _| ws.search_for_test());
+    assert_eq!(search.read_with(cx, |s, _| s.debug_state()), (2, 3, false, None), "2 files, 3 matches");
+
+    cx.simulate_keystrokes("alt-c");
+    cx.run_until_parked();
+    assert_eq!(search.read_with(cx, |s, _| s.debug_state()).1, 2, "Match Case drops 'Ember'");
+
+    // Results are sorted by path: a.rs first. Row 1 is its first match line.
+    cx.update(|_, cx| search.update(cx, |s, cx| s.click_row_for_test(1, cx)));
+    cx.run_until_parked();
+    let editor = ws.read_with(cx, |ws, _| ws.active_editor_for_test().expect("a.rs opened"));
+    assert_eq!(editor.read_with(cx, |e, _| e.path().map(|p| p.to_path_buf())), Some(root.join("a.rs")));
+    assert_eq!(selection(&editor, cx), 3..8, "the match is selected");
+}
+
+#[gpui::test]
+fn terminal_opens_routes_keys_to_the_shell_and_hides(cx: &mut TestAppContext) {
+    init(cx);
+    // A shell that stays alive whatever keys it gets (the default shell may
+    // exit on some CI runners, which closes the panel and makes this test flaky).
+    cx.update(|cx| {
+        let mut settings = ember_settings::Settings::default();
+        settings.terminal.shell = if cfg!(windows) { "cmd.exe".into() } else { "/bin/sh".into() };
+        cx.set_global(SettingsState(settings));
+    });
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    cx.update(|window, cx| window.focus(&ws.focus_handle(cx)));
+    cx.simulate_keystrokes("ctrl-`");
+    cx.run_until_parked();
+    let panel = ws.read_with(cx, |ws, _| ws.terminal_for_test()).expect("terminal panel shown");
+    let view = panel.read_with(cx, |p, _| p.active_view()).expect("a shell started");
+    assert!(cx.update(|window, cx| view.focus_handle(cx).is_focused(window)), "the new terminal has focus");
+
+    // Shell keys reach the shell instead of triggering editor shortcuts.
+    cx.simulate_keystrokes("ctrl-w ctrl-b ctrl-k ctrl-c up enter");
+    cx.simulate_input("ls");
+    let sent: Vec<u8> = view.read_with(cx, |v, _| v.sent.concat());
+    // Had the workbench handled Ctrl+W/B/K, they wouldn't have reached the shell.
+    assert_eq!(sent, b"\x17\x02\x0b\x03\x1b[A\rls");
+
+    // Workbench shortcuts that matter still work from the terminal.
+    cx.simulate_keystrokes("ctrl-`");
+    assert!(ws.read_with(cx, |ws, _| ws.terminal_for_test()).is_none(), "Ctrl+` hides the panel");
+    cx.update(|_, cx| panel.update(cx, |p, cx| p.kill_active(cx)));
+}
+
+fn git(dir: &std::path::Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git").current_dir(dir).args(args).output().expect("git is installed");
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+#[gpui::test]
+fn git_status_markers_and_commit(cx: &mut TestAppContext) {
+    init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path())
+        .map(|p| {
+            let s = p.to_string_lossy().to_string();
+            std::path::PathBuf::from(s.strip_prefix(r"\\?\").unwrap_or(&s))
+        })
+        .unwrap();
+    git(&root, &["init", "-q", "-b", "main"]);
+    git(&root, &["config", "user.name", "Ember Test"]);
+    git(&root, &["config", "user.email", "test@example.invalid"]);
+    git(&root, &["config", "commit.gpgsign", "false"]);
+    git(&root, &["config", "core.autocrlf", "false"]);
+    std::fs::write(root.join("a.txt"), "one\ntwo\n").unwrap();
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-q", "-m", "init"]);
+    std::fs::write(root.join("b.txt"), "new file\n").unwrap();
+
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    cx.update(|window, cx| window.focus(&ws.focus_handle(cx)));
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_folder(root.clone(), window, cx)));
+    cx.run_until_parked();
+
+    let model = ws.read_with(cx, |ws, _| ws.git_for_test());
+    let (branch, untracked) = model.read_with(cx, |g, _| (g.branch_label(), g.change_for(&root.join("b.txt"), false)));
+    assert_eq!(branch.as_deref(), Some("main"));
+    assert_eq!(untracked, Some(ember_git::Change::Untracked), "explorer badge source");
+
+    // Gutter markers follow typing, against the committed text.
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(root.join("a.txt"), window, cx)));
+    cx.run_until_parked();
+    let editor = ws.read_with(cx, |ws, _| ws.active_editor_for_test().unwrap());
+    assert!(editor.update(cx, |e, _| e.hunks_for_test()).is_empty());
+    cx.simulate_keystrokes("ctrl-end");
+    cx.simulate_input("three");
+    let hunks = editor.update(cx, |e, _| e.hunks_for_test());
+    assert_eq!(hunks, vec![ember_git::Hunk { kind: ember_git::HunkKind::Added, lines: 2..3 }]);
+
+    // Commit from the Source Control panel (nothing staged = commit all).
+    cx.simulate_keystrokes("ctrl-shift-g");
+    cx.simulate_input("Add b.txt");
+    cx.simulate_keystrokes("ctrl-enter");
+    cx.run_until_parked();
+    assert_eq!(git(&root, &["log", "-1", "--format=%s"]).trim(), "Add b.txt");
+    assert!(git(&root, &["status", "--porcelain"]).is_empty(), "b.txt committed; a.txt edits are unsaved");
+    let entries = model.read_with(cx, |g, _| g.status.as_ref().map(|s| s.entries.len()));
+    assert_eq!(entries, Some(0));
+}
+
+/// Pumps the executor until `done` holds (real threads deliver LSP replies).
+fn wait_until(cx: &mut VisualTestContext, mut done: impl FnMut(&mut VisualTestContext) -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        cx.run_until_parked();
+        if done(cx) {
+            return;
+        }
+        assert!(std::time::Instant::now() < deadline, "timed out");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// An in-process language server speaking real JSON-RPC over OS pipes.
+fn fake_language_server() -> crate::lsp::Launcher {
+    use ember_lsp::serde_json::{Value, json};
+    std::sync::Arc::new(|_config, _root, on_event| {
+        let (client_read, server_write) = std::io::pipe()?;
+        let (server_read, client_write) = std::io::pipe()?;
+        std::thread::spawn(move || {
+            let mut reader = std::io::BufReader::new(server_read);
+            let mut out = server_write;
+            while let Ok(Some(msg)) = ember_lsp::read_message(&mut reader) {
+                let id = msg.get("id").cloned();
+                let reply = |result: Value| json!({"jsonrpc": "2.0", "id": id, "result": result});
+                let uri = msg["params"]["textDocument"]["uri"].clone();
+                let send = |out: &mut std::io::PipeWriter, v: Value| ember_lsp::write_message(out, &v).unwrap();
+                match msg["method"].as_str().unwrap_or("") {
+                    "initialize" => send(
+                        &mut out,
+                        reply(json!({"capabilities": {
+                            "positionEncoding": "utf-16",
+                            "hoverProvider": true,
+                            "definitionProvider": true,
+                            "documentFormattingProvider": true,
+                            "completionProvider": {"triggerCharacters": ["."]}
+                        }})),
+                    ),
+                    "textDocument/didOpen" => send(
+                        &mut out,
+                        json!({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics",
+                        "params": {"uri": uri, "diagnostics": [{"range": {"start": {"line": 0, "character": 3}, "end": {"line": 0, "character": 7}},
+                        "severity": 1, "message": "unused function"}]}}),
+                    ),
+                    "textDocument/hover" => send(
+                        &mut out,
+                        reply(json!({"contents": {"kind": "markdown", "value": "```rust\nfn main()\n```"}})),
+                    ),
+                    "textDocument/definition" => send(
+                        &mut out,
+                        reply(json!({"uri": uri,
+                        "range": {"start": {"line": 1, "character": 3}, "end": {"line": 1, "character": 9}}})),
+                    ),
+                    "textDocument/completion" => send(
+                        &mut out,
+                        reply(json!([
+                            {"label": "println!", "insertText": "println!(\"$1\")", "insertTextFormat": 2},
+                            {"label": "print", "detail": "fn print()"}
+                        ])),
+                    ),
+                    "textDocument/formatting" => send(
+                        &mut out,
+                        reply(
+                            json!([{"range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}}, "newText": "// formatted\n"}]),
+                        ),
+                    ),
+                    "shutdown" => send(&mut out, reply(Value::Null)),
+                    _ => {}
+                }
+            }
+        });
+        Ok(ember_lsp::Client::connect(client_read, client_write, Default::default(), on_event))
+    })
+}
+
+#[gpui::test]
+fn language_server_features(cx: &mut TestAppContext) {
+    init(cx);
+    crate::lsp::TEST_LAUNCHER.with(|t| *t.borrow_mut() = Some(fake_language_server()));
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("main.rs");
+    std::fs::write(&file, "fn main() {}\nfn helper() {}\n").unwrap();
+    let root = dir.path().to_path_buf();
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_folder(root.clone(), window, cx)));
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(file.clone(), window, cx)));
+    cx.run_until_parked();
+    let editor = ws.read_with(cx, |ws, _| ws.active_editor_for_test().unwrap());
+
+    // Diagnostics arrive after didOpen and land on the right chars.
+    wait_until(cx, |cx| !editor.read_with(cx, |e, _| e.diagnostics_for_test().is_empty()));
+    let d = editor.read_with(cx, |e, _| e.diagnostics_for_test()[0].clone());
+    assert_eq!((d.range, d.severity, d.message.as_str()), (3..7, crate::editor::Severity::Error, "unused function"));
+
+    // Hover combines the diagnostic and the server's text (code fences removed).
+    cx.update(|_, cx| editor.update(cx, |_, cx| cx.emit(crate::editor::EditorEvent::Hover(4))));
+    wait_until(cx, |cx| editor.read_with(cx, |e, _| e.hover_text_for_test().is_some_and(|t| t.contains("fn main()"))));
+    let hover = editor.read_with(cx, |e, _| e.hover_text_for_test().unwrap());
+    assert_eq!(hover, "unused function\n\nfn main()");
+
+    // F12 jumps to the definition the server returns.
+    cx.update(|window, cx| window.focus(&editor.focus_handle(cx)));
+    cx.simulate_keystrokes("f12");
+    wait_until(cx, |cx| selection(&editor, cx) == (16..22));
+
+    // Typing a trigger character opens completions; filtering and accepting work.
+    cx.simulate_keystrokes("ctrl-end");
+    cx.simulate_input("x.");
+    wait_until(cx, |cx| !editor.read_with(cx, |e, _| e.completion_labels_for_test().is_empty()));
+    cx.simulate_input("prin");
+    assert_eq!(editor.read_with(cx, |e, _| e.completion_labels_for_test()), ["print", "println!"]);
+    cx.simulate_keystrokes("down enter");
+    assert!(text(&editor, cx).ends_with("x.println!(\"\")"), "{}", text(&editor, cx));
+
+    // Format applies the server's edits.
+    cx.simulate_keystrokes("shift-alt-f");
+    wait_until(cx, |cx| text(&editor, cx).starts_with("// formatted\n"));
+}
+
+#[gpui::test]
+fn plugins_ask_for_permission_then_add_commands_and_status(cx: &mut TestAppContext) {
+    // Build the example plugin (cached by cargo across runs).
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let example = manifest_dir.join("../../sdk/examples/word-count");
+    let target = manifest_dir.join("../../target/plugin-fixtures");
+    let status = std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
+        .args(["build", "--release", "-q", "--target", "wasm32-unknown-unknown", "--manifest-path"])
+        .arg(example.join("Cargo.toml"))
+        .arg("--target-dir")
+        .arg(&target)
+        .status()
+        .unwrap();
+    assert!(status.success(), "needs `rustup target add wasm32-unknown-unknown`");
+    let plugins = tempfile::tempdir().unwrap();
+    let installed = plugins.path().join("ember.word-count");
+    std::fs::create_dir(&installed).unwrap();
+    std::fs::copy(example.join("plugin.toml"), installed.join("plugin.toml")).unwrap();
+    std::fs::copy(target.join("wasm32-unknown-unknown/release/word_count.wasm"), installed.join("plugin.wasm"))
+        .unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::write(folder.path().join("notes.txt"), "a b c d e\n").unwrap();
+
+    init(cx);
+    crate::workspace::TEST_PLUGINS_DIR.with(|d| *d.borrow_mut() = Some(plugins.path().to_path_buf()));
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_folder(folder.path().to_path_buf(), window, cx)));
+    wait_until(cx, |cx| cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Allow");
+    let store = ws.read_with(cx, |ws, _| ws.plugins_for_test());
+    wait_until(cx, |cx| !store.read_with(cx, |s, _| s.commands().is_empty()));
+    let labels: Vec<String> = store.read_with(cx, |s, _| s.commands().into_iter().map(|c| c.label).collect());
+    assert_eq!(labels, ["Word Count: Count Words in Active File"]);
+    let approvals = std::fs::read_to_string(plugins.path().join("approvals.toml")).unwrap();
+    assert!(approvals.contains("allowed = true"), "{approvals}");
+
+    // Opening a file updates the plugin's status-bar text.
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(folder.path().join("notes.txt"), window, cx)));
+    wait_until(cx, |cx| store.read_with(cx, |s, _| s.statuses()) == ["5 words"]);
+}

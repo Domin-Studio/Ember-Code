@@ -1,0 +1,145 @@
+//! Loads real plugins built from source for wasm32-unknown-unknown.
+
+use super::*;
+use std::sync::OnceLock;
+
+/// Builds a plugin crate once per test run and returns its `.wasm`.
+fn build(dir: &str, artifact: &str) -> Vec<u8> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let target_dir = root.join("../../target/plugin-fixtures");
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let status = std::process::Command::new(cargo)
+        .args(["build", "--release", "-q", "--target", "wasm32-unknown-unknown", "--manifest-path"])
+        .arg(root.join(dir).join("Cargo.toml"))
+        .arg("--target-dir")
+        .arg(&target_dir)
+        .status()
+        .expect("run cargo");
+    assert!(status.success(), "building {dir} failed (is `rustup target add wasm32-unknown-unknown` done?)");
+    std::fs::read(target_dir.join("wasm32-unknown-unknown/release").join(artifact)).unwrap()
+}
+
+fn word_count() -> &'static [u8] {
+    static W: OnceLock<Vec<u8>> = OnceLock::new();
+    W.get_or_init(|| build("../../sdk/examples/word-count", "word_count.wasm"))
+}
+
+fn spin() -> &'static [u8] {
+    static W: OnceLock<Vec<u8>> = OnceLock::new();
+    W.get_or_init(|| build("tests/fixtures/spin", "spin_plugin.wasm"))
+}
+
+fn manifest(perms: &[&str]) -> Manifest {
+    let text = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sdk/examples/word-count/plugin.toml"),
+    )
+    .unwrap();
+    let mut m = Manifest::parse(&text).unwrap();
+    m.permissions = perms.iter().map(|s| s.to_string()).collect();
+    m
+}
+
+fn grant(perms: &[&str]) -> HashSet<String> {
+    perms.iter().map(|s| s.to_string()).collect()
+}
+
+fn notices(effects: &[Effect]) -> Vec<String> {
+    effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Notice { message, .. } => Some(message.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn word_count_plugin_end_to_end() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.txt"), "one two three\nfour\n").unwrap();
+    let all = ["workspace.read", "ui.statusbar", "ui.commands"];
+    let host = Host::new().unwrap();
+    let mut p = host.load(manifest(&all), word_count(), grant(&all), Some(dir.path().to_path_buf())).unwrap();
+
+    let effects = p.activate().unwrap();
+    assert_eq!(p.commands, [("count".to_string(), "Count Words in Active File".to_string())]);
+    assert!(effects.contains(&Effect::Log("word-count activated".into())));
+
+    p.set_active_file(Some("a.txt".into())).unwrap();
+    assert_eq!(p.status, "4 words");
+
+    let effects = p.run_command("count").unwrap();
+    assert_eq!(notices(&effects), ["a.txt: 4 words, 2 lines"]);
+
+    let effects = p.run_command("nope").unwrap();
+    assert_eq!(notices(&effects), ["Word Count: unknown command nope"]);
+}
+
+#[test]
+fn permissions_are_enforced() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.txt"), "secret words").unwrap();
+    let host = Host::new().unwrap();
+    // Nothing granted: no commands, no status, no file access.
+    let mut p = host.load(manifest(&[]), word_count(), grant(&[]), Some(dir.path().to_path_buf())).unwrap();
+    p.activate().unwrap();
+    assert!(p.commands.is_empty(), "ui.commands not granted");
+    let effects = p.set_active_file(Some("a.txt".into())).unwrap();
+    assert_eq!(p.status, "");
+    assert!(effects.iter().any(|e| matches!(e, Effect::Log(l) if l.contains("workspace.read"))), "{effects:?}");
+    let effects = p.run_command("count").unwrap();
+    assert_eq!(notices(&effects), ["No file is open."], "active-file is hidden without workspace.read");
+}
+
+#[test]
+fn plugins_cannot_read_outside_the_folder() {
+    let outer = tempfile::tempdir().unwrap();
+    std::fs::write(outer.path().join("outside.txt"), "private").unwrap();
+    let ws = outer.path().join("ws");
+    std::fs::create_dir(&ws).unwrap();
+    let host = Host::new().unwrap();
+    let mut p = host.load(manifest(&["workspace.read"]), spin(), grant(&["workspace.read"]), Some(ws)).unwrap();
+    p.activate().unwrap();
+    let effects = p.run_command("escape").unwrap();
+    assert_eq!(notices(&effects), ["Word Count: only paths inside the open folder are allowed"]);
+}
+
+#[test]
+fn runaway_plugins_are_stopped() {
+    let host = Host::new().unwrap();
+    let mut p = host.load(manifest(&[]), spin(), grant(&[]), None).unwrap();
+    p.activate().unwrap();
+    let started = std::time::Instant::now();
+    let err = p.run_command("spin").unwrap_err().to_string();
+    assert!(err.contains("took too long"), "{err}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(30));
+    let err = p.run_command("alloc").unwrap_err().to_string();
+    assert!(err.contains("failed"), "allocating past the memory limit traps: {err}");
+}
+
+#[test]
+fn install_discover_and_reject_garbage() {
+    let src = tempfile::tempdir().unwrap();
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sdk/examples/word-count/plugin.toml"),
+        src.path().join("plugin.toml"),
+    )
+    .unwrap();
+    std::fs::write(src.path().join("plugin.wasm"), word_count()).unwrap();
+    let plugins = tempfile::tempdir().unwrap();
+    let host = Host::new().unwrap();
+    let installed = install_from_folder(&host, src.path(), plugins.path()).unwrap();
+    assert_eq!(installed.manifest.id, "ember.word-count");
+    let found = discover(plugins.path());
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].as_ref().unwrap().manifest.name, "Word Count");
+
+    assert!(componentize(b"not wasm at all").is_err());
+    // A valid but empty module: it becomes a component, yet isn't a plugin.
+    let plain = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
+    let err = host.check(&plain).unwrap_err().to_string();
+    assert!(err.contains("isn't an Ember Code plugin"), "{err}");
+    std::fs::write(src.path().join("plugin.wasm"), plain).unwrap();
+    assert!(install_from_folder(&host, src.path(), plugins.path()).is_err());
+    assert!(host.check(word_count()).is_ok());
+}

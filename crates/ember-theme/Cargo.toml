@@ -1,0 +1,16 @@
+[package]
+name = "ember-theme"
+description = "Theme model and built-in Ember themes for Ember Code"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde.workspace = true
+
+[dev-dependencies]
+toml.workspace = true
+
+[lints]
+workspace = true

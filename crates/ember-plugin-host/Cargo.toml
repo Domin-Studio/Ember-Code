@@ -1,0 +1,20 @@
+[package]
+name = "ember-plugin-host"
+description = "Ember Code plugin host: WebAssembly components on Wasmtime, capability permissions, resource limits"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde = { workspace = true, features = ["derive"] }
+toml.workspace = true
+wasmtime = { version = "50.0.4", default-features = false, features = ["anyhow", "component-model", "cranelift", "runtime", "std"] }
+wit-component = "0.264.0"
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

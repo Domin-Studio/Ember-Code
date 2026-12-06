@@ -1,0 +1,8 @@
+# ember.exe release (lto thin), commit c3b3a7e + release profile; Windows 11 Pro 26300; Ryzen 7 5700X, Radeon RX 9070, 32 GB
+# launch: ember.exe <Ember-Code repo folder>; window_ms = Start-Process -> MainWindowHandle != 0; memory sampled after 10 s idle
+run,window_ms,working_set_mb,private_mb,threads
+1,710,107.0,129.2,28
+2,203,72.0,100.6,28
+3,259,72.4,101.0,28
+4,190,71.8,100.1,28
+5,188,76.1,110.0,28

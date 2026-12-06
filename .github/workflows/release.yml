@@ -1,0 +1,127 @@
+# Builds a release and attaches it to a **draft** GitHub release.
+#
+# Publishing stays a manual, owner-approved step: nothing reaches users (or the
+# in-app updater, which ignores drafts) until someone presses "Publish".
+#
+# Requirements (see docs/maintainers/releasing.md):
+#   - the tag (vX.Y.Z) matches the workspace version in Cargo.toml
+#   - crates/ember-updater/update-key.pub holds the release public key
+#   - the repository secret EMBER_UPDATE_SIGNING_KEY holds the matching private key
+name: Release (draft)
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to build, e.g. v0.2.0"
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  build:
+    name: Build (${{ matrix.platform }})
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - os: windows-latest
+            platform: windows-x86_64
+            bin: ember.exe
+            asset: ember-windows-x86_64.exe
+          - os: ubuntu-latest
+            platform: linux-x86_64
+            bin: ember
+            asset: ember-linux-x86_64
+    runs-on: ${{ matrix.os }}
+    env:
+      # Marks the binary as an official build: only these update themselves.
+      EMBER_OFFICIAL_BUILD: "1"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.TAG }}
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Linux system libraries (GPUI)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev \
+            libxcb1-dev libfontconfig-dev libfreetype-dev libvulkan-dev libasound2-dev \
+            libzstd-dev libssl-dev pkg-config
+      - name: Tag must match the workspace version
+        shell: bash
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "v$version" != "$TAG" ]; then
+            echo "::error::Tag $TAG does not match Cargo.toml version $version"
+            exit 1
+          fi
+      - name: Release key must be present
+        shell: bash
+        run: |
+          if ! grep -qE '^[0-9a-f]{64}$' crates/ember-updater/update-key.pub 2>/dev/null; then
+            echo "::error::crates/ember-updater/update-key.pub has no public key; see docs/maintainers/releasing.md"
+            exit 1
+          fi
+      - run: cargo build --release --locked -p ember-app
+      - name: Stage
+        shell: bash
+        run: |
+          mkdir dist
+          cp "target/release/${{ matrix.bin }}" "dist/${{ matrix.asset }}"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.platform }}
+          path: dist/${{ matrix.asset }}
+          if-no-files-found: error
+
+  draft:
+    name: Sign & create draft release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.TAG }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Build release tool
+        run: cargo build --release --locked -p ember-updater --bin ember-release
+      - name: Write and sign update manifest
+        env:
+          EMBER_UPDATE_SIGNING_KEY: ${{ secrets.EMBER_UPDATE_SIGNING_KEY }}
+        run: |
+          if [ -z "$EMBER_UPDATE_SIGNING_KEY" ]; then
+            echo "::error::The EMBER_UPDATE_SIGNING_KEY secret is not set"
+            exit 1
+          fi
+          tool=target/release/ember-release
+          "$tool" manifest --version "${TAG#v}" \
+            --asset windows-x86_64=dist/ember-windows-x86_64.exe \
+            --asset linux-x86_64=dist/ember-linux-x86_64 \
+            --out dist/update-manifest.json
+          "$tool" sign dist/update-manifest.json
+          # Proves the secret matches the public key compiled into the app.
+          "$tool" verify dist/update-manifest.json
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          flags=(--draft --verify-tag --title "Ember Code ${TAG#v}" --generate-notes)
+          case "$TAG" in *-*) flags+=(--prerelease) ;; esac
+          gh release create "$TAG" "${flags[@]}" dist/*
+          echo "Draft created. Review it on GitHub and publish it manually." >> "$GITHUB_STEP_SUMMARY"

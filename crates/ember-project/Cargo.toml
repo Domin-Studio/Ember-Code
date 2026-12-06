@@ -1,0 +1,19 @@
+[package]
+name = "ember-project"
+description = "Workspace folders, file tree and file operations for Ember Code"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+ignore.workspace = true
+notify = "9.0.0"
+thiserror.workspace = true
+trash.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

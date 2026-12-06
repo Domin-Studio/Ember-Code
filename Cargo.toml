@@ -1,0 +1,54 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/Domin-Studio/Ember-Code"
+
+# Lockfile pins (Linux): gpui 0.2.2 -> zed-async-tar -> xattr 0.2.3 uses `libc::ENOATTR`,
+# which libc 0.2.190 removed from its Linux bindings. Cargo.lock therefore pins
+# libc = 0.2.189 and mio = 1.2.4 (mio 1.2.5 requires libc >= 0.2.190).
+# Do not `cargo update` these until gpui no longer depends on xattr 0.2; the Linux CI job catches a regression.
+# For the same reason wasmtime stays at 50.x (wasmtime 51 requires libc >= 0.2.190).
+[workspace.dependencies]
+ember-text = { path = "crates/ember-text" }
+ember-theme = { path = "crates/ember-theme" }
+ember-ui = { path = "crates/ember-ui" }
+ember-settings = { path = "crates/ember-settings" }
+ember-project = { path = "crates/ember-project" }
+ember-core = { path = "crates/ember-core" }
+ember-updater = { path = "crates/ember-updater" }
+ember-syntax = { path = "crates/ember-syntax" }
+ember-search = { path = "crates/ember-search" }
+ember-terminal = { path = "crates/ember-terminal" }
+ember-git = { path = "crates/ember-git" }
+ember-lsp = { path = "crates/ember-lsp" }
+ember-plugin-host = { path = "crates/ember-plugin-host" }
+ropey = "1.6"
+serde = { version = "1", features = ["derive"] }
+toml = "1"
+toml_edit = "0.25"
+thiserror = "2"
+ignore = "0.4"
+gpui = "=0.2.2"
+anyhow = "1"
+tempfile = "3"
+trash = "5.4"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2

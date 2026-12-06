@@ -1,0 +1,56 @@
+# Changelog
+
+All notable changes are documented here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [SemVer](https://semver.org/).
+
+## [Unreleased]
+### Added
+- Research: VS Code pain points, UI framework and plugin runtime evaluations.
+- Architecture, roadmap and ADR-0001 (GPUI) / ADR-0002 (WASM plugins).
+- First runnable editor (`ember`): open folders/files, explorer, tabs, multi-cursor editing,
+  undo/redo, clipboard, comment toggle, atomic CRLF-preserving save, command palette,
+  Go to File, three themes, layered settings, unsaved-changes protection.
+- CI on Windows and Linux; 56 unit and headless UI tests.
+- Documentation consolidated in `docs/` (no separate website or documentation repository).
+- In-app updates (`ember-updater`): checks GitHub Releases 10 s after launch and every 6 h,
+  verifies an ed25519-signed update manifest and the package's SHA-256, resumes interrupted
+  downloads, installs on *Restart to Update*, and rolls back automatically if the new version
+  fails to start. Commands: *Check for Updates*, *Restart to Update*, *Release Notes*.
+- `ember-release` tool and a release workflow that builds signed **draft** releases.
+- Find & replace in the editor (`Ctrl+F` / `Ctrl+H`): literal or regex, match case, whole word,
+  highlighted matches with a current-match marker, `$1` capture groups in replacements,
+  Replace All as a single undo step, invalid regexes reported inline.
+- Reusable single-line text input with selection, word movement, clipboard, mouse selection and IME.
+- Explorer: context menu and header buttons for New File / New Folder (inline name field), Rename (F2),
+  Delete to the Recycle Bin / Trash (Del, with confirmation), Copy Path, Copy Relative Path and
+  Reveal in File Explorer. Open tabs follow renamed files and folders.
+- File watching: the explorer and Go to File update when files change on disk; open files reload
+  automatically unless they have unsaved changes, in which case Ember Code warns instead.
+- Blinking cursor (`editor.cursor_blink`); blinking stops while the editor is unfocused.
+- Syntax highlighting (`ember-syntax`, tree-sitter) for 15 languages with incremental re-parsing
+  driven by the buffer's edit log; only visible lines are highlighted; theme colours, bold and italic.
+  Files over 4 MB, or parses taking over 500 ms, fall back to plain text.
+- Find in Files (`Ctrl+Shift+F`, `ember-search`): searches the open folder on all cores, respects
+  `.gitignore` and `files.exclude`, skips binary and non-UTF-8 files, streams results grouped by file,
+  and opens a match at its exact position. The activity bar's search icon now opens this panel.
+- Integrated terminal (``Ctrl+` ``, `ember-terminal`): shells run in a real pseudo-terminal (ConPTY on
+  Windows) with VT emulation from `alacritty_terminal`; profiles for PowerShell 7, Windows PowerShell,
+  Command Prompt, Git Bash, WSL and `$SHELL`; several terminals as tabs; 256-colour and true-colour
+  output; mouse selection, copy/paste (bracketed paste), scrollback; resizable panel. Programs can't
+  read or set the clipboard through escape sequences (OSC 52 is ignored).
+- Git (`ember-git`, via the `git` CLI so hooks, credentials and signing behave as in a terminal):
+  explorer status badges, current branch with ahead/behind in the status bar, Source Control panel
+  (`Ctrl+Shift+G`) to stage, unstage, discard (confirmed; new files go to the Recycle Bin) and commit,
+  gutter markers for lines changed since the last commit, *Switch Branch*, *Fetch*, *Pull*
+  (fast-forward only) and *Push*. Git never prompts in a hidden window: missing credentials fail
+  with an error.
+- Language servers (`ember-lsp`): uses servers already installed on PATH (rust-analyzer,
+  typescript-language-server, pyright, gopls, clangd, vscode-json/css/html-language-server; nothing
+  is downloaded). Diagnostics as underlines with counts in the status bar, hover (with diagnostic
+  messages), Go to Definition (`F12`, `Ctrl+Click`), completion (`Ctrl+Space` and trigger characters,
+  fuzzy filtering, snippets inserted as plain text) and Format Document (`Shift+Alt+F`). UTF-8
+  positions are negotiated when the server supports them; full-document sync.
+- Plugins (`ember-plugin-host`, plugin API 0.1 in `sdk/wit`): WebAssembly components on Wasmtime
+  with no WASI, permission-checked host functions, a 64 MB memory cap and a CPU budget per call.
+  Ember Code asks before a plugin first runs (and when its permissions change). Plugins can add
+  palette commands, show status-bar text, notify, and read files in the open folder. *Plugins:
+  Install from Folder…*, *Show Running Plugins*, *Open Plugins Folder*. Example: `sdk/examples/word-count`.

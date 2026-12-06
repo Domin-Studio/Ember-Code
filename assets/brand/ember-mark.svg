@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="640 460 650 1010" width="650" height="1010">
+  <title>Ember Code</title>
+  <defs>
+    <linearGradient id="ember" gradientUnits="userSpaceOnUse" x1="675" y1="0" x2="1262" y2="0">
+      <stop offset="0" stop-color="#F9AC14"/>
+      <stop offset="0.5" stop-color="#E8641E"/>
+      <stop offset="1" stop-color="#D4122E"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#ember)" d="M740,935 C790,800 935,720 898,480 C995,540 1000,630 940,705 C870,790 785,860 740,935 Z"/>
+  <path fill="url(#ember)" d="M997,583 C1140,700 1150,880 1047,988 C1120,940 1160,860 1150,776 C1250,870 1262,1000 1255,1060 C1250,1250 1170,1390 1072,1448 C1100,1330 1080,1260 1030,1200 C985,1150 970,1130 978,1103 C880,1180 860,1260 880,1448 C780,1370 680,1270 675,1140 C670,960 840,860 940,760 C985,710 1000,650 997,583 Z"/>
+</svg>

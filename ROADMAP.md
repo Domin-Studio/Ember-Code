@@ -1,0 +1,67 @@
+# Ember Code — Roadmap
+
+Status legend: ✅ done · 🔨 in progress · ⏳ planned · ⛔ blocked
+
+Each milestone ships as reviewed pull requests. Nothing is called "supported" until it has tests and has been run on the platform.
+
+## Phase 1 — Research & architecture ✅
+- ✅ VS Code pain-point research → [`docs/research/VSCODE_PAIN_POINTS.md`](docs/research/VSCODE_PAIN_POINTS.md)
+- ✅ UI framework evaluation → GPUI ([ADR-0001](docs/adr/0001-ui-framework-gpui.md)), verified building and rendering on Windows 11
+- ✅ Plugin runtime decision → Wasmtime + WIT ([ADR-0002](docs/adr/0002-plugin-runtime-wasm.md))
+- ✅ Architecture → [`ARCHITECTURE.md`](ARCHITECTURE.md)
+- ✅ Repositories created under Domin-Studio. GitHub-only: `Ember-Code` (IDE, SDK, docs) + `Ember-Code-Plugins`
+- ⏳ Quantify VS Code issues via GitHub API (reaction counts)
+
+## Phase 2 — Core application 🔨
+- ✅ Cargo workspace, CI (fmt, clippy, test on Windows + Linux, audit, release build)
+- ✅ `ember-text`: rope buffer, multi-cursor selections, transactions, undo/redo, editing commands
+- ✅ `ember-theme`: Ember Dark / Light / Midnight (live preview, persisted)
+- ✅ `ember-settings`: layered TOML settings with error reporting
+- ✅ `ember-project`: file tree, quick-open index, safe file operations (backend)
+- ✅ Custom title bar, activity bar, explorer, tabs, editor view, status bar, command palette, Go to File
+- ✅ Explorer context menu: new file/folder, rename (F2), delete to Recycle Bin/Trash (Del, confirmed), copy path, reveal in file manager; open tabs follow renames
+- ⏳ Explorer drag & drop
+- ✅ In-file find & replace (literal/regex, case, whole word, capture groups, Replace All as one undo step)
+- ✅ Cursor blink (stops when unfocused, respects `editor.cursor_blink`)
+- ⏳ Word wrap, minimap
+- ✅ File watcher: explorer and Go to File follow disk changes; open files reload unless they have unsaved edits (then a warning)
+- ⏳ Split editors / editor groups, keybinding editor, settings UI
+- ✅ **In-app updater** (`ember-updater`): GitHub Releases check, signed manifest, SHA-256 verify, resumable download, apply with automatic rollback, draft-release workflow ([releasing](docs/maintainers/releasing.md)). Needs the owner's signing key before the first release. Pulled forward from Phase 7 so early testers never need to re-download.
+
+## Phase 3 — Essential developer tools
+- ✅ Integrated terminal: ConPTY / pty via `alacritty_terminal`, 256 colours + true colour, profiles for PowerShell 7, Windows PowerShell, Command Prompt, Git Bash, WSL, `$SHELL`; tabs, selection, copy/paste (bracketed), scrollback
+- ⏳ Terminal: split panes, mouse reporting for full-screen apps, links, search in output
+- ✅ Git: status (explorer badges, status-bar branch ↑↓), Source Control panel (stage, unstage, discard with confirmation, commit / commit all), gutter change markers vs HEAD, switch branch, fetch / pull (fast-forward only) / push
+- ⏳ Git: side-by-side diff view, history/blame, merge-conflict UI, multi-line commit messages, stash
+- ✅ Project search (Ctrl+Shift+F): parallel, gitignore-aware, regex / case / whole word, streamed results
+- ⏳ Project-wide replace, include/exclude globs
+- ✅ tree-sitter highlighting with incremental parsing: Rust, Python, JS/JSX, TS/TSX, JSON, TOML, C, C++, C#, Java, Go, Shell, HTML, CSS, YAML
+- ⏳ More grammars (Markdown, PHP, Lua, SQL, Ruby…), language injections (e.g. CSS/JS inside HTML)
+- ✅ LSP client: diagnostics (underlines + status-bar counts), hover, go to definition (F12 / Ctrl+Click), completion (Ctrl+Space + trigger characters), format document; servers found on PATH (rust-analyzer, typescript-language-server, pyright, gopls, clangd, vscode-*-language-server)
+- ⏳ LSP: references, rename, code actions, signature help, incremental sync, per-language server settings
+- ⏳ DAP debugger: breakpoints, stepping, variables, watch, call stack
+- ⏳ Task runner
+
+## Phase 4 — Plugin ecosystem
+- ✅ WIT API `ember:plugin@0.1`, Wasmtime plugin host (no WASI, permission-checked host calls, memory cap, per-call fuel), permission prompt with remembered approvals, palette commands, status-bar text, install from folder, example plugin
+- ⏳ `.ember-plugin` packaging, signing, verification
+- ⏳ Marketplace UI + registry client
+- ⏳ Sideloading: file, folder, Git URL, direct URL
+- ⏳ Rust plugin SDK + `ember-plugin` CLI + example plugin
+
+## Phase 5 — Official plugins
+- ⏳ Discord Rich Presence (privacy-first defaults)
+- ⏳ Claude assistant: chat, diffs, agent mode, tool approval
+- ⏳ Multi-account management + failover on hard quota
+- ⏳ Additional providers: OpenAI, Gemini, OpenRouter, Ollama
+
+## Phase 6 — Performance & compatibility
+- ⏳ Benchmark suite vs VS Code (see `PERFORMANCE.md`)
+- ⏳ Large-workspace and large-file testing
+- ⏳ VS Code settings/keybinding import
+- ⏳ VS Code extension compatibility study (Open VSX only)
+
+## Phase 7 — Release preparation
+- ⏳ Windows installer (MSIX/MSI), Linux packages, macOS bundle
+- ⏳ Release CI that builds signed update packages as **draft** releases (publishing stays manual)
+- ⏳ Release process (publishing requires owner approval)

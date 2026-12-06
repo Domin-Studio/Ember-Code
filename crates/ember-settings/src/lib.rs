@@ -1,0 +1,366 @@
+//! Typed, layered settings.
+//!
+//! Layers are merged in order — built-in defaults, user file, workspace file —
+//! with later layers overriding individual keys (tables merge deeply). A broken
+//! layer never breaks the editor: its error is reported and it's skipped.
+
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use toml::Table;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct EditorSettings {
+    pub font_family: String,
+    pub font_size: f32,
+    pub line_height: f32,
+    pub tab_size: usize,
+    pub insert_spaces: bool,
+    pub line_numbers: bool,
+    pub highlight_current_line: bool,
+    pub cursor_blink: bool,
+    pub word_wrap: bool,
+    pub minimap: bool,
+}
+
+impl Default for EditorSettings {
+    fn default() -> Self {
+        Self {
+            font_family: default_mono_font().into(),
+            font_size: 14.0,
+            line_height: 1.5,
+            tab_size: 4,
+            insert_spaces: true,
+            line_numbers: true,
+            highlight_current_line: true,
+            cursor_blink: true,
+            word_wrap: false,
+            minimap: false,
+        }
+    }
+}
+
+fn default_mono_font() -> &'static str {
+    if cfg!(target_os = "windows") {
+        "Cascadia Code"
+    } else if cfg!(target_os = "macos") {
+        "Menlo"
+    } else {
+        "DejaVu Sans Mono"
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WorkbenchSettings {
+    pub theme: String,
+    pub ui_font_size: f32,
+    pub sidebar_visible: bool,
+    pub sidebar_width: f32,
+}
+
+impl Default for WorkbenchSettings {
+    fn default() -> Self {
+        Self { theme: "Ember Dark".into(), ui_font_size: 13.0, sidebar_visible: true, sidebar_width: 260.0 }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FilesSettings {
+    /// Glob patterns hidden from the explorer and quick open.
+    pub exclude: Vec<String>,
+    pub trim_trailing_whitespace: bool,
+    pub insert_final_newline: bool,
+}
+
+impl Default for FilesSettings {
+    fn default() -> Self {
+        Self {
+            exclude: vec!["**/.git".into(), "**/.DS_Store".into(), "**/Thumbs.db".into()],
+            trim_trailing_whitespace: false,
+            insert_final_newline: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UpdateChannel {
+    Stable,
+    Preview,
+    None,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct UpdateSettings {
+    pub channel: UpdateChannel,
+    pub auto_download: bool,
+}
+
+impl Default for UpdateSettings {
+    fn default() -> Self {
+        Self { channel: UpdateChannel::Stable, auto_download: true }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TerminalSettings {
+    /// Profile name ("PowerShell", "Command Prompt", "Git Bash", "WSL", "bash"…)
+    /// or a path to a shell executable. Empty = the platform default.
+    pub shell: String,
+    pub font_size: f32,
+    /// Lines kept for scrolling back.
+    pub scrollback: usize,
+}
+
+impl Default for TerminalSettings {
+    fn default() -> Self {
+        Self { shell: String::new(), font_size: 13.0, scrollback: 10_000 }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TelemetrySettings {
+    /// Off by default. Nothing is sent unless the user opts in.
+    pub crash_reports: bool,
+    pub usage_data: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Settings {
+    pub editor: EditorSettings,
+    pub workbench: WorkbenchSettings,
+    pub files: FilesSettings,
+    pub update: UpdateSettings,
+    pub terminal: TerminalSettings,
+    pub telemetry: TelemetrySettings,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Layer {
+    User,
+    Workspace,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum SettingsError {
+    #[error("{layer:?} settings ({path}): {message}")]
+    Invalid { layer: Layer, path: PathBuf, message: String },
+    #[error("{layer:?} settings ({path}): {source}")]
+    Io { layer: Layer, path: PathBuf, source: std::io::Error },
+}
+
+/// Deep-merges `overlay` into `base`: tables merge key by key, everything else replaces.
+pub fn merge(base: &mut Table, overlay: Table) {
+    for (key, value) in overlay {
+        match (base.get_mut(&key), value) {
+            (Some(toml::Value::Table(b)), toml::Value::Table(o)) => merge(b, o),
+            (_, v) => {
+                base.insert(key, v);
+            }
+        }
+    }
+}
+
+/// Resolves settings from layers given as `(layer, path, text)`.
+/// Invalid layers are skipped and reported; the result is always usable.
+pub fn resolve(layers: &[(Layer, &Path, &str)]) -> (Settings, Vec<SettingsError>) {
+    let mut table = Table::try_from(Settings::default()).expect("defaults serialize");
+    let mut errors = Vec::new();
+    for (layer, path, text) in layers {
+        let parsed: Table = match toml::from_str(text) {
+            Ok(t) => t,
+            Err(e) => {
+                errors.push(SettingsError::Invalid { layer: *layer, path: path.to_path_buf(), message: e.to_string() });
+                continue;
+            }
+        };
+        let mut candidate = table.clone();
+        merge(&mut candidate, parsed);
+        // Validate this layer in isolation so one bad key can't poison the others.
+        match candidate.clone().try_into::<Settings>() {
+            Ok(_) => table = candidate,
+            Err(e) => {
+                errors.push(SettingsError::Invalid { layer: *layer, path: path.to_path_buf(), message: e.to_string() })
+            }
+        }
+    }
+    let settings = table.try_into().unwrap_or_default();
+    (settings, errors)
+}
+
+/// Reads and resolves the user and (optional) workspace settings files.
+/// Missing files are not errors.
+pub fn load(user_file: &Path, workspace_file: Option<&Path>) -> (Settings, Vec<SettingsError>) {
+    let mut texts = Vec::new();
+    let mut errors = Vec::new();
+    let candidates = std::iter::once((Layer::User, user_file)).chain(workspace_file.map(|p| (Layer::Workspace, p)));
+    for (layer, path) in candidates {
+        match std::fs::read_to_string(path) {
+            Ok(text) => texts.push((layer, path, text)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(source) => errors.push(SettingsError::Io { layer, path: path.to_path_buf(), source }),
+        }
+    }
+    let layers: Vec<(Layer, &Path, &str)> = texts.iter().map(|(l, p, t)| (*l, *p, t.as_str())).collect();
+    let (settings, mut layer_errors) = resolve(&layers);
+    errors.append(&mut layer_errors);
+    (settings, errors)
+}
+
+/// Platform config directory for Ember Code (`%APPDATA%\Ember Code` on Windows).
+pub fn config_dir() -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    let base = std::env::var_os("APPDATA").map(PathBuf::from);
+    #[cfg(target_os = "macos")]
+    let base = std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Application Support"));
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
+    base.map(|b| {
+        b.join(if cfg!(any(target_os = "windows", target_os = "macos")) { "Ember Code" } else { "ember-code" })
+    })
+}
+
+/// Per-user data that isn't configuration (downloads, caches, update state):
+/// `%LOCALAPPDATA%\Ember Code`, `~/Library/Application Support/Ember Code`,
+/// or `$XDG_DATA_HOME/ember-code` (default `~/.local/share/ember-code`).
+pub fn data_dir() -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    #[cfg(target_os = "macos")]
+    let base = std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Application Support"));
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let base = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")));
+    base.map(|b| {
+        b.join(if cfg!(any(target_os = "windows", target_os = "macos")) { "Ember Code" } else { "ember-code" })
+    })
+}
+
+/// Sets one key (e.g. `["workbench", "theme"]`) in a settings file, keeping
+/// the user's comments and formatting. Creates the file and parent
+/// directories if needed. Refuses to touch a file that doesn't parse.
+pub fn set_value(path: &Path, key: &[&str], value: impl Into<toml_edit::Value>) -> Result<(), SettingsError> {
+    let (last, tables) = key.split_last().expect("key must not be empty");
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(source) => return Err(SettingsError::Io { layer: Layer::User, path: path.to_path_buf(), source }),
+    };
+    let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| SettingsError::Invalid {
+        layer: Layer::User,
+        path: path.to_path_buf(),
+        message: e.to_string(),
+    })?;
+    let mut table = doc.as_table_mut();
+    for name in tables {
+        let entry = table.entry(name).or_insert_with(|| toml_edit::Item::Table(toml_edit::Table::new()));
+        table = entry.as_table_mut().ok_or_else(|| SettingsError::Invalid {
+            layer: Layer::User,
+            path: path.to_path_buf(),
+            message: format!("`{name}` is not a table"),
+        })?;
+    }
+    table[last] = toml_edit::value(value);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|source| SettingsError::Io {
+            layer: Layer::User,
+            path: path.to_path_buf(),
+            source,
+        })?;
+    }
+    std::fs::write(path, doc.to_string()).map_err(|source| SettingsError::Io {
+        layer: Layer::User,
+        path: path.to_path_buf(),
+        source,
+    })
+}
+
+/// `<workspace>/.ember/settings.toml`
+pub fn workspace_settings_path(root: &Path) -> PathBuf {
+    root.join(".ember").join("settings.toml")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn p(s: &str) -> PathBuf {
+        PathBuf::from(s)
+    }
+
+    #[test]
+    fn defaults_when_no_layers() {
+        let (s, errs) = resolve(&[]);
+        assert_eq!(s, Settings::default());
+        assert!(errs.is_empty());
+        assert!(!s.telemetry.crash_reports, "telemetry must default to off");
+    }
+
+    #[test]
+    fn workspace_overrides_user_per_key() {
+        let user = "[editor]\nfont_size = 16\ntab_size = 2\n";
+        let ws = "[editor]\ntab_size = 8\n";
+        let (u, w) = (p("user.toml"), p("ws.toml"));
+        let (s, errs) = resolve(&[(Layer::User, &u, user), (Layer::Workspace, &w, ws)]);
+        assert!(errs.is_empty(), "{errs:?}");
+        assert_eq!(s.editor.font_size, 16.0);
+        assert_eq!(s.editor.tab_size, 8);
+        assert!(s.editor.insert_spaces);
+    }
+
+    #[test]
+    fn broken_layer_is_skipped_and_reported() {
+        let user = "[workbench]\ntheme = \"Ember Light\"\n";
+        let ws = "[editor]\ntab_size = \"wide\"\n";
+        let ws_typo = "[editr]\nx = 1\n";
+        let syntax = "[editor\n";
+        let (u, w) = (p("u"), p("w"));
+        let (s, errs) = resolve(&[
+            (Layer::User, &u, user),
+            (Layer::Workspace, &w, ws),
+            (Layer::Workspace, &w, ws_typo),
+            (Layer::Workspace, &w, syntax),
+        ]);
+        assert_eq!(s.workbench.theme, "Ember Light");
+        assert_eq!(s.editor.tab_size, 4);
+        assert_eq!(errs.len(), 3);
+    }
+
+    #[test]
+    fn set_value_preserves_comments_and_creates_tables() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("sub").join("settings.toml");
+        set_value(&file, &["workbench", "theme"], "Ember Light").unwrap();
+        std::fs::write(
+            &file,
+            "# my settings\n[editor] # editor stuff\ntab_size = 2\n\n[workbench]\ntheme = \"Ember Light\"\n",
+        )
+        .unwrap();
+        set_value(&file, &["workbench", "theme"], "Ember Midnight").unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("# my settings") && text.contains("# editor stuff"), "{text}");
+        let (s, errs) = load(&file, None);
+        assert!(errs.is_empty());
+        assert_eq!(s.workbench.theme, "Ember Midnight");
+        assert_eq!(s.editor.tab_size, 2);
+    }
+
+    #[test]
+    fn load_reads_files_and_ignores_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let user = dir.path().join("settings.toml");
+        std::fs::write(&user, "[update]\nchannel = \"preview\"\n").unwrap();
+        let (s, errs) = load(&user, Some(&dir.path().join("missing.toml")));
+        assert!(errs.is_empty());
+        assert_eq!(s.update.channel, UpdateChannel::Preview);
+    }
+}

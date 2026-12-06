@@ -1,0 +1,1727 @@
+//! The workbench window: title bar, activity bar, explorer, tabs, editor,
+//! status bar, palette overlay and notifications.
+
+use crate::actions::*;
+use crate::editor::{Editor, EditorEvent};
+use crate::explorer::{Explorer, ExplorerEvent};
+use crate::find::{FindBar, FindEvent};
+use crate::git::{GitEvent, GitModel, SourceControlEvent, SourceControlPanel};
+use crate::lsp::{LspEvent, LspStore};
+use crate::palette::{Palette, PaletteEvent, PaletteMode};
+use crate::plugins::{PluginEvent, PluginStore};
+use crate::search::{SearchEvent, SearchPanel};
+use crate::terminal::{TerminalPanel, TerminalPanelEvent};
+use crate::theme::{ActiveTheme, SettingsState, ThemeState, c};
+use crate::updates::{UpdateStatus, Updates, UpdatesNotice};
+use ember_project::Root;
+use ember_text::Buffer;
+use gpui::{
+    AnyElement, App, Context, Entity, FocusHandle, Focusable, IntoElement, MouseButton, PathPromptOptions, PromptLevel,
+    Render, SharedString, Subscription, Task, Window, WindowControlArea, div, img, prelude::*, px, svg,
+};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+struct Notice {
+    id: usize,
+    message: SharedString,
+    is_error: bool,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests may point the plugin store at a temporary folder.
+    pub(crate) static TEST_PLUGINS_DIR: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SidebarView {
+    Explorer,
+    Search,
+    SourceControl,
+}
+
+pub struct Workspace {
+    root: Option<Arc<Root>>,
+    explorer: Entity<Explorer>,
+    search: Entity<SearchPanel>,
+    git: Entity<GitModel>,
+    scm: Entity<SourceControlPanel>,
+    lsp: Entity<LspStore>,
+    plugins: Entity<PluginStore>,
+    /// A language-server location to select once its file has loaded.
+    pending_lsp_reveal: Option<(PathBuf, ember_lsp::lsp_types::Range, ember_lsp::Encoding)>,
+    /// HEAD commit the open editors' change markers were computed against.
+    diff_head: Option<String>,
+    sidebar_view: SidebarView,
+    /// A position to select once a file being opened has loaded.
+    pending_reveal: Option<(PathBuf, usize, std::ops::Range<usize>)>,
+    editors: Vec<Entity<Editor>>,
+    active: usize,
+    sidebar_visible: bool,
+    palette: Option<(Entity<Palette>, Subscription)>,
+    theme_before_preview: Option<String>,
+    files: Option<Arc<Vec<PathBuf>>>,
+    files_task: Option<Task<()>>,
+    notices: Vec<Notice>,
+    next_notice: usize,
+    updates: Entity<Updates>,
+    find: Option<(Entity<FindBar>, Subscription)>,
+    find_visible: bool,
+    terminal: Option<(Entity<TerminalPanel>, Subscription)>,
+    terminal_visible: bool,
+    terminal_height: f32,
+    resizing_terminal: bool,
+    /// Watches the open folder; dropping it stops watching.
+    watcher: Option<(ember_project::watch::Watcher, Task<()>)>,
+    focus_handle: FocusHandle,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl Workspace {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let explorer = cx.new(Explorer::new);
+        let sub = cx.subscribe_in(&explorer, window, |this, _, ev: &ExplorerEvent, window, cx| match ev {
+            ExplorerEvent::OpenFile(path) => this.open_file(path.clone(), window, cx),
+            ExplorerEvent::Error(msg) => this.notify(msg.clone(), true, cx),
+            ExplorerEvent::Renamed { from, to } => this.follow_rename(from, to, window, cx),
+        });
+        let search = cx.new(SearchPanel::new);
+        let search_sub = cx.subscribe_in(&search, window, |this, _, ev: &SearchEvent, window, cx| match ev {
+            SearchEvent::Open { path, line, columns } => {
+                this.open_file_at(path.clone(), *line, columns.clone(), window, cx)
+            }
+        });
+        let git = cx.new(|_| GitModel::new());
+        explorer.update(cx, |e, cx| e.set_git(git.clone(), cx));
+        let git_notice = cx.subscribe(&git, |this, _, ev: &GitEvent, cx| match ev {
+            GitEvent::Notice(msg, is_error) => this.notify(msg.clone(), *is_error, cx),
+        });
+        let git_changed = cx.observe(&git, |this, git, cx| {
+            // After a commit, checkout or pull, recompute the gutter markers.
+            let head = git.read(cx).status.as_ref().and_then(|s| s.head.clone());
+            if head != this.diff_head {
+                this.diff_head = head;
+                for editor in this.editors.clone() {
+                    this.load_diff_base(&editor, cx);
+                }
+            }
+            cx.notify();
+        });
+        let scm = cx.new(|cx| SourceControlPanel::new(git.clone(), cx));
+        let scm_sub = cx.subscribe_in(&scm, window, |this, _, ev: &SourceControlEvent, window, cx| match ev {
+            SourceControlEvent::Open(path) => this.open_file(path.clone(), window, cx),
+        });
+        let lsp = cx.new(|_| LspStore::new());
+        let lsp_sub = cx.subscribe_in(&lsp, window, |this, _, ev: &LspEvent, window, cx| match ev {
+            LspEvent::Notice(msg, is_error) => this.notify(msg.clone(), *is_error, cx),
+            LspEvent::Open { path, range, encoding } => this.open_file_lsp(path.clone(), *range, *encoding, window, cx),
+        });
+        let lsp_changed = cx.observe(&lsp, |_, _, cx| cx.notify());
+        // Tests never touch the user's real plugins folder.
+        #[cfg(not(test))]
+        let plugins_dir = ember_settings::data_dir().map(|d| d.join("plugins"));
+        #[cfg(test)]
+        let plugins_dir = TEST_PLUGINS_DIR.with(|d| d.borrow().clone());
+        let plugins = cx.new(|cx| PluginStore::new(plugins_dir, cx));
+        let plugins_sub = cx.subscribe_in(&plugins, window, |this, store, ev: &PluginEvent, window, cx| match ev {
+            PluginEvent::Notice(msg, is_error) => this.notify(msg.clone(), *is_error, cx),
+            PluginEvent::NeedsApproval { id, name, permissions } => {
+                let detail = if permissions.is_empty() {
+                    "It asks for no permissions.".to_string()
+                } else {
+                    format!("It will be able to:\n• {}", permissions.join("\n• "))
+                };
+                let answer = window.prompt(
+                    PromptLevel::Info,
+                    &format!("Allow the plugin \"{name}\" to run?"),
+                    Some(&detail),
+                    &["Allow", "Don't Allow"],
+                    cx,
+                );
+                let (store, id) = (store.clone(), id.clone());
+                cx.spawn(async move |_, cx| {
+                    let allowed = answer.await == Ok(0);
+                    store.update(cx, |s, cx| s.approve(&id, allowed, cx)).ok();
+                })
+                .detach();
+            }
+        });
+        let plugins_changed = cx.observe(&plugins, |_, _, cx| cx.notify());
+        let updates = cx.new(Updates::new);
+        let updates_notice =
+            cx.subscribe(&updates, |this, _, n: &UpdatesNotice, cx| this.notify(n.message.clone(), n.is_error, cx));
+        let updates_changed = cx.observe(&updates, |_, _, cx| cx.notify());
+        Self {
+            root: None,
+            explorer,
+            search,
+            git,
+            scm,
+            lsp,
+            plugins,
+            pending_lsp_reveal: None,
+            diff_head: None,
+            sidebar_view: SidebarView::Explorer,
+            pending_reveal: None,
+            editors: Vec::new(),
+            active: 0,
+            sidebar_visible: cx.settings().workbench.sidebar_visible,
+            palette: None,
+            theme_before_preview: None,
+            files: None,
+            files_task: None,
+            notices: Vec::new(),
+            next_notice: 0,
+            updates,
+            find: None,
+            find_visible: false,
+            watcher: None,
+            terminal: None,
+            terminal_visible: false,
+            terminal_height: 260.,
+            resizing_terminal: false,
+            focus_handle: cx.focus_handle(),
+            _subscriptions: vec![
+                sub,
+                search_sub,
+                git_notice,
+                git_changed,
+                scm_sub,
+                lsp_sub,
+                lsp_changed,
+                plugins_sub,
+                plugins_changed,
+                updates_notice,
+                updates_changed,
+            ],
+        }
+    }
+
+    // ------------------------------------------------------------ notices
+
+    pub fn notify(&mut self, message: impl Into<SharedString>, is_error: bool, cx: &mut Context<Self>) {
+        let id = self.next_notice;
+        self.next_notice += 1;
+        self.notices.push(Notice { id, message: message.into(), is_error });
+        // Info toasts fade out by themselves; errors stay until dismissed.
+        if !is_error {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(Duration::from_secs(4)).await;
+                this.update(cx, |this, cx| {
+                    this.notices.retain(|n| n.id != id);
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
+    // ------------------------------------------------------------ folders & files
+
+    pub fn open_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let path = std::fs::canonicalize(&path).map(strip_verbatim).unwrap_or(path);
+        if path.is_dir() {
+            self.open_folder(path, window, cx);
+        } else {
+            self.open_file(path, window, cx);
+        }
+    }
+
+    pub fn open_folder(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.reload_settings(Some(&path), cx);
+        let exclude = cx.settings().files.exclude.clone();
+        let root = Arc::new(Root::new(path, &exclude));
+        self.root = Some(root.clone());
+        self.explorer.update(cx, |e, cx| e.set_root(root.clone(), cx));
+        self.sidebar_visible = true;
+        self.index_files(cx);
+        self.watch_root(cx);
+        let folder = self.root.as_ref().map(|r| r.path.clone());
+        self.git.update(cx, |g, cx| g.open(folder.clone(), cx));
+        self.lsp.update(cx, |l, cx| l.set_root(folder.clone(), cx));
+        self.plugins.update(cx, |p, cx| p.set_workspace(folder, cx));
+        if let Some((panel, _)) = &self.terminal {
+            let cwd = self.root.as_ref().map(|r| r.path.clone());
+            panel.update(cx, |p, _| p.set_cwd(cwd));
+        }
+        self.update_title(window, cx);
+        cx.notify();
+    }
+
+    /// Re-resolves user + workspace settings and surfaces any errors.
+    fn reload_settings(&mut self, workspace: Option<&Path>, cx: &mut Context<Self>) {
+        let (settings, errors) = crate::load_settings(workspace);
+        let theme = ember_theme::builtin_theme(&settings.workbench.theme);
+        cx.set_global(SettingsState(settings));
+        cx.set_global(ThemeState(theme));
+        for e in errors {
+            self.notify(e.to_string(), true, cx);
+        }
+    }
+
+    fn index_files(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone() else { return };
+        self.files = None;
+        let task = cx.background_spawn(async move { root.files(200_000) });
+        self.files_task = Some(cx.spawn(async move |this, cx| {
+            let files = Arc::new(task.await);
+            this.update(cx, |this, cx| {
+                this.files = Some(files.clone());
+                let root = this.root.as_ref().map(|r| r.path.clone());
+                this.search.update(cx, |s, cx| s.set_files(root.clone(), Some(files.clone()), cx));
+                if let Some((palette, _)) = &this.palette {
+                    palette.update(cx, |p, cx| {
+                        if p.mode() == PaletteMode::Files {
+                            p.set_files(root.as_deref(), &files);
+                            cx.notify();
+                        }
+                    });
+                }
+            })
+            .ok();
+        }));
+    }
+
+    pub fn open_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ix) = self.editors.iter().position(|e| e.read(cx).path() == Some(path.as_path())) {
+            self.activate(ix, window, cx);
+            return;
+        }
+        let read = cx.background_spawn({
+            let path = path.clone();
+            async move { std::fs::read(&path) }
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let bytes = read.await;
+            this.update_in(cx, |this, window, cx| match bytes {
+                Ok(bytes) => match String::from_utf8(bytes) {
+                    Ok(text) => {
+                        let buffer = Buffer::from_text(&text);
+                        this.add_editor(buffer, Some(path.clone()), window, cx);
+                        this.explorer.update(cx, |e, cx| e.reveal(&path, cx));
+                    }
+                    Err(_) => this.notify(
+                        format!(
+                            "{} isn't UTF-8 text. Other encodings and binary files aren't supported yet.",
+                            path.display()
+                        ),
+                        true,
+                        cx,
+                    ),
+                },
+                Err(e) => this.notify(format!("Couldn't open {}: {e}", path.display()), true, cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Opens `path` (if needed) and selects `columns` on 0-based `line`.
+    pub fn open_file_at(
+        &mut self,
+        path: PathBuf,
+        line: usize,
+        columns: std::ops::Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(editor) = self.editors.iter().find(|e| e.read(cx).path() == Some(path.as_path())).cloned() {
+            Self::reveal_in(&editor, line, columns, cx);
+            self.open_file(path, window, cx);
+        } else {
+            self.pending_reveal = Some((path.clone(), line, columns));
+            self.open_file(path, window, cx);
+        }
+    }
+
+    /// Opens `path` and selects a range given in language-server positions.
+    fn open_file_lsp(
+        &mut self,
+        path: PathBuf,
+        range: ember_lsp::lsp_types::Range,
+        encoding: ember_lsp::Encoding,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.editors.iter().find(|e| e.read(cx).path() == Some(path.as_path())).cloned() {
+            Some(editor) => Self::reveal_lsp(&editor, range, encoding, cx),
+            None => self.pending_lsp_reveal = Some((path.clone(), range, encoding)),
+        }
+        self.open_file(path, window, cx);
+    }
+
+    fn reveal_lsp(editor: &Entity<Editor>, range: ember_lsp::lsp_types::Range, enc: ember_lsp::Encoding, cx: &mut App) {
+        editor.update(cx, |e, cx| {
+            let rope = e.state.buffer.rope().clone();
+            let r = ember_lsp::position_to_char(&rope, range.start, enc)
+                ..ember_lsp::position_to_char(&rope, range.end, enc);
+            e.reveal_range(r, cx);
+        });
+    }
+
+    fn reveal_in(editor: &Entity<Editor>, line: usize, columns: std::ops::Range<usize>, cx: &mut App) {
+        editor.update(cx, |e, cx| {
+            let b = &e.state.buffer;
+            let range = b.pos_at(line, columns.start)..b.pos_at(line, columns.end);
+            e.reveal_range(range, cx);
+        });
+    }
+
+    fn add_editor(&mut self, buffer: Buffer, path: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        let editor = cx.new(|cx| Editor::new(buffer, path, cx));
+        self._subscriptions.push(cx.observe(&editor, |_, _, cx| cx.notify()));
+        self._subscriptions.push(cx.subscribe_in(&editor, window, |this, _, ev: &EditorEvent, window, cx| match ev {
+            EditorEvent::Saved(path) => {
+                this.notify(
+                    format!("Saved {}", path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()),
+                    false,
+                    cx,
+                );
+                this.update_title(window, cx);
+                if this.root.as_ref().is_some_and(|r| path.starts_with(&r.path)) {
+                    this.explorer.update(cx, |e, cx| e.refresh(cx));
+                }
+            }
+            EditorEvent::Error(msg) => this.notify(msg.clone(), true, cx),
+            EditorEvent::Edited
+            | EditorEvent::Hover(_)
+            | EditorEvent::GoToDefinition(_)
+            | EditorEvent::Complete(_)
+            | EditorEvent::Format => {}
+        }));
+        let opened = editor.read(cx).path().map(Path::to_path_buf);
+        if let (Some((p, line, cols)), Some(path)) = (self.pending_reveal.take(), &opened) {
+            if &p == path {
+                Self::reveal_in(&editor, line, cols, cx);
+            } else {
+                self.pending_reveal = Some((p, line, cols));
+            }
+        }
+        self.load_diff_base(&editor, cx);
+        self.lsp.update(cx, |l, cx| l.open_editor(&editor, cx));
+        if let (Some((p, range, enc)), Some(path)) = (self.pending_lsp_reveal.take(), &opened) {
+            if &p == path {
+                Self::reveal_lsp(&editor, range, enc, cx);
+            } else {
+                self.pending_lsp_reveal = Some((p, range, enc));
+            }
+        }
+        self.editors.push(editor);
+        let ix = self.editors.len() - 1;
+        self.activate(ix, window, cx);
+    }
+
+    fn activate(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(editor) = self.editors.get(ix).cloned() {
+            self.active = ix;
+            window.focus(&editor.focus_handle(cx));
+            self.update_title(window, cx);
+            let rel = editor.read(cx).path().and_then(|p| {
+                let root = self.root.as_ref()?;
+                p.strip_prefix(&root.path).ok().map(|r| r.to_string_lossy().replace('\\', "/"))
+            });
+            self.plugins.update(cx, |p, cx| p.set_active_file(rel, cx));
+            if self.find_visible
+                && let Some((bar, _)) = &self.find
+            {
+                bar.update(cx, |b, cx| b.set_editor(Some(editor), cx));
+            }
+            cx.notify();
+        }
+    }
+
+    /// Open editors for a renamed file (or files inside a renamed folder) follow it.
+    fn follow_rename(&mut self, from: &Path, to: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        for editor in &self.editors {
+            let new_path = editor
+                .read(cx)
+                .path()
+                .and_then(|p| p.strip_prefix(from).ok())
+                .map(|rest| if rest.as_os_str().is_empty() { to.to_path_buf() } else { to.join(rest) });
+            if let Some(p) = new_path {
+                editor.update(cx, |e, cx| e.set_path(p, cx));
+            }
+        }
+        self.index_files(cx);
+        self.update_title(window, cx);
+        cx.notify();
+    }
+
+    // ------------------------------------------------------------ file watching
+
+    fn watch_root(&mut self, cx: &mut Context<Self>) {
+        self.watcher = None;
+        let Some(root) = self.root.clone() else { return };
+        let (tx, mut rx) = futures::channel::mpsc::unbounded();
+        let watcher = match ember_project::watch::watch(&root.path, move |changes| {
+            let _ = tx.unbounded_send(changes);
+        }) {
+            Ok(w) => w,
+            Err(e) => {
+                self.notify(format!("Not watching {} for changes: {e}", root.name()), true, cx);
+                return;
+            }
+        };
+        let task = cx.spawn(async move |this, cx| {
+            use futures::StreamExt as _;
+            while let Some(changes) = rx.next().await {
+                if this.update(cx, |this, cx| this.on_disk_changes(changes, cx)).is_err() {
+                    break;
+                }
+            }
+        });
+        self.watcher = Some((watcher, task));
+    }
+
+    pub(crate) fn on_disk_changes(&mut self, changes: ember_project::watch::Changes, cx: &mut Context<Self>) {
+        self.git.update(cx, |g, cx| g.refresh(cx));
+        if !changes.dirs.is_empty() {
+            self.explorer.update(cx, |e, cx| e.reload_dirs(changes.dirs.iter().cloned(), cx));
+            self.index_files(cx);
+        }
+        // Reload open files that changed on disk (read off the UI thread).
+        let open: Vec<(Entity<Editor>, PathBuf)> = self
+            .editors
+            .iter()
+            .filter_map(|e| {
+                let p = e.read(cx).path()?.to_path_buf();
+                changes.files.contains(&p).then(|| (e.clone(), p))
+            })
+            .collect();
+        if open.is_empty() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let texts = cx
+                .background_spawn(async move {
+                    open.into_iter()
+                        .filter_map(|(e, p)| Some((e, std::fs::read_to_string(&p).ok()?, p)))
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                for (editor, text, path) in texts {
+                    if !editor.update(cx, |e, cx| e.apply_disk_text(&text, cx)) {
+                        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                        this.notify(
+                            format!("{name} changed on disk, but you have unsaved changes. Saving will overwrite it."),
+                            true,
+                            cx,
+                        );
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    // ------------------------------------------------------------ git
+
+    /// Loads the committed text of `editor`'s file (in the background) for its change markers.
+    fn load_diff_base(&self, editor: &Entity<Editor>, cx: &mut Context<Self>) {
+        let Some(repo) = self.git.read(cx).repo.clone() else { return };
+        let Some(path) = editor.read(cx).path().map(Path::to_path_buf) else { return };
+        if !path.starts_with(&repo.root) {
+            return;
+        }
+        let editor = editor.downgrade();
+        cx.spawn(async move |_, cx| {
+            let base = cx.background_spawn(async move { repo.head_text(&path) }).await;
+            editor.update(cx, |e, cx| e.set_diff_base(base, cx)).ok();
+        })
+        .detach();
+    }
+
+    fn on_show_source_control(&mut self, _: &ShowSourceControl, window: &mut Window, cx: &mut Context<Self>) {
+        self.sidebar_visible = true;
+        self.sidebar_view = SidebarView::SourceControl;
+        self.git.update(cx, |g, cx| g.refresh(cx));
+        self.scm.read(cx).focus_message(window, cx);
+        cx.notify();
+    }
+
+    fn on_git_switch_branch(&mut self, _: &GitSwitchBranch, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(repo) = self.git.read(cx).repo.clone() else {
+            self.notify("This folder isn't a Git repository.", false, cx);
+            return;
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            let branches = cx.background_spawn(async move { repo.branches() }).await;
+            this.update_in(cx, |this, window, cx| match branches {
+                Ok(b) => {
+                    let palette = cx.new(|cx| Palette::branches(b, cx));
+                    this.attach_palette(palette, window, cx);
+                }
+                Err(e) => this.notify(e.to_string(), true, cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn on_git_pull(&mut self, _: &GitPull, _: &mut Window, cx: &mut Context<Self>) {
+        self.git.update(cx, |g, cx| g.run("Pull", |r| r.pull().map(|_| Some("Pulled.".into())), cx));
+    }
+
+    fn on_git_push(&mut self, _: &GitPush, _: &mut Window, cx: &mut Context<Self>) {
+        self.git.update(cx, |g, cx| g.run("Push", |r| r.push().map(|_| Some("Pushed.".into())), cx));
+    }
+
+    fn on_git_fetch(&mut self, _: &GitFetch, _: &mut Window, cx: &mut Context<Self>) {
+        self.git.update(cx, |g, cx| g.run("Fetch", |r| r.fetch().map(|_| Some("Fetched.".into())), cx));
+    }
+
+    fn on_git_refresh(&mut self, _: &GitRefresh, _: &mut Window, cx: &mut Context<Self>) {
+        self.git.update(cx, |g, cx| g.refresh(cx));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn plugins_for_test(&self) -> Entity<PluginStore> {
+        self.plugins.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn git_for_test(&self) -> Entity<GitModel> {
+        self.git.clone()
+    }
+
+    // ------------------------------------------------------------ plugins
+
+    fn on_install_plugin(&mut self, _: &InstallPluginFromFolder, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Install Plugin".into()),
+        });
+        let plugins = self.plugins.clone();
+        cx.spawn_in(window, async move |_, cx| {
+            if let Ok(Ok(Some(mut paths))) = paths.await
+                && let Some(dir) = paths.pop()
+            {
+                plugins.update(cx, |p, cx| p.install_folder(dir, cx)).ok();
+            }
+        })
+        .detach();
+    }
+
+    fn on_show_plugins(&mut self, _: &ShowPlugins, _: &mut Window, cx: &mut Context<Self>) {
+        let summary = self.plugins.read(cx).installed_summary();
+        self.notify(summary, false, cx);
+    }
+
+    fn on_open_plugins_folder(&mut self, _: &OpenPluginsFolder, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(dir) = self.plugins.read(cx).dir().map(Path::to_path_buf) {
+            let _ = std::fs::create_dir_all(&dir);
+            cx.reveal_path(&dir);
+        }
+    }
+
+    // ------------------------------------------------------------ terminal
+
+    fn terminal_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<TerminalPanel> {
+        if let Some((panel, _)) = &self.terminal {
+            return panel.clone();
+        }
+        let cwd = self.root.as_ref().map(|r| r.path.clone());
+        let panel = cx.new(|cx| TerminalPanel::new(cwd, cx));
+        let sub = cx.subscribe_in(&panel, window, |this, _, ev: &TerminalPanelEvent, window, cx| match ev {
+            TerminalPanelEvent::Empty => {
+                this.terminal_visible = false;
+                this.focus_editor_or_workspace(window, cx);
+                cx.notify();
+            }
+            TerminalPanelEvent::Error(e) => this.notify(e.clone(), true, cx),
+        });
+        self.terminal = Some((panel.clone(), sub));
+        panel
+    }
+
+    fn focus_editor_or_workspace(&self, window: &mut Window, cx: &App) {
+        match self.active_editor() {
+            Some(e) => window.focus(&e.focus_handle(cx)),
+            None => window.focus(&self.focus_handle),
+        }
+    }
+
+    fn on_toggle_terminal(&mut self, _: &ToggleTerminal, window: &mut Window, cx: &mut Context<Self>) {
+        let panel = self.terminal_panel(window, cx);
+        if self.terminal_visible {
+            self.terminal_visible = false;
+            self.focus_editor_or_workspace(window, cx);
+        } else {
+            self.terminal_visible = true;
+            if panel.read(cx).is_empty() {
+                panel.update(cx, |p, cx| p.new_terminal(None, window, cx));
+            } else {
+                panel.read(cx).focus_active(window, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn on_new_terminal(&mut self, _: &NewTerminal, window: &mut Window, cx: &mut Context<Self>) {
+        let panel = self.terminal_panel(window, cx);
+        self.terminal_visible = true;
+        panel.update(cx, |p, cx| p.new_terminal(None, window, cx));
+        cx.notify();
+    }
+
+    fn on_kill_terminal(&mut self, _: &KillTerminal, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some((panel, _)) = &self.terminal {
+            panel.update(cx, |p, cx| p.kill_active(cx));
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn terminal_for_test(&self) -> Option<Entity<TerminalPanel>> {
+        self.terminal.as_ref().filter(|_| self.terminal_visible).map(|(p, _)| p.clone())
+    }
+
+    // ------------------------------------------------------------ find
+
+    /// Opens (creating on first use) the find bar for the active editor.
+    fn show_find_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<FindBar>> {
+        let editor = self.active_editor()?.clone();
+        let bar = match &self.find {
+            Some((bar, _)) => bar.clone(),
+            None => {
+                let bar = cx.new(FindBar::new);
+                let sub = cx.subscribe_in(&bar, window, |this, _, ev: &FindEvent, window, cx| match ev {
+                    FindEvent::Closed => {
+                        this.find_visible = false;
+                        if let Some(editor) = this.active_editor() {
+                            window.focus(&editor.focus_handle(cx));
+                        }
+                        cx.notify();
+                    }
+                });
+                self.find = Some((bar.clone(), sub));
+                bar
+            }
+        };
+        self.find_visible = true;
+        bar.update(cx, |b, cx| b.set_editor(Some(editor), cx));
+        cx.notify();
+        Some(bar)
+    }
+
+    /// The editor's selection, if it's a short single line (used to seed Find).
+    fn find_seed(&self, cx: &App) -> Option<String> {
+        let e = self.active_editor()?.read(cx);
+        let range = e.state.selections().primary().range();
+        let text = e.state.buffer.slice(range).to_string();
+        (!text.is_empty() && !text.contains('\n') && text.chars().count() <= 200).then_some(text)
+    }
+
+    fn on_find_in_files(&mut self, _: &FindInFiles, window: &mut Window, cx: &mut Context<Self>) {
+        let seed = self.find_seed(cx);
+        self.sidebar_visible = true;
+        self.sidebar_view = SidebarView::Search;
+        self.search.update(cx, |s, cx| s.focus_query(seed, window, cx));
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn search_for_test(&self) -> Entity<SearchPanel> {
+        self.search.clone()
+    }
+
+    fn on_find(&mut self, _: &Find, window: &mut Window, cx: &mut Context<Self>) {
+        let seed = self.find_seed(cx);
+        if let Some(bar) = self.show_find_bar(window, cx) {
+            bar.update(cx, |b, cx| b.focus_query(seed, window, cx));
+        }
+    }
+
+    fn on_find_replace(&mut self, _: &FindReplace, window: &mut Window, cx: &mut Context<Self>) {
+        let seed = self.find_seed(cx);
+        if let Some(bar) = self.show_find_bar(window, cx) {
+            bar.update(cx, |b, cx| {
+                b.show_replace = true;
+                b.focus_query(seed.clone(), window, cx);
+                if seed.is_some() {
+                    b.focus_replace(window, cx);
+                }
+            });
+        }
+    }
+
+    /// F3 / Shift+F3 while the editor (not the bar) has focus.
+    fn on_find_next(&mut self, _: &crate::find::FindNext, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(bar) = self.visible_find_bar() {
+            bar.update(cx, |b, cx| b.find_next(&crate::find::FindNext, window, cx));
+        }
+    }
+
+    fn on_find_prev(&mut self, _: &crate::find::FindPrev, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(bar) = self.visible_find_bar() {
+            bar.update(cx, |b, cx| b.find_prev(&crate::find::FindPrev, window, cx));
+        }
+    }
+
+    fn visible_find_bar(&self) -> Option<Entity<FindBar>> {
+        self.find.as_ref().filter(|_| self.find_visible).map(|(b, _)| b.clone())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn find_bar_for_test(&self) -> Option<Entity<FindBar>> {
+        self.visible_find_bar()
+    }
+
+    fn active_editor(&self) -> Option<&Entity<Editor>> {
+        self.editors.get(self.active)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn palette_for_test(&self) -> Option<Entity<Palette>> {
+        self.palette.as_ref().map(|(p, _)| p.clone())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn files_for_test(&self) -> Option<usize> {
+        self.files.as_ref().map(|f| f.len())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn explorer_for_test(&self) -> Entity<Explorer> {
+        self.explorer.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn editor_paths_for_test(&self, cx: &App) -> Vec<Option<PathBuf>> {
+        self.editors.iter().map(|e| e.read(cx).path().map(Path::to_path_buf)).collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn notices_for_test(&self) -> Vec<String> {
+        self.notices.iter().map(|n| n.message.to_string()).collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn active_editor_for_test(&self) -> Option<Entity<Editor>> {
+        self.active_editor().cloned()
+    }
+
+    fn update_title(&self, window: &mut Window, cx: &App) {
+        let mut parts = Vec::new();
+        if let Some(e) = self.active_editor() {
+            parts.push(e.read(cx).title());
+        }
+        if let Some(r) = &self.root {
+            parts.push(r.name());
+        }
+        parts.push("Ember Code".into());
+        window.set_window_title(&parts.join(" — "));
+    }
+
+    fn close_tab_at(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.editors.get(ix).cloned() else { return };
+        if editor.read(cx).state.is_dirty() {
+            let name = editor.read(cx).title();
+            let answer = window.prompt(
+                PromptLevel::Warning,
+                &format!("Save changes to {name} before closing?"),
+                Some("Your changes will be lost if you don't save them."),
+                &["Save", "Don't Save", "Cancel"],
+                cx,
+            );
+            cx.spawn_in(window, async move |this, cx| {
+                let Ok(choice) = answer.await else { return };
+                this.update_in(cx, |this, window, cx| match choice {
+                    0 => {
+                        editor.update(cx, |e, cx| e.save_now(window, cx));
+                        // Close once the save has landed and the buffer is clean.
+                        let sub = cx.observe_in(&editor, window, move |this, ed, window, cx| {
+                            if !ed.read(cx).state.is_dirty()
+                                && let Some(ix) = this.editors.iter().position(|e| e == &ed)
+                            {
+                                this.remove_tab(ix, window, cx);
+                            }
+                        });
+                        this._subscriptions.push(sub);
+                    }
+                    1 => {
+                        if let Some(ix) = this.editors.iter().position(|e| e == &editor) {
+                            this.remove_tab(ix, window, cx);
+                        }
+                    }
+                    _ => {}
+                })
+                .ok();
+            })
+            .detach();
+        } else {
+            self.remove_tab(ix, window, cx);
+        }
+    }
+
+    fn remove_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if ix >= self.editors.len() {
+            return;
+        }
+        let removed = self.editors.remove(ix);
+        if let Some(path) = removed.read(cx).path().map(Path::to_path_buf) {
+            self.lsp.update(cx, |l, cx| l.close_editor(&path, cx));
+        }
+        if self.editors.is_empty() {
+            self.active = 0;
+            self.find_visible = false;
+            if let Some((bar, _)) = &self.find {
+                bar.update(cx, |b, cx| b.set_editor(None, cx));
+            }
+            window.focus(&self.focus_handle);
+            self.update_title(window, cx);
+        } else {
+            let next = if self.active > ix || self.active >= self.editors.len() {
+                self.active.saturating_sub(1)
+            } else {
+                self.active
+            };
+            self.activate(next.min(self.editors.len() - 1), window, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn dirty_count(&self, cx: &App) -> usize {
+        self.editors.iter().filter(|e| e.read(cx).state.is_dirty()).count()
+    }
+
+    // ------------------------------------------------------------ palette
+
+    fn show_palette(&mut self, mode: PaletteMode, window: &mut Window, cx: &mut Context<Self>) {
+        let palette = match mode {
+            PaletteMode::Commands => {
+                let extra =
+                    self.plugins.read(cx).commands().into_iter().map(|c| (c.label, c.plugin_id, c.id)).collect();
+                cx.new(|cx| Palette::commands_with(extra, cx))
+            }
+            PaletteMode::Themes => {
+                let current = cx.theme().name.clone();
+                self.theme_before_preview = Some(current.clone());
+                cx.new(|cx| Palette::themes(&current, cx))
+            }
+            PaletteMode::Files => {
+                if self.root.is_none() && self.editors.is_empty() {
+                    self.notify("Open a folder first to search its files (Ctrl+K Ctrl+O).", false, cx);
+                    return;
+                }
+                let root = self.root.as_ref().map(|r| r.path.clone());
+                let files = self.files.clone().or_else(|| {
+                    // No folder open: offer the open editors instead.
+                    self.root.is_none().then(|| {
+                        Arc::new(self.editors.iter().filter_map(|e| e.read(cx).path().map(Path::to_path_buf)).collect())
+                    })
+                });
+                cx.new(|cx| Palette::files(root.as_deref(), files, cx))
+            }
+            PaletteMode::Branches => return self.on_git_switch_branch(&GitSwitchBranch, window, cx),
+        };
+        self.attach_palette(palette, window, cx);
+    }
+
+    /// Shows `palette` and handles what the user picks in it.
+    fn attach_palette(&mut self, palette: Entity<Palette>, window: &mut Window, cx: &mut Context<Self>) {
+        let sub = cx.subscribe_in(&palette, window, |this, _, ev: &PaletteEvent, window, cx| match ev {
+            PaletteEvent::Dismissed => {
+                if let Some(name) = this.theme_before_preview.take() {
+                    cx.set_global(ThemeState(ember_theme::builtin_theme(&name)));
+                }
+                this.close_palette(window, cx);
+            }
+            PaletteEvent::Run(action) => {
+                let action = action.boxed_clone();
+                this.close_palette(window, cx);
+                window.dispatch_action(action, cx);
+            }
+            PaletteEvent::OpenFile(path) => {
+                let path = path.clone();
+                this.close_palette(window, cx);
+                this.open_file(path, window, cx);
+            }
+            PaletteEvent::PreviewTheme(name) => {
+                cx.set_global(ThemeState(ember_theme::builtin_theme(name)));
+                cx.refresh_windows();
+            }
+            PaletteEvent::ChooseTheme(name) => {
+                this.theme_before_preview = None;
+                this.apply_theme(name.clone(), cx);
+                this.close_palette(window, cx);
+            }
+            PaletteEvent::RunPlugin { plugin_id, command } => {
+                let (plugin_id, command) = (plugin_id.clone(), command.clone());
+                this.close_palette(window, cx);
+                this.plugins.update(cx, |p, cx| p.run_command(plugin_id, command, cx));
+            }
+            PaletteEvent::ChooseBranch(branch) => {
+                let branch = branch.clone();
+                this.close_palette(window, cx);
+                if !branch.is_current {
+                    let label = format!("Switched to {}.", branch.name);
+                    this.git.update(cx, |g, cx| {
+                        g.run("Switch branch", move |r| r.checkout(&branch).map(|_| Some(label)), cx)
+                    });
+                }
+            }
+        });
+        window.focus(&palette.focus_handle(cx));
+        self.palette = Some((palette, sub));
+        cx.notify();
+    }
+
+    fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.palette = None;
+        match self.active_editor() {
+            Some(e) => window.focus(&e.focus_handle(cx)),
+            None => window.focus(&self.focus_handle),
+        }
+        cx.notify();
+    }
+
+    fn apply_theme(&mut self, name: String, cx: &mut Context<Self>) {
+        cx.set_global(ThemeState(ember_theme::builtin_theme(&name)));
+        let mut settings = cx.settings().clone();
+        settings.workbench.theme = name.clone();
+        cx.set_global(SettingsState(settings));
+        match crate::user_settings_path() {
+            Some(path) => {
+                if let Err(e) = ember_settings::set_value(&path, &["workbench", "theme"], name) {
+                    self.notify(format!("Theme applied, but couldn't save it: {e}"), true, cx);
+                }
+            }
+            None => self.notify("Theme applied for this session (no config directory found).", false, cx),
+        }
+        cx.refresh_windows();
+    }
+
+    // ------------------------------------------------------------ actions
+
+    fn on_open_folder(&mut self, _: &OpenFolder, window: &mut Window, cx: &mut Context<Self>) {
+        let rx =
+            cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: None });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(mut paths))) = rx.await
+                && let Some(path) = paths.pop()
+            {
+                this.update_in(cx, |this, window, cx| this.open_folder(path, window, cx)).ok();
+            }
+        })
+        .detach();
+    }
+
+    fn on_open_file(&mut self, _: &OpenFile, window: &mut Window, cx: &mut Context<Self>) {
+        let rx =
+            cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: None });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await {
+                this.update_in(cx, |this, window, cx| {
+                    for p in paths {
+                        this.open_file(p, window, cx);
+                    }
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    fn on_new_file(&mut self, _: &NewFile, window: &mut Window, cx: &mut Context<Self>) {
+        self.add_editor(Buffer::new(), None, window, cx);
+    }
+
+    fn on_close_tab(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_tab_at(self.active, window, cx);
+    }
+
+    fn on_next_tab(&mut self, _: &NextTab, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.editors.is_empty() {
+            self.activate((self.active + 1) % self.editors.len(), window, cx);
+        }
+    }
+
+    fn on_prev_tab(&mut self, _: &PrevTab, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.editors.is_empty() {
+            self.activate((self.active + self.editors.len() - 1) % self.editors.len(), window, cx);
+        }
+    }
+
+    fn on_toggle_sidebar(&mut self, _: &ToggleSidebar, _: &mut Window, cx: &mut Context<Self>) {
+        self.sidebar_visible = !self.sidebar_visible;
+        cx.notify();
+    }
+
+    fn on_command_palette(&mut self, _: &CommandPalette, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_palette(PaletteMode::Commands, window, cx);
+    }
+
+    fn on_quick_open(&mut self, _: &QuickOpen, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_palette(PaletteMode::Files, window, cx);
+    }
+
+    fn on_select_theme(&mut self, _: &SelectTheme, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_palette(PaletteMode::Themes, window, cx);
+    }
+
+    fn on_quit(&mut self, _: &Quit, window: &mut Window, cx: &mut Context<Self>) {
+        let dirty = self.dirty_count(cx);
+        if dirty == 0 {
+            cx.quit();
+            return;
+        }
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &format!("You have unsaved changes in {dirty} file{}.", if dirty == 1 { "" } else { "s" }),
+            Some("Quit anyway and lose them?"),
+            &["Quit Without Saving", "Cancel"],
+            cx,
+        );
+        cx.spawn(async move |_, cx| {
+            if answer.await == Ok(0) {
+                cx.update(|cx| cx.quit()).ok();
+            }
+        })
+        .detach();
+    }
+
+    fn on_check_for_updates(&mut self, _: &CheckForUpdates, _: &mut Window, cx: &mut Context<Self>) {
+        self.updates.update(cx, |u, cx| u.check(true, cx));
+    }
+
+    fn on_show_release_notes(&mut self, _: &ShowReleaseNotes, _: &mut Window, cx: &mut Context<Self>) {
+        let url = self.updates.read(cx).release_url();
+        cx.open_url(&url);
+    }
+
+    fn on_restart_to_update(&mut self, _: &RestartToUpdate, window: &mut Window, cx: &mut Context<Self>) {
+        // Reopen the same folder after the restart.
+        let args: Vec<std::ffi::OsString> = self.root.iter().map(|r| r.path.as_os_str().to_owned()).collect();
+        let dirty = self.dirty_count(cx);
+        if dirty == 0 {
+            self.updates.update(cx, |u, cx| u.install_and_restart(args, cx));
+            return;
+        }
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &format!("You have unsaved changes in {dirty} file{}.", if dirty == 1 { "" } else { "s" }),
+            Some("Restarting to update will discard them."),
+            &["Restart Without Saving", "Cancel"],
+            cx,
+        );
+        let updates = self.updates.clone();
+        cx.spawn(async move |_, cx| {
+            if answer.await == Ok(0) {
+                updates.update(cx, |u, cx| u.install_and_restart(args, cx)).ok();
+            }
+        })
+        .detach();
+    }
+
+    // ------------------------------------------------------------ rendering
+
+    fn titlebar(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
+        let ui = cx.theme().ui.clone();
+        let title: SharedString = match (&self.root, self.active_editor()) {
+            (Some(r), Some(e)) => format!("{} — {}", e.read(cx).title(), r.name()).into(),
+            (Some(r), None) => r.name().into(),
+            (None, Some(e)) => e.read(cx).title().into(),
+            (None, None) => "".into(),
+        };
+        let control = |id: &'static str, icon: &'static str, area: WindowControlArea, danger: bool| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .justify_center()
+                .w(px(46.))
+                .h_full()
+                .window_control_area(area)
+                .hover(move |s| if danger { s.bg(gpui::rgb(0xC42B1C)) } else { s.bg(c(ui.hover)) })
+                .child(svg().path(icon).size(px(16.)).text_color(c(ui.text)))
+        };
+        div()
+            .flex()
+            .items_center()
+            .h(px(34.))
+            .flex_none()
+            .bg(c(ui.titlebar))
+            .border_b_1()
+            .border_color(c(ui.border))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .pl_3()
+                    .h_full()
+                    .flex_1()
+                    .window_control_area(WindowControlArea::Drag)
+                    .child(img(logo()).w(px(13.)).h(px(20.)))
+                    .child(div().text_sm().font_weight(gpui::FontWeight::SEMIBOLD).child("Ember Code"))
+                    .child(div().flex_1().flex().justify_center().text_sm().text_color(c(ui.text_muted)).child(title)),
+            )
+            .when(cfg!(target_os = "windows"), |d| {
+                d.child(control("win-min", "icons/win-min.svg", WindowControlArea::Min, false))
+                    .child(control(
+                        "win-max",
+                        if window.is_maximized() { "icons/win-restore.svg" } else { "icons/win-max.svg" },
+                        WindowControlArea::Max,
+                        false,
+                    ))
+                    .child(control("win-close", "icons/win-close.svg", WindowControlArea::Close, true))
+            })
+    }
+
+    fn activity_bar(&self, cx: &Context<Self>) -> impl IntoElement {
+        let ui = cx.theme().ui.clone();
+        let sidebar = self.sidebar_visible;
+        let button = |id: &'static str, icon: &'static str, active: bool| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .justify_center()
+                .w(px(48.))
+                .h(px(44.))
+                .cursor_pointer()
+                .border_l_2()
+                .border_color(if active { c(ui.accent) } else { gpui::transparent_black().into() })
+                .hover(|s| s.bg(c(ui.hover)))
+                .child(svg().path(icon).size(px(20.)).text_color(c(if active { ui.text } else { ui.text_muted })))
+        };
+        div()
+            .flex()
+            .flex_col()
+            .justify_between()
+            .w(px(48.))
+            .flex_none()
+            .bg(c(ui.activity_bar))
+            .border_r_1()
+            .border_color(c(ui.border))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        button(
+                            "act-explorer",
+                            "icons/files.svg",
+                            sidebar && self.sidebar_view == SidebarView::Explorer,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.toggle_sidebar_view(SidebarView::Explorer, window, cx)
+                        })),
+                    )
+                    .child(
+                        button("act-search", "icons/search.svg", sidebar && self.sidebar_view == SidebarView::Search)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_sidebar_view(SidebarView::Search, window, cx)
+                            })),
+                    )
+                    .child(
+                        button(
+                            "act-scm",
+                            "icons/git-branch.svg",
+                            sidebar && self.sidebar_view == SidebarView::SourceControl,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.toggle_sidebar_view(SidebarView::SourceControl, window, cx)
+                        })),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .pb_1()
+                    .child(button("act-theme", "icons/palette.svg", false).on_click(
+                        cx.listener(|this, _, window, cx| this.show_palette(PaletteMode::Themes, window, cx)),
+                    ))
+                    .child(button("act-commands", "icons/command.svg", false).on_click(
+                        cx.listener(|this, _, window, cx| this.show_palette(PaletteMode::Commands, window, cx)),
+                    )),
+            )
+    }
+
+    /// Activity-bar behaviour: clicking the active view hides the sidebar,
+    /// clicking another view switches to it.
+    fn toggle_sidebar_view(&mut self, view: SidebarView, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sidebar_visible && self.sidebar_view == view {
+            self.sidebar_visible = false;
+        } else {
+            self.sidebar_visible = true;
+            self.sidebar_view = view;
+            if view == SidebarView::Search {
+                self.search.update(cx, |s, cx| s.focus_query(None, window, cx));
+            }
+            if view == SidebarView::SourceControl {
+                self.git.update(cx, |g, cx| g.refresh(cx));
+                self.scm.read(cx).focus_message(window, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn sidebar(&self, cx: &Context<Self>) -> impl IntoElement {
+        let ui = cx.theme().ui.clone();
+        let width = cx.settings().workbench.sidebar_width;
+        div().w(px(width)).flex_none().bg(c(ui.sidebar)).border_r_1().border_color(c(ui.border)).map(|d| {
+            if self.sidebar_view == SidebarView::Search {
+                d.child(self.search.clone())
+            } else if self.sidebar_view == SidebarView::SourceControl {
+                d.child(self.scm.clone())
+            } else if self.root.is_some() {
+                d.child(self.explorer.clone())
+            } else {
+                d.flex()
+                    .flex_col()
+                    .gap_3()
+                    .p_4()
+                    .text_sm()
+                    .child(div().text_color(c(ui.text_muted)).child("No folder opened."))
+                    .child(
+                        primary_button("sidebar-open", "Open Folder", &ui)
+                            .on_click(cx.listener(|this, _, window, cx| this.on_open_folder(&OpenFolder, window, cx))),
+                    )
+            }
+        })
+    }
+
+    fn tabs(&self, cx: &Context<Self>) -> impl IntoElement {
+        let ui = cx.theme().ui.clone();
+        div()
+            .id("tabs")
+            .flex()
+            .h(px(36.))
+            .flex_none()
+            .bg(c(ui.tab_inactive))
+            .border_b_1()
+            .border_color(c(ui.border))
+            .overflow_x_scroll()
+            .children(self.editors.iter().enumerate().map(|(ix, editor)| {
+                let e = editor.read(cx);
+                let active = ix == self.active;
+                let dirty = e.state.is_dirty();
+                div()
+                    .id(("tab", ix))
+                    .group("tab")
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .pl_3()
+                    .pr_1()
+                    .h_full()
+                    .flex_none()
+                    .cursor_pointer()
+                    .border_r_1()
+                    .border_color(c(ui.border))
+                    .text_sm()
+                    .when(active, |d| d.bg(c(ui.tab_active)).border_t_2().border_color(c(ui.accent)))
+                    .text_color(c(if active { ui.text } else { ui.text_muted }))
+                    .child(e.title())
+                    .child(
+                        div()
+                            .id(("tab-close", ix))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(20.))
+                            .rounded_sm()
+                            .hover(|s| s.bg(c(ui.active)))
+                            .child(
+                                svg()
+                                    .path(if dirty { "icons/dot.svg" } else { "icons/close.svg" })
+                                    .size(px(14.))
+                                    .text_color(c(if dirty || active { ui.text } else { ui.text_muted })),
+                            )
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.close_tab_at(ix, window, cx)
+                            })),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Middle,
+                        cx.listener(move |this, _, window, cx| this.close_tab_at(ix, window, cx)),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| this.activate(ix, window, cx)))
+            }))
+    }
+
+    fn welcome(&self, cx: &Context<Self>) -> impl IntoElement {
+        let ui = cx.theme().ui.clone();
+        let row = |label: &'static str, keys: &'static str| {
+            div()
+                .flex()
+                .justify_between()
+                .w(px(320.))
+                .py_1()
+                .child(div().text_color(c(ui.text_muted)).child(label))
+                .child(div().text_color(c(ui.text)).child(display_keys(keys)))
+        };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap_6()
+            .bg(c(ui.surface))
+            .child(img(logo()).w(px(64.)).h(px(100.)))
+            .child(div().text_2xl().font_weight(gpui::FontWeight::SEMIBOLD).child("Ember Code"))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .text_sm()
+                    .child(row("Open Folder", "ctrl-k ctrl-o"))
+                    .child(row("Open File", "ctrl-o"))
+                    .child(row("Go to File", "ctrl-p"))
+                    .child(row("Command Palette", "ctrl-shift-p"))
+                    .child(row("Color Theme", "ctrl-k ctrl-t")),
+            )
+    }
+
+    fn status_bar(&self, cx: &Context<Self>) -> impl IntoElement {
+        let ui = cx.theme().ui.clone();
+        let item = |text: String| div().px_2().child(text);
+        let mut right: Vec<AnyElement> = Vec::new();
+        for status in self.plugins.read(cx).statuses() {
+            right.push(item(status).into_any_element());
+        }
+        if let Some(editor) = self.active_editor() {
+            let e = editor.read(cx);
+            let sels = e.state.selections();
+            let (line, col) = e.state.buffer.line_col(sels.primary().head);
+            let mut pos = format!("Ln {}, Col {}", line + 1, col + 1);
+            if sels.len() > 1 {
+                pos.push_str(&format!(" ({} selections)", sels.len()));
+            } else if !sels.primary().is_empty() {
+                pos.push_str(&format!(" ({} selected)", sels.primary().range().len()));
+            }
+            let indent = if e.state.insert_spaces {
+                format!("Spaces: {}", e.state.tab_size)
+            } else {
+                format!("Tab Size: {}", e.state.tab_size)
+            };
+            right.push(item(pos).into_any_element());
+            right.push(item(indent).into_any_element());
+            right.push(item("UTF-8".into()).into_any_element());
+            right.push(item(e.state.buffer.line_ending().label().into()).into_any_element());
+            right.push(item(e.language().name.into()).into_any_element());
+        }
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .h(px(24.))
+            .flex_none()
+            .px_1()
+            .bg(c(ui.status_bar))
+            .border_t_1()
+            .border_color(c(ui.border))
+            .text_xs()
+            .text_color(c(ui.text_muted))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .child(item(self.root.as_ref().map(|r| r.name()).unwrap_or_else(|| "No folder".into())))
+                    .children(self.git.read(cx).branch_label().map(|label| {
+                        div()
+                            .id("status-branch")
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .px_2()
+                            .h_full()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(c(ui.hover)))
+                            .child(svg().path("icons/git-branch.svg").size(px(12.)).text_color(c(ui.text_muted)))
+                            .child(label)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.on_git_switch_branch(&GitSwitchBranch, window, cx)
+                            }))
+                    }))
+                    .children(self.lsp_item(cx))
+                    .children(self.update_item(cx)),
+            )
+            .child(div().flex().items_center().children(right))
+    }
+
+    /// Status-bar entry for diagnostics counts and language-server progress.
+    fn lsp_item(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let ui = cx.theme().ui.clone();
+        let lsp = self.lsp.read(cx);
+        let (errors, warnings) = lsp.diagnostic_counts();
+        let status = lsp.status();
+        if errors == 0 && warnings == 0 && status.is_none() {
+            return None;
+        }
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .when(errors > 0, |d| d.child(div().text_color(c(ui.error)).child(format!("⊗ {errors}"))))
+                .when(warnings > 0, |d| d.child(div().text_color(c(ui.warning)).child(format!("⚠ {warnings}"))))
+                .when_some(status, |d, s| d.child(s))
+                .into_any_element(),
+        )
+    }
+
+    /// Status-bar entry for an available / downloading / ready update.
+    fn update_item(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let ui = cx.theme().ui.clone();
+        let (label, clickable) = match &self.updates.read(cx).status {
+            UpdateStatus::Available(o) => (format!("Update to {} available", o.version), true),
+            UpdateStatus::Downloading { received, total, .. } => {
+                (format!("Downloading update… {}%", received * 100 / (*total).max(1)), false)
+            }
+            UpdateStatus::Ready { offer, .. } => (format!("Restart to update to {}", offer.version), true),
+            _ => return None,
+        };
+        Some(
+            div()
+                .id("update-status")
+                .flex()
+                .items_center()
+                .gap_1()
+                .px_2()
+                .h_full()
+                .text_color(c(ui.accent))
+                .when(clickable, |d| d.cursor_pointer().hover(|s| s.bg(c(ui.hover))))
+                .child(svg().path("icons/refresh.svg").size(px(12.)).text_color(c(ui.accent)))
+                .child(label)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    let status = this.updates.read(cx).status.clone();
+                    match status {
+                        UpdateStatus::Available(_) => this.updates.update(cx, |u, cx| u.download(cx)),
+                        UpdateStatus::Ready { .. } => this.on_restart_to_update(&RestartToUpdate, window, cx),
+                        _ => {}
+                    }
+                }))
+                .into_any_element(),
+        )
+    }
+
+    fn notices(&self, cx: &Context<Self>) -> impl IntoElement {
+        let ui = cx.theme().ui.clone();
+        div().absolute().bottom(px(34.)).right(px(12.)).flex().flex_col().gap_2().children(self.notices.iter().map(
+            |n| {
+                let id = n.id;
+                div()
+                    .id(("notice", id))
+                    .flex()
+                    .items_start()
+                    .gap_3()
+                    .w(px(380.))
+                    .p_3()
+                    .rounded_md()
+                    .bg(c(ui.surface_raised))
+                    .border_1()
+                    .border_color(c(if n.is_error { ui.error } else { ui.border }))
+                    .shadow_md()
+                    .text_sm()
+                    .child(div().flex_1().child(n.message.clone()))
+                    .child(
+                        div()
+                            .id(("notice-close", id))
+                            .cursor_pointer()
+                            .child(svg().path("icons/close.svg").size(px(14.)).text_color(c(ui.text_muted)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.notices.retain(|n| n.id != id);
+                                cx.notify();
+                            })),
+                    )
+            },
+        ))
+    }
+}
+
+fn primary_button(id: &'static str, label: &'static str, ui: &ember_theme::UiColors) -> gpui::Stateful<gpui::Div> {
+    let (bg, fg) = (ui.accent, ui.accent_text);
+    div()
+        .id(id)
+        .flex()
+        .justify_center()
+        .py_1p5()
+        .rounded_md()
+        .bg(c(bg))
+        .text_color(c(fg))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .cursor_pointer()
+        .hover(|s| s.opacity(0.9))
+        .child(label)
+}
+
+/// `canonicalize` on Windows returns `\\?\C:\…`; strip it for display and matching.
+fn strip_verbatim(p: PathBuf) -> PathBuf {
+    let s = p.to_string_lossy();
+    match s.strip_prefix(r"\\?\") {
+        Some(rest) if !rest.starts_with("UNC") => PathBuf::from(rest),
+        _ => p,
+    }
+}
+
+impl Focusable for Workspace {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl Render for Workspace {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let ui = cx.theme().ui.clone();
+        let ui_font = cx.settings().workbench.ui_font_size;
+        let main: AnyElement = match self.active_editor() {
+            Some(editor) => div()
+                .flex()
+                .flex_col()
+                .size_full()
+                .child(self.tabs(cx))
+                .child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_h_0()
+                        .child(editor.clone())
+                        .when_some(self.visible_find_bar(), |d, bar| {
+                            d.child(div().absolute().top(px(6.)).right(px(18.)).child(bar))
+                        }),
+                )
+                .into_any_element(),
+            None => self.welcome(cx).into_any_element(),
+        };
+        div()
+            .id("workspace")
+            .key_context("Workspace")
+            .track_focus(&self.focus_handle)
+            .on_action(cx.listener(Self::on_open_folder))
+            .on_action(cx.listener(Self::on_open_file))
+            .on_action(cx.listener(Self::on_new_file))
+            .on_action(cx.listener(Self::on_close_tab))
+            .on_action(cx.listener(Self::on_next_tab))
+            .on_action(cx.listener(Self::on_prev_tab))
+            .on_action(cx.listener(Self::on_toggle_sidebar))
+            .on_action(cx.listener(Self::on_command_palette))
+            .on_action(cx.listener(Self::on_quick_open))
+            .on_action(cx.listener(Self::on_select_theme))
+            .on_action(cx.listener(Self::on_quit))
+            .on_action(cx.listener(Self::on_find))
+            .on_action(cx.listener(Self::on_find_replace))
+            .on_action(cx.listener(Self::on_find_in_files))
+            .on_action(cx.listener(Self::on_toggle_terminal))
+            .on_action(cx.listener(Self::on_show_source_control))
+            .on_action(cx.listener(Self::on_install_plugin))
+            .on_action(cx.listener(Self::on_show_plugins))
+            .on_action(cx.listener(Self::on_open_plugins_folder))
+            .on_action(cx.listener(Self::on_git_switch_branch))
+            .on_action(cx.listener(Self::on_git_pull))
+            .on_action(cx.listener(Self::on_git_push))
+            .on_action(cx.listener(Self::on_git_fetch))
+            .on_action(cx.listener(Self::on_git_refresh))
+            .on_action(cx.listener(Self::on_new_terminal))
+            .on_action(cx.listener(Self::on_kill_terminal))
+            .on_action(cx.listener(Self::on_find_next))
+            .on_action(cx.listener(Self::on_find_prev))
+            .on_action(cx.listener(Self::on_check_for_updates))
+            .on_action(cx.listener(Self::on_restart_to_update))
+            .on_action(cx.listener(Self::on_show_release_notes))
+            .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, window, cx| {
+                if this.resizing_terminal {
+                    if !ev.dragging() {
+                        this.resizing_terminal = false;
+                        return;
+                    }
+                    // Status bar is 24 px tall; keep at least 80 px for each side.
+                    let window_h = f32::from(window.viewport_size().height);
+                    let from_bottom = window_h - f32::from(ev.position.y) - 24.;
+                    this.terminal_height = from_bottom.clamp(80., (window_h - 200.).max(80.));
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.resizing_terminal = false))
+            .relative()
+            .flex()
+            .flex_col()
+            .size_full()
+            .bg(c(ui.background))
+            .text_color(c(ui.text))
+            .text_size(px(ui_font))
+            .child(self.titlebar(window, cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.activity_bar(cx))
+                    .when(self.sidebar_visible, |d| d.child(self.sidebar(cx)))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().flex_1().min_h_0().child(main))
+                            .when_some(
+                                self.terminal.as_ref().filter(|_| self.terminal_visible).map(|(p, _)| p.clone()),
+                                |d, panel| {
+                                    d.child(
+                                        // Drag handle to resize the panel.
+                                        div()
+                                            .id("terminal-resize")
+                                            .h(px(4.))
+                                            .flex_none()
+                                            .cursor(gpui::CursorStyle::ResizeUpDown)
+                                            .border_t_1()
+                                            .border_color(c(ui.border))
+                                            .hover(|s| s.bg(c(ui.accent)))
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(|this, _, _, cx| {
+                                                    this.resizing_terminal = true;
+                                                    cx.stop_propagation();
+                                                }),
+                                            ),
+                                    )
+                                    .child(div().h(px(self.terminal_height)).flex_none().child(panel))
+                                },
+                            ),
+                    ),
+            )
+            .child(self.status_bar(cx))
+            .when_some(self.palette.as_ref().map(|(p, _)| p.clone()), |d, palette| {
+                d.child(
+                    div()
+                        .id("palette-backdrop")
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .justify_center()
+                        .pt(px(46.))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, window, cx| {
+                                if let Some(name) = this.theme_before_preview.take() {
+                                    cx.set_global(ThemeState(ember_theme::builtin_theme(&name)));
+                                }
+                                this.close_palette(window, cx)
+                            }),
+                        )
+                        .child(div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(palette)),
+                )
+            })
+            .child(self.notices(cx))
+    }
+}
+
+/// The Ember flame, loaded from embedded assets (a plain string would be read
+/// from the filesystem). Rendered by `img` so its gradient keeps its colors.
+fn logo() -> gpui::ImageSource {
+    gpui::ImageSource::Resource(gpui::Resource::Embedded("ember-mark.svg".into()))
+}

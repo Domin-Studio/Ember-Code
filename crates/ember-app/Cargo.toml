@@ -1,0 +1,18 @@
+[package]
+name = "ember-app"
+description = "Ember Code — native, Rust-powered code editor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+default-run = "ember"
+
+[[bin]]
+name = "ember"
+path = "src/main.rs"
+
+[dependencies]
+ember-ui.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,13 @@
+[package]
+name = "ember-terminal"
+description = "Integrated terminal for Ember Code: PTY (ConPTY on Windows), VT emulation, shell profiles"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+alacritty_terminal = "0.26"
+
+[lints]
+workspace = true
