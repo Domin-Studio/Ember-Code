@@ -12,7 +12,7 @@ pub mod search;
 pub mod selection;
 pub mod transaction;
 
-pub use buffer::{Buffer, LineEnding};
+pub use buffer::{Buffer, ByteEdit, LineEnding};
 pub use editor::{EditorState, Movement};
 pub use search::{Search, SearchQuery};
 pub use selection::{Selection, SelectionSet};

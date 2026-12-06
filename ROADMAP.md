@@ -32,7 +32,8 @@ Each milestone ships as reviewed pull requests. Nothing is called "supported" un
 - ⏳ Integrated terminal (ConPTY / pty), profiles for PowerShell, CMD, Git Bash, WSL
 - ⏳ Git: status, staging, diff, commit, history, branches, conflicts
 - ⏳ Project search & replace (regex)
-- ⏳ tree-sitter highlighting for the priority languages
+- ✅ tree-sitter highlighting with incremental parsing: Rust, Python, JS/JSX, TS/TSX, JSON, TOML, C, C++, C#, Java, Go, Shell, HTML, CSS, YAML
+- ⏳ More grammars (Markdown, PHP, Lua, SQL, Ruby…), language injections (e.g. CSS/JS inside HTML)
 - ⏳ LSP client: completion, hover, go-to-definition, references, rename, diagnostics, formatting
 - ⏳ DAP debugger: breakpoints, stepping, variables, watch, call stack
 - ⏳ Task runner

@@ -26,3 +26,6 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 - File watching: the explorer and Go to File update when files change on disk; open files reload
   automatically unless they have unsaved changes, in which case Ember Code warns instead.
 - Blinking cursor (`editor.cursor_blink`); blinking stops while the editor is unfocused.
+- Syntax highlighting (`ember-syntax`, tree-sitter) for 15 languages with incremental re-parsing
+  driven by the buffer's edit log; only visible lines are highlighted; theme colours, bold and italic.
+  Files over 4 MB, or parses taking over 500 ms, fall back to plain text.

@@ -21,11 +21,15 @@ Once releases start, downloads will be on the [Releases page](https://github.com
 ## Edit
 Multiple cursors are built in: `Ctrl+D` selects the next occurrence, `Ctrl+Alt+Up/Down` adds a cursor above or below, and `Alt+Click` adds a cursor anywhere. See [Keyboard shortcuts](keyboard-shortcuts.md).
 
-Files are saved atomically (a crash mid-save can't truncate the original) and keep their line endings (LF or CRLF).
+Files are saved atomically (a crash mid-save can't truncate the original) and keep their line endings (LF or CRLF). If a file changes on disk while it's open, Ember Code reloads it, unless you have unsaved changes, in which case it warns you.
+
+Syntax highlighting (tree-sitter) covers Rust, Python, JavaScript/JSX, TypeScript/TSX, JSON, TOML, C, C++, C#, Java, Go, Shell, HTML, CSS and YAML. Other files open as plain text.
+
+`Ctrl+F` finds and `Ctrl+H` replaces in the current file (regex, match case and whole word supported).
 
 ## Customize
 - **Theme:** `Ctrl+K Ctrl+T`, then use ↑/↓ to preview Ember Dark, Ember Light and Ember Midnight.
 - **Settings:** see [Settings](settings.md).
 
 ## Not available yet
-Syntax highlighting, language servers (completion, go to definition), the terminal, Git, debugging, search across files, split editors and plugins are planned. See the [roadmap](../../ROADMAP.md).
+Language servers (completion, go to definition), the terminal, Git, debugging, search across files, split editors and plugins are planned. See the [roadmap](../../ROADMAP.md).

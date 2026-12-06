@@ -12,6 +12,7 @@ use gpui::{
     ScrollWheelEvent, ShapedLine, SharedString, Style, Task, TextRun, UTF16Selection, Window, div, fill, point,
     prelude::*, px, relative, size,
 };
+use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -46,6 +47,10 @@ pub struct Editor {
     blink_epoch: usize,
     blink_task: Option<Task<()>>,
     painted_focused: bool,
+    /// Parse tree for highlighting (None for languages without a grammar),
+    /// and the buffer version it was last brought up to date with.
+    syntax: Option<ember_syntax::Syntax>,
+    syntax_version: u64,
 }
 
 /// Half-period of the cursor blink.
@@ -105,6 +110,7 @@ impl Editor {
         state.insert_spaces = editor_settings.insert_spaces;
         let language = path.as_deref().map(language_for_path).unwrap_or(PLAIN_TEXT);
         let last_version = state.buffer.version();
+        let syntax = init_syntax(&mut state, language);
         Self {
             state,
             path,
@@ -123,7 +129,34 @@ impl Editor {
             blink_epoch: 0,
             blink_task: None,
             painted_focused: false,
+            syntax,
+            syntax_version: last_version,
         }
+    }
+
+    /// Brings the parse tree up to date with the buffer (incrementally).
+    fn sync_syntax(&mut self) {
+        let version = self.state.buffer.version();
+        if let Some(syntax) = &mut self.syntax
+            && self.syntax_version != version
+        {
+            syntax.edit(&self.state.buffer.take_edits());
+            syntax.reparse(self.state.buffer.rope());
+            self.syntax_version = version;
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn highlight_names_for_test(&mut self) -> Vec<(String, &'static str)> {
+        self.sync_syntax();
+        let rope = self.state.buffer.rope().clone();
+        self.syntax
+            .as_ref()
+            .map(|s| s.highlights(&rope, 0..rope.len_bytes()))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|sp| (rope.byte_slice(sp.range).to_string(), sp.name))
+            .collect()
     }
 
     /// Shows the cursor solid and (re)starts blinking. Blinking stops by
@@ -209,7 +242,12 @@ impl Editor {
 
     /// Points the editor at a new location (after a rename in the explorer).
     pub fn set_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        self.language = language_for_path(&path);
+        let language = language_for_path(&path);
+        if language != self.language {
+            self.language = language;
+            self.syntax = init_syntax(&mut self.state, language);
+            self.syntax_version = self.state.buffer.version();
+        }
         self.path = Some(path);
         cx.notify();
     }
@@ -645,6 +683,84 @@ impl EntityInputHandler for Editor {
     }
 }
 
+/// Sets up highlighting for `language`, if it has a grammar.
+fn init_syntax(state: &mut EditorState, language: Language) -> Option<ember_syntax::Syntax> {
+    let grammar = ember_syntax::grammar(language.id);
+    state.buffer.set_track_edits(grammar.is_some());
+    grammar.map(|g| {
+        let mut syntax = ember_syntax::Syntax::new(g);
+        syntax.reparse(state.buffer.rope());
+        syntax
+    })
+}
+
+/// Turns highlight spans into text runs for one display line.
+struct Highlight<'a> {
+    spans: &'a [ember_syntax::Span],
+    /// Index of the first span that may still apply (lines are visited in order).
+    next: &'a mut usize,
+    theme: &'a ember_theme::Theme,
+    cache: &'a mut HashMap<&'static str, Option<ember_theme::SyntaxStyle>>,
+    font: &'a gpui::Font,
+}
+
+impl Highlight<'_> {
+    /// `src`: the line's text; `map`: display byte offset per char (tabs
+    /// expanded); `line_start`: the line's byte offset in the document.
+    fn runs(&mut self, src: &str, map: &[usize], line_start: usize, default: ember_theme::Color) -> Vec<TextRun> {
+        let mut runs: Vec<TextRun> = Vec::new();
+        let mut current: Option<(Option<ember_theme::SyntaxStyle>, usize)> = None;
+        for (ci, (bi, _)) in src.char_indices().enumerate() {
+            let doc = line_start + bi;
+            while *self.next < self.spans.len() && self.spans[*self.next].range.end <= doc {
+                *self.next += 1;
+            }
+            let style = match self.spans.get(*self.next) {
+                Some(span) if span.range.start <= doc => {
+                    *self.cache.entry(span.name).or_insert_with(|| self.theme.syntax_style(span.name))
+                }
+                _ => None,
+            };
+            let len = map[ci + 1] - map[ci];
+            match &mut current {
+                Some((s, l)) if *s == style => *l += len,
+                _ => {
+                    if let Some((s, l)) = current.take() {
+                        runs.push(self.run(s, l, default));
+                    }
+                    current = Some((style, len));
+                }
+            }
+        }
+        if let Some((s, l)) = current {
+            runs.push(self.run(s, l, default));
+        }
+        if runs.is_empty() {
+            runs.push(self.run(None, 0, default));
+        }
+        runs
+    }
+
+    fn run(&self, style: Option<ember_theme::SyntaxStyle>, len: usize, default: ember_theme::Color) -> TextRun {
+        let style = style.unwrap_or_default();
+        let mut font = self.font.clone();
+        if style.bold {
+            font.weight = gpui::FontWeight::BOLD;
+        }
+        if style.italic {
+            font.style = gpui::FontStyle::Italic;
+        }
+        TextRun {
+            len,
+            font,
+            color: c(style.color.unwrap_or(default)).into(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        }
+    }
+}
+
 // ----------------------------------------------------------------- element
 
 struct EditorElement {
@@ -706,7 +822,7 @@ impl Element for EditorElement {
         window: &mut Window,
         cx: &mut App,
     ) -> Prepaint {
-        let theme = cx.theme();
+        let theme = cx.theme().clone();
         let colors = theme.editor.clone();
         let scrollbar_color = theme.ui.scrollbar;
         let es = cx.settings().editor.clone();
@@ -730,6 +846,7 @@ impl Element for EditorElement {
         };
 
         self.editor.update(cx, |ed, _| {
+            ed.sync_syntax();
             let buffer = &ed.state.buffer;
             let line_count = buffer.len_lines();
             let lh = f32::from(line_height);
@@ -774,14 +891,28 @@ impl Element for EditorElement {
             let text_x = text_area.left() + px(12. - ed.scroll.x);
 
             let cursor_lines: Vec<usize> = ed.state.selections().iter().map(|s| buffer.char_to_line(s.head)).collect();
+            let rope = buffer.rope();
+            let view_bytes = rope.line_to_byte(first)..rope.line_to_byte((first + visible).min(line_count));
+            let spans = ed.syntax.as_ref().map(|s| s.highlights(rope, view_bytes)).unwrap_or_default();
+            let mut span_ix = 0;
+            let mut style_cache = HashMap::new();
             let mut lines = Vec::with_capacity(visible);
             let mut text = Vec::with_capacity(visible);
             let mut gutter = Vec::with_capacity(visible);
             for i in 0..visible {
                 let line = first + i;
                 let y = y0 + px(i as f32 * lh);
-                let (txt, map) = display_text(&buffer.line(line).to_string(), ed.state.tab_size);
-                let shaped = shape(txt, colors.text);
+                let src = buffer.line(line).to_string();
+                let (txt, map) = display_text(&src, ed.state.tab_size);
+                let mut highlight = Highlight {
+                    spans: &spans,
+                    next: &mut span_ix,
+                    theme: &theme,
+                    cache: &mut style_cache,
+                    font: &font,
+                };
+                let runs = highlight.runs(&src, &map, rope.line_to_byte(line), colors.text);
+                let shaped = text_system.shape_line(SharedString::from(txt), font_size, &runs, None);
                 text.push((shaped.clone(), point(text_x, y)));
                 if es.line_numbers {
                     let active = cursor_lines.contains(&line);

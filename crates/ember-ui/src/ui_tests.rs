@@ -361,3 +361,31 @@ fn files_changed_on_disk_reload_unless_dirty(cx: &mut TestAppContext) {
     let notices = ws.read_with(cx, |ws, _| ws.notices_for_test());
     assert!(notices.iter().any(|n| n.contains("changed on disk")), "{notices:?}");
 }
+
+#[gpui::test]
+fn syntax_highlighting_follows_edits_and_language(cx: &mut TestAppContext) {
+    init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("main.rs");
+    std::fs::write(&file, "fn main() {}\n").unwrap();
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(file.clone(), window, cx)));
+    cx.run_until_parked();
+    let editor = ws.read_with(cx, |ws, _| ws.active_editor_for_test().unwrap());
+    let names = |cx: &mut VisualTestContext| editor.update(cx, |e, _| e.highlight_names_for_test());
+
+    let before = names(cx);
+    assert!(before.contains(&("fn".to_string(), "keyword")), "{before:?}");
+
+    // Typing a string literal is picked up by the incremental re-parse.
+    cx.simulate_keystrokes("ctrl-end");
+    cx.simulate_input("const S: &str = \"ember\";");
+    let after = names(cx);
+    assert!(after.iter().any(|(t, n)| t == "\"ember\"" && *n == "string"), "{after:?}");
+    assert!(after.contains(&("const".to_string(), "keyword")), "{after:?}");
+
+    // Renaming to a language without a grammar turns highlighting off.
+    let txt = dir.path().join("main.txt");
+    cx.update(|_, cx| editor.update(cx, |e, cx| e.set_path(txt.clone(), cx)));
+    assert!(names(cx).is_empty());
+}

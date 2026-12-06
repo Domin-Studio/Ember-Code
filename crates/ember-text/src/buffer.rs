@@ -27,11 +27,25 @@ impl LineEnding {
     }
 }
 
+/// One applied edit in byte/point terms (rows, byte columns), in the order
+/// it was applied — exactly what incremental parsers like tree-sitter need.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ByteEdit {
+    pub start_byte: usize,
+    pub old_end_byte: usize,
+    pub new_end_byte: usize,
+    pub start_point: (usize, usize),
+    pub old_end_point: (usize, usize),
+    pub new_end_point: (usize, usize),
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Buffer {
     rope: Rope,
     line_ending: LineEnding,
     version: u64,
+    /// Edits since the last [`Buffer::take_edits`], when tracking is on.
+    edit_log: Option<Vec<ByteEdit>>,
 }
 
 impl Buffer {
@@ -50,7 +64,23 @@ impl Buffer {
         } else {
             Rope::from_str(text)
         };
-        Self { rope, line_ending, version: 0 }
+        Self { rope, line_ending, version: 0, edit_log: None }
+    }
+
+    /// Starts (or stops) recording [`ByteEdit`]s for an incremental parser.
+    pub fn set_track_edits(&mut self, on: bool) {
+        self.edit_log = on.then(Vec::new);
+    }
+
+    /// Edits applied since the last call, in application order.
+    pub fn take_edits(&mut self) -> Vec<ByteEdit> {
+        self.edit_log.as_mut().map(std::mem::take).unwrap_or_default()
+    }
+
+    /// (row, byte column) of a char offset.
+    pub fn point_of(&self, pos: usize) -> (usize, usize) {
+        let line = self.rope.char_to_line(pos);
+        (line, self.rope.char_to_byte(pos) - self.rope.line_to_byte(line))
     }
 
     pub fn rope(&self) -> &Rope {
@@ -135,6 +165,32 @@ impl Buffer {
 
     /// Applies a transaction, bumps the version and returns the inverse.
     pub fn apply(&mut self, tx: &Transaction) -> Transaction {
+        if self.edit_log.is_some() {
+            // `Transaction::apply` works back to front, so each edit's
+            // coordinates in the *current* text are still valid when it runs.
+            let mut edits = Vec::with_capacity(tx.edits().len());
+            for e in tx.edits().iter().rev() {
+                let start_byte = self.rope.char_to_byte(e.range.start);
+                let old_end_byte = self.rope.char_to_byte(e.range.end);
+                let start_point = self.point_of(e.range.start);
+                let old_end_point = self.point_of(e.range.end);
+                let new_end_point = match e.text.rfind('\n') {
+                    Some(i) => (start_point.0 + e.text.matches('\n').count(), e.text.len() - i - 1),
+                    None => (start_point.0, start_point.1 + e.text.len()),
+                };
+                edits.push(ByteEdit {
+                    start_byte,
+                    old_end_byte,
+                    new_end_byte: start_byte + e.text.len(),
+                    start_point,
+                    old_end_point,
+                    new_end_point,
+                });
+            }
+            if let Some(log) = &mut self.edit_log {
+                log.extend(edits);
+            }
+        }
         let inverse = tx.apply(&mut self.rope);
         if !tx.is_empty() {
             self.version += 1;
@@ -207,6 +263,44 @@ mod tests {
         b.apply(&Transaction::new(vec![Edit::insert(3, "d")]).unwrap());
         assert_eq!(b.version(), 1);
         assert_eq!(b.text(), "abcd");
+    }
+
+    #[test]
+    fn edit_log_reports_bytes_and_points_in_application_order() {
+        use crate::transaction::{Edit, Transaction};
+        let mut b = Buffer::from_text("héllo\nwörld");
+        b.set_track_edits(true);
+        // Two edits; applied back to front: line 1 first, then line 0.
+        let tx = Transaction::new(vec![Edit::replace(1..2, "e"), Edit::insert(7, "big\nnew ")]).unwrap();
+        b.apply(&tx);
+        assert_eq!(b.text(), "hello\nwbig\nnew örld");
+        let edits = b.take_edits();
+        assert_eq!(edits.len(), 2);
+        // Insert at char 7 = byte 8 ("héllo\n" is 7 bytes, then 'w').
+        assert_eq!(
+            edits[0],
+            ByteEdit {
+                start_byte: 8,
+                old_end_byte: 8,
+                new_end_byte: 16,
+                start_point: (1, 1),
+                old_end_point: (1, 1),
+                new_end_point: (2, 4),
+            }
+        );
+        // 'é' (2 bytes) → 'e' (1 byte).
+        assert_eq!(
+            edits[1],
+            ByteEdit {
+                start_byte: 1,
+                old_end_byte: 3,
+                new_end_byte: 2,
+                start_point: (0, 1),
+                old_end_point: (0, 3),
+                new_end_point: (0, 2),
+            }
+        );
+        assert!(b.take_edits().is_empty());
     }
 
     #[test]
