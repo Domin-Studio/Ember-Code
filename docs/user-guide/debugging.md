@@ -25,6 +25,20 @@ Unsaved files are saved before a session starts.
 | Pause | `F6` |
 | Step Over / Into / Out | `F10` / `F11` / `Shift+F11` |
 | Toggle breakpoint | `F9`, or click the gutter left of the line numbers |
+| Edit breakpoint condition / log message | `Shift+F9`, or the pencil on a row in **Breakpoints** |
+
+### Conditional breakpoints and logpoints
+`Shift+F9` adds a breakpoint on the cursor's line (if there isn't one) and opens its editor under
+**Breakpoints**. Pick what to set, type it and press `Enter` (`Esc` cancels):
+
+- **Expression**: stop only when it's true, e.g. `count > 10`.
+- **Hit Count**: stop only on matching hits, e.g. `5` or `>= 3` (the syntax is the adapter's).
+- **Log Message**: print to the Debug Console instead of stopping; `{expr}` parts are evaluated,
+  e.g. `total is {total}`. That makes it a *logpoint*.
+
+The gutter shows a dot with a bar for a conditional breakpoint and a rounded square for a logpoint.
+Changes reach a running session at once. Support depends on the adapter (debugpy, lldb-dap and
+CodeLLDB support all three).
 
 While paused, the view shows **Variables** (click to expand), **Call Stack** (click a frame to show it),
 **Watch** (expressions re-evaluated at every stop), **Breakpoints** and the **Debug Console** — program output,
@@ -55,6 +69,6 @@ extra = { sourceLanguages = ["rust"] }   # passed to the adapter as is
 `attach` (put the adapter's attach arguments, such as `pid`, in `extra`).
 
 ## Not yet
-Conditional breakpoints and logpoints, breakpoints that follow edits (they keep their line numbers),
+Breakpoints that follow edits (they keep their line numbers),
 exception breakpoints, multiple threads in the UI (the first stopped thread is shown), and adapters
 that need *run in terminal*.

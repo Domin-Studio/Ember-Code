@@ -234,6 +234,22 @@ pub mod fake {
                         }
                         let verified: Vec<Value> = lines.iter().map(|l| json!({"verified": true, "line": l})).collect();
                         next(&mut out, reply(json!({"breakpoints": verified})));
+                        // Echo conditions and log messages so tests can see what arrived.
+                        for b in msg["arguments"]["breakpoints"].as_array().into_iter().flatten() {
+                            let mut text = String::new();
+                            for (key, label) in [("condition", "if"), ("hitCondition", "hits"), ("logMessage", "log")] {
+                                if let Some(v) = b[key].as_str() {
+                                    text.push_str(&format!(" {label} {v}"));
+                                }
+                            }
+                            if !text.is_empty() {
+                                let output = format!("bp {}{text}\n", b["line"]);
+                                next(
+                                    &mut out,
+                                    json!({"type": "event", "event": "output", "body": {"category": "console", "output": output}}),
+                                );
+                            }
+                        }
                     }
                     "configurationDone" => {
                         next(&mut out, reply(Value::Null));
@@ -402,5 +418,57 @@ mod real_adapter {
         assert_eq!(eval["result"], "84");
         block(client.request("continue", json!({"threadId": thread}))).unwrap();
         wait("terminated");
+    }
+
+    #[test]
+    #[ignore]
+    fn debugpy_honours_conditions_and_logpoints() {
+        let python = std::env::var("EMBER_TEST_PYTHON").expect("set EMBER_TEST_PYTHON");
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("loop.py");
+        std::fs::write(&script, "total = 0\nfor i in range(5):\n    total += i\n    print(total)\n").unwrap();
+        let (tx, rx) = std::sync::mpsc::channel::<(String, Value)>();
+        let client = Client::spawn(&[python, "-m".into(), "debugpy.adapter".into()], dir.path(), move |e| {
+            if let AdapterEvent::Event { event, body } = e {
+                let _ = tx.send((event, body));
+            }
+        })
+        .unwrap();
+        let mut logged = Vec::new();
+        let mut wait = |name: &str| loop {
+            let (event, body) = rx.recv_timeout(std::time::Duration::from_secs(30)).expect(name);
+            if event == "output" && body["category"] != "telemetry" {
+                logged.push(body["output"].as_str().unwrap_or("").trim().to_string());
+            }
+            if event == name {
+                return body;
+            }
+        };
+        let block = futures::executor::block_on;
+        block(client.request("initialize", Client::initialize_arguments("debugpy"))).unwrap();
+        let config: Configuration =
+            toml::from_str(&format!("name = \"t\"\ntype = \"debugpy\"\nprogram = '{}'\n", script.display())).unwrap();
+        let launch = client.request("launch", config.arguments(dir.path(), None));
+        wait("initialized");
+        // Line 3 logs instead of stopping; line 4 stops only when i == 3.
+        let bps = json!([{"line": 3, "logMessage": "i is {i}"}, {"line": 4, "condition": "i == 3"}]);
+        let set =
+            block(client.request("setBreakpoints", json!({"source": {"path": script}, "breakpoints": bps}))).unwrap();
+        assert_eq!(set["breakpoints"][1]["verified"], true, "{set}");
+        block(client.request("configurationDone", Value::Null)).unwrap();
+        block(launch).unwrap();
+        let stopped = wait("stopped");
+        let thread = stopped["threadId"].as_i64().unwrap();
+        let stack = block(client.request("stackTrace", json!({"threadId": thread}))).unwrap();
+        assert_eq!(stack["stackFrames"][0]["line"], 4, "{stack}");
+        let frame = stack["stackFrames"][0]["id"].as_i64().unwrap();
+        let eval =
+            block(client.request("evaluate", json!({"expression": "i", "frameId": frame, "context": "repl"}))).unwrap();
+        assert_eq!(eval["result"], "3", "stopped only when the condition held");
+        block(client.request("continue", json!({"threadId": thread}))).unwrap();
+        wait("terminated");
+        for i in 0..5 {
+            assert!(logged.iter().any(|l| *l == format!("i is {i}")), "logpoint for {i}: {logged:?}");
+        }
     }
 }

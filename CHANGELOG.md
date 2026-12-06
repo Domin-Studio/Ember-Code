@@ -15,6 +15,8 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
   `.ember/launch.toml` or sensible defaults. Breakpoints in the gutter (`F9`), F5 / F10 / F11 / Shift+F11 /
   Shift+F5, the stopped line highlighted, and a Run and Debug view with Variables, Watch, Call Stack,
   Breakpoints and a Debug Console that evaluates expressions. See `docs/user-guide/debugging.md`.
+- Conditional breakpoints, hit counts and logpoints: `Shift+F9` or the pencil in **Breakpoints**, with
+  their own gutter marks. Breakpoint changes made while a session is still starting are no longer lost.
 - Extensions page (`Ctrl+Shift+X`, activity bar): installed plugins with *Uninstall* (stops it, deletes its files,
   forgets its approval) and the marketplace from the registry with *Install* / *Update*. Registry downloads must
   come from Domin-Studio's GitHub and match the listed size and SHA-256; official signatures are checked against

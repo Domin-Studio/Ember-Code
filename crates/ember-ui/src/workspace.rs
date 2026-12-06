@@ -748,6 +748,11 @@ impl Workspace {
                         this.debug.update(cx, |d, cx| d.toggle_breakpoint(path, line, cx));
                     }
                 }
+                EditorEvent::EditBreakpoint(line) => {
+                    if let Some(path) = editor.read(cx).path().map(Path::to_path_buf) {
+                        this.edit_breakpoint(path, *line + 1, window, cx);
+                    }
+                }
                 EditorEvent::Edited
                 | EditorEvent::Hover(_)
                 | EditorEvent::GoToDefinition(_)
@@ -2032,7 +2037,8 @@ impl Workspace {
     /// Breakpoints and the stopped line on every open editor.
     fn push_debug_marks(&mut self, cx: &mut Context<Self>) {
         let debug = self.debug.read(cx);
-        let marks: Vec<(Entity<Editor>, Vec<usize>, Option<usize>)> = self
+        type Marks = Vec<(usize, crate::editor::BreakpointMark)>;
+        let marks: Vec<(Entity<Editor>, Marks, Option<usize>)> = self
             .editors
             .iter()
             .filter_map(|e| {
@@ -2108,6 +2114,18 @@ impl Workspace {
         }
     }
 
+    /// Adds a breakpoint if there isn't one and opens its condition / log
+    /// message editor in Run and Debug.
+    fn edit_breakpoint(&mut self, path: PathBuf, line: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.debug.update(cx, |d, cx| {
+            if d.breakpoint(&path, line).is_none() {
+                d.set_breakpoint(path.clone(), line, Default::default(), cx);
+            }
+        });
+        self.toggle_sidebar_view_to(SidebarView::Debug, window, cx);
+        self.debug_panel.update(cx, |p, cx| p.begin_breakpoint_edit(path, line, window, cx));
+    }
+
     fn on_show_run_and_debug(&mut self, _: &ShowRunAndDebug, window: &mut Window, cx: &mut Context<Self>) {
         self.toggle_sidebar_view_to(SidebarView::Debug, window, cx);
     }
@@ -2151,6 +2169,11 @@ impl Workspace {
     #[cfg(test)]
     pub(crate) fn debug_for_test(&self) -> Entity<crate::debug::DebugModel> {
         self.debug.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn debug_panel_for_test(&self) -> Entity<crate::debug::DebugPanel> {
+        self.debug_panel.clone()
     }
 
     fn sidebar(&self, cx: &Context<Self>) -> impl IntoElement {

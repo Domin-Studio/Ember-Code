@@ -113,6 +113,10 @@ impl TextInput {
         &self.text
     }
 
+    pub fn set_placeholder(&mut self, placeholder: impl Into<SharedString>) {
+        self.placeholder = placeholder.into();
+    }
+
     /// Replaces the whole text and selects it (like seeding a search box).
     pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
         let text = single_line(text);
