@@ -43,6 +43,8 @@ pub enum EditorEvent {
     SignatureHelp(usize),
     /// The cursor moved to another line, or the text changed (0-based line).
     CursorMoved(usize),
+    /// Add or remove a breakpoint on this (0-based) line.
+    ToggleBreakpoint(usize),
 }
 
 /// A generated inline diff shown in a read-only editor.
@@ -100,6 +102,9 @@ pub struct Editor {
     annotation: Option<(usize, String)>,
     /// Cursor line and buffer version last reported with `CursorMoved`.
     cursor_reported: (usize, u64),
+    /// Breakpoint lines and the line execution is stopped on (0-based).
+    breakpoints: Vec<usize>,
+    exec_line: Option<usize>,
     /// Scrollbar drag in progress: how far below the thumb's top it was grabbed.
     scrollbar_grab: Option<f32>,
     /// The drag above is on the minimap slider rather than the scrollbar.
@@ -260,6 +265,8 @@ struct DisplayLine {
 
 struct LayoutSnapshot {
     bounds: Bounds<Pixels>,
+    /// Where the gutter ends and the text begins.
+    gutter_right: Pixels,
     scrollbar: Option<ScrollbarGeometry>,
     minimap: Option<MinimapGeometry>,
     text_x: Pixels,
@@ -406,6 +413,8 @@ impl Editor {
             diff: None,
             annotation: None,
             cursor_reported: (usize::MAX, 0),
+            breakpoints: Vec::new(),
+            exec_line: None,
             scrollbar_grab: None,
             drag_minimap: false,
             minimap_cache: None,
@@ -618,6 +627,30 @@ impl Editor {
         editor
     }
 
+    /// Breakpoint lines and the stopped line, from the debugger (0-based).
+    pub fn set_debug_marks(&mut self, breakpoints: Vec<usize>, exec_line: Option<usize>, cx: &mut Context<Self>) {
+        if self.breakpoints != breakpoints || self.exec_line != exec_line {
+            self.breakpoints = breakpoints;
+            self.exec_line = exec_line;
+            cx.notify();
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn debug_marks_for_test(&self) -> (Vec<usize>, Option<usize>) {
+        (self.breakpoints.clone(), self.exec_line)
+    }
+
+    fn toggle_breakpoint_action(
+        &mut self,
+        _: &crate::actions::ToggleBreakpoint,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let line = self.state.buffer.char_to_line(self.state.selections().primary().head);
+        cx.emit(EditorEvent::ToggleBreakpoint(line));
+    }
+
     /// The file this diff view compares, if it is one.
     pub fn diff_of(&self) -> Option<&Path> {
         self.diff.as_ref().map(|d| d.of.as_path())
@@ -748,6 +781,15 @@ impl Editor {
             };
             self.scrollbar_grab = Some(grab);
             self.drag_scrollbar(ev.position.y, cx);
+            return;
+        }
+        // A click in the gutter toggles a breakpoint on that line.
+        if let Some(l) = self.layout.as_ref()
+            && ev.position.x < l.gutter_right
+            && self.path.is_some()
+            && let Some(pos) = self.offset_for_point(ev.position)
+        {
+            cx.emit(EditorEvent::ToggleBreakpoint(self.state.buffer.char_to_line(pos)));
             return;
         }
         let Some(pos) = self.offset_for_point(ev.position) else { return };
@@ -1046,6 +1088,7 @@ impl Render for Editor {
             .on_action(cx.listener(Self::quick_fix))
             .on_action(cx.listener(Self::trigger_parameter_hints))
             .on_action(cx.listener(Self::signature_dismiss))
+            .on_action(cx.listener(Self::toggle_breakpoint_action))
             .children(popups)
             .track_focus(&self.focus_handle)
             .size_full()
@@ -1533,6 +1576,15 @@ impl Element for EditorElement {
 
             // Diff views: tint added and removed lines across the whole width.
             let mut diff_bg = Vec::new();
+            // Debugging: the stopped line is tinted (drawn with the diff tints).
+            if let Some(exec) = ed.exec_line {
+                for d in lines.iter().filter(|d| d.line == exec) {
+                    diff_bg.push(fill(
+                        Bounds::new(point(bounds.left(), d.y), size(bounds.size.width, line_height)),
+                        c(theme.ui.warning.with_alpha(0x33)),
+                    ));
+                }
+            }
             if let Some(diff) = &ed.diff {
                 for d in &lines {
                     let tint = match diff.kinds.get(d.line) {
@@ -1619,6 +1671,29 @@ impl Element for EditorElement {
 
             // Git change markers at the left edge of the gutter.
             let mut markers = Vec::new();
+            // Breakpoints: a dot left of the line number; the stopped line gets an arrow-like bar.
+            for d in lines.iter().filter(|d| d.start == 0) {
+                let dot = px(9.);
+                let y = d.y + (line_height - dot) / 2.;
+                if ed.breakpoints.contains(&d.line) {
+                    markers.push(
+                        fill(Bounds::new(point(bounds.left() + px(7.), y), size(dot, dot)), c(theme.ui.error))
+                            .corner_radii(dot / 2.),
+                    );
+                }
+                if ed.exec_line == Some(d.line) {
+                    markers.push(
+                        fill(
+                            Bounds::new(
+                                point(bounds.left() + px(5.), d.y + px(2.)),
+                                size(px(3.), line_height - px(4.)),
+                            ),
+                            c(theme.ui.warning),
+                        )
+                        .corner_radii(px(1.5)),
+                    );
+                }
+            }
             if let Some((_, hunks)) = &ed.hunks {
                 let last_visible = first + visible;
                 for h in hunks {
@@ -1912,6 +1987,7 @@ impl Element for EditorElement {
             }
             ed.layout = Some(LayoutSnapshot {
                 bounds,
+                gutter_right: text_area.left(),
                 scrollbar: geometry,
                 minimap: minimap_geometry,
                 text_x,

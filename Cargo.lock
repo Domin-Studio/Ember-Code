@@ -1781,6 +1781,18 @@ name = "ember-core"
 version = "0.1.0"
 
 [[package]]
+name = "ember-dap"
+version = "0.1.0"
+dependencies = [
+ "ember-lsp",
+ "futures",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml 1.2.3+spec-1.1.0",
+]
+
+[[package]]
 name = "ember-discord"
 version = "0.1.0"
 dependencies = [
@@ -1937,6 +1949,7 @@ dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
  "ember-core",
+ "ember-dap",
  "ember-discord",
  "ember-git",
  "ember-i18n",

@@ -1537,3 +1537,61 @@ fn marketplace_refuses_packages_that_do_not_match_the_registry(cx: &mut TestAppC
     wait_until(cx, |cx| ws.read_with(cx, |ws, _| ws.notices_for_test()).iter().any(|n| n.contains("SHA-256")));
     assert!(!plugins.path().join("ember.tampered").exists(), "nothing was installed");
 }
+
+#[gpui::test]
+fn debugging_breakpoints_stepping_variables_and_console(cx: &mut TestAppContext) {
+    init(cx);
+    crate::debug::TEST_DAP_LAUNCHER.with(|l| *l.borrow_mut() = Some(crate::debug::fake_launcher()));
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let file = root.join("prog.py");
+    std::fs::write(&file, "a = 1\nb = 2\nanswer = 42\nprint(answer)\n").unwrap();
+    std::fs::create_dir(root.join(".ember")).unwrap();
+    std::fs::write(
+        root.join(".ember/launch.toml"),
+        "[[configuration]]\nname = \"Fake\"\ntype = \"custom\"\nadapter = [\"fake-adapter\"]\nprogram = \"${file}\"\n",
+    )
+    .unwrap();
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_folder(root.clone(), window, cx)));
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(file.clone(), window, cx)));
+    cx.run_until_parked();
+    let editor = ws.read_with(cx, |ws, _| ws.active_editor_for_test().unwrap());
+    cx.update(|window, cx| window.focus(&editor.focus_handle(cx)));
+    let debug = ws.read_with(cx, |ws, _| ws.debug_for_test());
+
+    // F9 on line 3 sets a breakpoint (shown in the editor's gutter).
+    cx.simulate_keystrokes("ctrl-home down down f9");
+    assert_eq!(debug.read_with(cx, |d, _| d.lines_for(&file)), vec![2]);
+    assert_eq!(editor.read_with(cx, |e, _| e.debug_marks_for_test()), (vec![2], None));
+
+    // F5 starts the only configuration; it stops at the breakpoint.
+    cx.simulate_keystrokes("f5");
+    wait_until(cx, |cx| debug.read_with(cx, |d, _| d.state == crate::debug::State::Stopped && !d.scopes.is_empty()));
+    wait_until(cx, |cx| editor.read_with(cx, |e, _| e.debug_marks_for_test().1) == Some(2));
+    let locals = debug.read_with(cx, |d, _| d.scopes[0].children.clone().unwrap());
+    assert_eq!((locals[0].name.as_str(), locals[0].value.as_str()), ("answer", "42"));
+    assert!(debug.read_with(cx, |d, _| d.console.iter().any(|(_, t)| t == "program started")));
+
+    // Expanding a variable loads its children; a watch is evaluated.
+    cx.update(|_, cx| debug.update(cx, |d, cx| d.toggle_var(vec![0, 1], cx)));
+    wait_until(cx, |cx| {
+        debug.read_with(cx, |d, _| {
+            d.scopes[0].children.as_ref().unwrap()[1].children.as_ref().is_some_and(|c| c.len() == 2)
+        })
+    });
+    cx.update(|_, cx| debug.update(cx, |d, cx| d.add_watch("answer * 2".into(), cx)));
+    wait_until(cx, |cx| {
+        debug.read_with(cx, |d, _| d.watches.first().and_then(|w| w.1.clone()).as_deref() == Some("84"))
+    });
+
+    // F10 steps to the next line.
+    cx.simulate_keystrokes("f10");
+    wait_until(cx, |cx| editor.read_with(cx, |e, _| e.debug_marks_for_test().1) == Some(3));
+
+    // F5 continues to the end: the session closes and the marker goes.
+    cx.simulate_keystrokes("f5");
+    wait_until(cx, |cx| debug.read_with(cx, |d, _| d.state == crate::debug::State::Idle));
+    assert_eq!(editor.read_with(cx, |e, _| e.debug_marks_for_test()), (vec![2], None), "breakpoints stay");
+    assert!(debug.read_with(cx, |d, _| d.console.iter().any(|(_, t)| t.contains("code 0"))));
+}

@@ -47,7 +47,8 @@ Each milestone ships as reviewed pull requests. Nothing is called "supported" un
 - ✅ LSP client: diagnostics (underlines + status-bar counts), hover, go to definition (F12 / Ctrl+Click), completion (Ctrl+Space + trigger characters), format document; servers found on PATH (rust-analyzer, typescript-language-server, pyright, gopls, clangd, vscode-*-language-server)
 - ✅ LSP: references, rename, code actions (with server `workspace/applyEdit`), signature help, incremental sync
 - ⏳ LSP: per-language server settings, document symbols / outline, inlay hints, semantic tokens
-- ⏳ DAP debugger: breakpoints, stepping, variables, watch, call stack
+- ✅ DAP debugger: breakpoints, stepping, variables, watch, call stack, debug console (debugpy, lldb-dap, CodeLLDB, gdb, custom)
+- ⏳ Debugger: conditional breakpoints / logpoints, exception breakpoints, multi-thread UI, breakpoints following edits, run-in-terminal
 - ✅ Task runner (tasks.toml, Cargo, npm/pnpm/yarn scripts; runs in a terminal tab)
 - ⏳ Tasks: problem matchers (errors from task output into the Problems list), background tasks
 

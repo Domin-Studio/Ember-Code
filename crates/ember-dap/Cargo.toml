@@ -1,0 +1,20 @@
+[package]
+name = "ember-dap"
+description = "Debug Adapter Protocol client for Ember Code: launch configurations, sessions, adapters found on PATH"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+ember-lsp.workspace = true
+futures = "0.3"
+serde = { workspace = true, features = ["derive"] }
+serde_json = "1.0.155"
+toml.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

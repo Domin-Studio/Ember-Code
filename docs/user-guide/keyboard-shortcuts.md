@@ -88,6 +88,16 @@ Inside the terminal, `Ctrl+W`, `Ctrl+B`, `Ctrl+N`, `Ctrl+O`, `Ctrl+F`, `Ctrl+H`,
 | Quick fixes and refactorings | `Ctrl+.` |
 | Parameter hints | shown after `(` and `,`; `Ctrl+Shift+Space` to show, `Esc` to hide |
 
+## Debugging (see debugging.md)
+| Action | Keys |
+|---|---|
+| Run and Debug view | `Ctrl+Shift+D` |
+| Start / Continue | `F5` |
+| Stop / Restart | `Shift+F5` / `Ctrl+Shift+F5` |
+| Step Over / Into / Out | `F10` / `F11` / `Shift+F11` |
+| Pause | `F6` |
+| Toggle breakpoint | `F9` or click the gutter |
+
 ## Selection & cursors
 | Action | Keys |
 |---|---|
