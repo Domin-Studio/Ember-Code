@@ -7,7 +7,7 @@ use ember_git::{Change, Entry, Repo, Status};
 use ember_i18n::{t, tf};
 use gpui::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyBinding, PromptLevel, Render,
-    SharedString, Subscription, Task, Window, actions, div, prelude::*, px, svg,
+    SharedString, Subscription, Task, Window, actions, div, prelude::*, px,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -329,7 +329,7 @@ impl SourceControlPanel {
             .pr_2()
             .cursor_pointer()
             .hover(|d| d.bg(c(ui.hover)))
-            .child(svg().path("icons/file.svg").size(px(14.)).flex_none().text_color(c(ui.text_muted)))
+            .child(crate::ui_kit::file_icon(&name, 14.))
             .child(div().flex_none().child(name))
             .child(
                 div()

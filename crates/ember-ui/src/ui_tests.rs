@@ -704,3 +704,16 @@ fn open_claude_code_explains_how_to_install_when_missing(cx: &mut TestAppContext
     assert!(notices.iter().any(|n| n.contains("claude.com/claude-code")), "{notices:?}");
     assert!(ws.read_with(cx, |ws, _| ws.terminal_for_test()).is_none(), "no terminal without Claude Code");
 }
+
+#[gpui::test]
+fn recent_folders_are_newest_first_without_duplicates(cx: &mut TestAppContext) {
+    init(cx);
+    let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    for dir in [a.path(), b.path(), a.path()] {
+        let dir = dir.to_path_buf();
+        cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_folder(dir, window, cx)));
+    }
+    let recent = ws.read_with(cx, |ws, _| ws.recent_for_test());
+    assert_eq!(recent, [a.path().to_path_buf(), b.path().to_path_buf()]);
+}

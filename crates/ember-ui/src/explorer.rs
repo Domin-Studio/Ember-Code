@@ -445,8 +445,9 @@ impl Explorer {
         };
         let separator = || div().my_1().h(px(1.)).bg(c(ui.border));
         let reveal_label = if cfg!(windows) { t("explorer.reveal_windows") } else { t("explorer.reveal_other") };
+        let seq = (f32::from(menu.position.x) as usize) * 7919 + f32::from(menu.position.y) as usize;
         deferred(
-            anchored().position(menu.position).anchor(Corner::TopLeft).snap_to_window().child(
+            anchored().position(menu.position).anchor(Corner::TopLeft).snap_to_window().child(crate::ui_kit::appear(
                 div()
                     .id("explorer-menu")
                     .occlude()
@@ -498,7 +499,8 @@ impl Explorer {
                         item("m-reveal", reveal_label, None)
                             .on_click(cx.listener(|this, _, w, cx| this.reveal_in_os(&RevealInOs, w, cx))),
                     ),
-            ),
+                ("explorer-menu-in", seq),
+            )),
         )
         .with_priority(1)
     }
@@ -670,11 +672,13 @@ impl Explorer {
                         .text_color(c(ui.text_muted)),
                 )
             }))
-            .child(svg().path(icon).size(px(14.)).flex_none().text_color(c(if row.entry.is_dir {
-                ui.accent
-            } else {
-                ui.text_muted
-            })))
+            .map(|d| {
+                if row.entry.is_dir {
+                    d.child(svg().path(icon).size(px(14.)).flex_none().text_color(c(ui.accent)))
+                } else {
+                    d.child(crate::ui_kit::file_icon(&row.entry.name, 14.))
+                }
+            })
             .child(name)
             .child(div().flex_1())
             .when_some(change.filter(|_| !renaming), |d, ch| {

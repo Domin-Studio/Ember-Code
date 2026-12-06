@@ -308,7 +308,7 @@ impl SearchPanel {
                             .flex_none()
                             .text_color(c(ui.text_muted)),
                     )
-                    .child(svg().path("icons/file.svg").size(px(14.)).flex_none().text_color(c(ui.text_muted)))
+                    .child(crate::ui_kit::file_icon(&name, 14.))
                     .child(div().flex_none().child(name))
                     .child(
                         div()

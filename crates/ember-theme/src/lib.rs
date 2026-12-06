@@ -202,7 +202,7 @@ pub fn ember_dark() -> Theme {
             line_number_active: Color::rgb(0xD8CBC3),
             find_match: Color::rgba(0xF9AC1440),
             find_match_active: Color::rgba(0xF9AC1499),
-            indent_guide: Color::rgba(0xFFFFFF10),
+            indent_guide: Color::rgba(0xFFFFFF1F),
             bracket_match: Color::rgba(0xF9AC1455),
         },
         syntax: syntax(&[
@@ -264,7 +264,7 @@ pub fn ember_light() -> Theme {
             line_number_active: Color::rgb(0x2B201C),
             find_match: Color::rgba(0xF9AC1466),
             find_match_active: Color::rgba(0xE8641E80),
-            indent_guide: Color::rgba(0x00000014),
+            indent_guide: Color::rgba(0x00000024),
             bracket_match: Color::rgba(0xF9AC1466),
         },
         syntax: syntax(&[
@@ -326,7 +326,7 @@ pub fn ember_midnight() -> Theme {
             line_number_active: Color::rgb(0xC4CADB),
             find_match: Color::rgba(0xF9AC1438),
             find_match_active: Color::rgba(0xFF9A3C8C),
-            indent_guide: Color::rgba(0xFFFFFF0E),
+            indent_guide: Color::rgba(0xFFFFFF1C),
             bracket_match: Color::rgba(0xFF9A3C4D),
         },
         syntax: syntax(&[

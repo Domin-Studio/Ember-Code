@@ -99,6 +99,60 @@ impl EditorState {
         self.history.break_group();
     }
 
+    /// If the primary cursor is next to a bracket, the positions of that
+    /// bracket and its partner (the char before the cursor wins, as in other
+    /// editors). Scans at most 50 000 chars; brackets in strings or comments
+    /// are not special-cased.
+    pub fn matching_bracket(&self) -> Option<(usize, usize)> {
+        const LIMIT: usize = 50_000;
+        let pos = self.selections.primary().head;
+        let pair = |c: char| -> Option<(char, char, bool)> {
+            match c {
+                '(' => Some(('(', ')', true)),
+                '[' => Some(('[', ']', true)),
+                '{' => Some(('{', '}', true)),
+                ')' => Some(('(', ')', false)),
+                ']' => Some(('[', ']', false)),
+                '}' => Some(('{', '}', false)),
+                _ => None,
+            }
+        };
+        let candidates = [pos.checked_sub(1), Some(pos)];
+        for at in candidates.into_iter().flatten() {
+            let Some(c) = self.buffer.char_at(at) else { continue };
+            let Some((open, close, forward)) = pair(c) else { continue };
+            let mut depth = 0usize;
+            if forward {
+                let end = (at + LIMIT).min(self.buffer.len_chars());
+                for (i, ch) in self.buffer.slice(at..end).chars().enumerate() {
+                    if ch == open {
+                        depth += 1;
+                    } else if ch == close {
+                        depth -= 1;
+                        if depth == 0 {
+                            return Some((at, at + i));
+                        }
+                    }
+                }
+            } else {
+                let start = at.saturating_sub(LIMIT);
+                let chars: Vec<char> = self.buffer.slice(start..at + 1).chars().collect();
+                for (i, ch) in chars.iter().enumerate().rev() {
+                    if *ch == close {
+                        depth += 1;
+                    } else if *ch == open {
+                        depth -= 1;
+                        if depth == 0 {
+                            return Some((start + i, at));
+                        }
+                    }
+                }
+            }
+            return None;
+        }
+        None
+    }
+
     /// Selects `range` as the only selection (e.g. a search match).
     pub fn select_range(&mut self, range: Range<usize>) {
         self.set_selections(SelectionSet::single(Selection::new(range.start, range.end)));
@@ -920,5 +974,27 @@ mod replace_tests {
         let mut ed = EditorState::from_text("abc");
         ed.select_range(1..99);
         assert_eq!(ed.selections().primary().range(), 1..3);
+    }
+}
+
+#[cfg(test)]
+mod bracket_tests {
+    use super::*;
+
+    fn at(text: &str, pos: usize) -> Option<(usize, usize)> {
+        let mut ed = EditorState::from_text(text);
+        ed.select_range(pos..pos);
+        ed.matching_bracket()
+    }
+
+    #[test]
+    fn finds_partners_in_both_directions_and_nesting() {
+        let text = "fn a() { b[(1)] }";
+        assert_eq!(at(text, 5), Some((4, 5)), "after '(' of a()");
+        assert_eq!(at(text, 7), Some((7, 16)), "before the opening brace");
+        assert_eq!(at(text, 17), Some((7, 16)), "after the closing brace");
+        assert_eq!(at(text, 11), Some((10, 14)), "after '[' — nested");
+        assert_eq!(at(text, 2), None, "not next to a bracket");
+        assert_eq!(at("((", 1), None, "unbalanced");
     }
 }

@@ -198,3 +198,4 @@
 
 "cmd.claude_code" = "Claude : Ouvrir Claude Code"
 "claude.not_installed" = "Claude Code n'est pas installé. Installez-le depuis claude.com/claude-code, puis relancez cette commande et connectez-vous avec votre compte Claude."
+"welcome.recent" = "Récents"

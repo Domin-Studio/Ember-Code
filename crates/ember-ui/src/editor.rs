@@ -870,6 +870,8 @@ pub struct Prepaint {
     current_line: Option<PaintQuad>,
     markers: Vec<PaintQuad>,
     squiggles: Vec<PaintQuad>,
+    /// Indent guides and the matching-bracket highlight (drawn under the text).
+    guides: Vec<PaintQuad>,
     matches: Vec<PaintQuad>,
     selections: Vec<PaintQuad>,
     marked: Option<PaintQuad>,
@@ -1032,6 +1034,53 @@ impl Element for EditorElement {
             let row_y = |line: usize| y0 + px((line - first) as f32 * lh);
             let find = |line: usize| lines.iter().find(|d| d.line == line);
 
+            // Indent guides: one line per indentation level; blank lines carry
+            // the level of the line above so guides don't break.
+            let mut guides = Vec::new();
+            let tab = ed.state.tab_size.max(1);
+            let mut carry = 0usize;
+            for d in &lines {
+                let mut cols = 0usize;
+                let mut blank = true;
+                for ch in buffer.line(d.line).chars() {
+                    match ch {
+                        ' ' => cols += 1,
+                        '\t' => cols += tab - cols % tab,
+                        _ => {
+                            blank = false;
+                            break;
+                        }
+                    }
+                }
+                let indent = if blank { carry } else { cols };
+                if !blank {
+                    carry = cols;
+                }
+                for level in 0..indent / tab {
+                    let x = text_x + char_w * (level * tab) as f32;
+                    guides.push(fill(
+                        Bounds::new(point(x, row_y(d.line)), size(px(1.), line_height)),
+                        c(colors.indent_guide),
+                    ));
+                }
+            }
+            // The bracket at the cursor and its partner.
+            if focused && let Some((a, b)) = ed.state.matching_bracket() {
+                for pos in [a, b] {
+                    let (l, col) = buffer.line_col(pos);
+                    if let Some(d) = find(l) {
+                        let (x1, x2) = (d.x_for_col(col), d.x_for_col(col + 1));
+                        guides.push(fill(
+                            Bounds::from_corners(
+                                point(text_x + x1, row_y(l)),
+                                point(text_x + x2, row_y(l) + line_height),
+                            ),
+                            c(colors.bracket_match),
+                        ));
+                    }
+                }
+            }
+
             // Git change markers at the left edge of the gutter.
             let mut markers = Vec::new();
             if let Some((_, hunks)) = &ed.hunks {
@@ -1187,6 +1236,7 @@ impl Element for EditorElement {
                 current_line,
                 markers,
                 squiggles,
+                guides,
                 matches,
                 selections,
                 marked,
@@ -1218,6 +1268,9 @@ impl Element for EditorElement {
         }
         let lh = p.line_height;
         window.with_content_mask(Some(ContentMask { bounds: p.text_area }), |window| {
+            for q in p.guides.drain(..) {
+                window.paint_quad(q);
+            }
             for q in p.matches.drain(..) {
                 window.paint_quad(q);
             }

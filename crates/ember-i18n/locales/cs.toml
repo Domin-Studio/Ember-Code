@@ -198,3 +198,4 @@
 
 "cmd.claude_code" = "Claude: Otevřít Claude Code"
 "claude.not_installed" = "Claude Code není nainstalovaný. Nainstalujte ho ze stránky claude.com/claude-code, pak tento příkaz spusťte znovu a přihlaste se účtem Claude."
+"welcome.recent" = "Nedávné"
