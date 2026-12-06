@@ -8,6 +8,7 @@ repository.workspace = true
 
 [dependencies]
 ember-text.workspace = true
+ignore.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

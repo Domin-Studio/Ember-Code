@@ -804,7 +804,7 @@ impl Editor {
         self.saving = true;
         let task = cx.background_spawn({
             let path = path.clone();
-            async move { write_atomic(&path, text.as_bytes()) }
+            async move { ember_search::write_atomic(&path, text.as_bytes()) }
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
@@ -843,22 +843,6 @@ impl Editor {
     }
     fn range_to_utf16(&self, r: &Range<usize>) -> Range<usize> {
         self.char_to_utf16(r.start)..self.char_to_utf16(r.end)
-    }
-}
-
-/// Writes via a temporary file + rename so a crash mid-write can't truncate
-/// the original. Falls back to a direct write if the rename isn't possible.
-fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let dir = path.parent().unwrap_or(Path::new("."));
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let tmp = dir.join(format!(".{name}.ember-tmp"));
-    std::fs::write(&tmp, bytes)?;
-    match std::fs::rename(&tmp, path) {
-        Ok(()) => Ok(()),
-        Err(_) => {
-            let _ = std::fs::remove_file(&tmp);
-            std::fs::write(path, bytes)
-        }
     }
 }
 

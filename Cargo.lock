@@ -1826,6 +1826,7 @@ name = "ember-search"
 version = "0.1.0"
 dependencies = [
  "ember-text",
+ "ignore",
  "tempfile",
 ]
 

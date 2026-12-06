@@ -11,6 +11,10 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 - Editor: indent guides, matching-bracket highlight, occurrence highlight for the word or selection
   under the cursor (`editor.occurrence_highlight`), rounded selections, and a smooth caret that
   glides on cursor moves but never while typing (`editor.smooth_caret`).
+- Replace in Files (`Ctrl+Shift+H`, or the chevron in the Search panel; *Replace All* with `Ctrl+Alt+Enter`):
+  asks first, then changes open files in their editors (unsaved, undoable) and rewrites the others on disk
+  atomically, keeping line endings; regex mode expands `$1`. *Files to include / exclude* (the `…`
+  button): comma-separated gitignore-style globs such as `*.rs, src/` or `target/, *.lock`.
 - Language servers: *Find All References* (`Shift+F12`, a filterable list), *Rename Symbol* (`F2`, across
   files; changed files open as unsaved tabs), *Quick Fix…* (`Ctrl+.`, code actions including commands
   that make the server send edits back via `workspace/applyEdit`), parameter hints while typing

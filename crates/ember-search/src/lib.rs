@@ -3,6 +3,7 @@
 //! per-file results. Cancellable at any time.
 
 use ember_text::Search;
+use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -92,6 +93,89 @@ pub fn search_files(
         matches: matches.into_inner().min(MAX_RESULTS),
         truncated: truncated.into_inner(),
         cancelled: cancel.load(Ordering::Relaxed),
+    }
+}
+
+/// "Files to include / exclude": comma-separated globs in gitignore syntax
+/// (`*.rs`, `src/`, `docs/**/*.md`, `!keep.rs`), relative to the folder.
+pub struct PathFilter {
+    root: PathBuf,
+    include: Option<Gitignore>,
+    exclude: Option<Gitignore>,
+}
+
+impl PathFilter {
+    pub fn new(root: &Path, include: &str, exclude: &str) -> Result<Self, String> {
+        Ok(Self { root: root.to_path_buf(), include: globs(root, include)?, exclude: globs(root, exclude)? })
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.include.is_none() && self.exclude.is_none()
+    }
+
+    pub fn allows(&self, path: &Path) -> bool {
+        if !path.starts_with(&self.root) {
+            return true;
+        }
+        let hit = |g: &Gitignore| g.matched_path_or_any_parents(path, false).is_ignore();
+        self.include.as_ref().is_none_or(hit) && !self.exclude.as_ref().is_some_and(hit)
+    }
+}
+
+fn globs(root: &Path, patterns: &str) -> Result<Option<Gitignore>, String> {
+    let list: Vec<&str> = patterns.split(',').map(str::trim).filter(|p| !p.is_empty()).collect();
+    if list.is_empty() {
+        return Ok(None);
+    }
+    let mut builder = GitignoreBuilder::new(root);
+    for p in list {
+        builder.add_line(None, p).map_err(|e| e.to_string())?;
+    }
+    builder.build().map(Some).map_err(|e| e.to_string())
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub struct ReplaceSummary {
+    pub files_changed: usize,
+    pub replacements: usize,
+    /// Files that could not be written, with the reason.
+    pub failed: Vec<(PathBuf, String)>,
+}
+
+/// Replaces every match in `files` on disk (each file written atomically).
+/// Files that are too big, binary or not UTF-8 are left alone, as in search.
+pub fn replace_in_files(files: &[PathBuf], search: &Search, replacement: &str) -> ReplaceSummary {
+    let mut summary = ReplaceSummary::default();
+    for path in files {
+        let Some(text) = read_text(path) else { continue };
+        let (new, n) = search.replace_text(&text, replacement);
+        if n == 0 {
+            continue;
+        }
+        match write_atomic(path, new.as_bytes()) {
+            Ok(()) => {
+                summary.files_changed += 1;
+                summary.replacements += n;
+            }
+            Err(e) => summary.failed.push((path.clone(), e.to_string())),
+        }
+    }
+    summary
+}
+
+/// Writes via a temporary file + rename so a crash mid-write can't truncate
+/// the original. Falls back to a direct write if the rename isn't possible.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let dir = path.parent().unwrap_or(Path::new("."));
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let tmp = dir.join(format!(".{name}.ember-tmp"));
+    std::fs::write(&tmp, bytes)?;
+    match std::fs::rename(&tmp, path) {
+        Ok(()) => Ok(()),
+        Err(_) => {
+            let _ = std::fs::remove_file(&tmp);
+            std::fs::write(path, bytes)
+        }
     }
 }
 
@@ -224,5 +308,46 @@ mod tests {
         let summary = search_files(&[p], &compile("ember"), &AtomicBool::new(true), &|_| {});
         assert!(summary.cancelled);
         assert_eq!(summary.files_searched, 0);
+    }
+
+    #[test]
+    fn include_and_exclude_globs() {
+        let root = Path::new(if cfg!(windows) { "C:\\w" } else { "/w" });
+        let f = |inc: &str, exc: &str| PathFilter::new(root, inc, exc).unwrap();
+        let p = |rel: &str| root.join(rel);
+        assert!(f("", "").is_empty());
+        assert!(f("*.rs", "").allows(&p("src/main.rs")), "a name glob matches at any depth");
+        assert!(!f("*.rs", "").allows(&p("README.md")));
+        assert!(f("src/", "").allows(&p("src/deep/a.txt")), "a folder includes what's inside");
+        assert!(!f("src/", "").allows(&p("docs/a.txt")));
+        assert!(!f("", "target/, *.lock").allows(&p("target/debug/x")));
+        assert!(!f("", "target/, *.lock").allows(&p("Cargo.lock")), "comma-separated");
+        assert!(f("*.rs, *.toml", "tests/").allows(&p("Cargo.toml")));
+        assert!(!f("*.rs, *.toml", "tests/").allows(&p("tests/a.rs")), "exclude wins");
+        let err = PathFilter::new(root, "src/, {a", "").err().unwrap_or_default();
+        assert!(err.contains("unclosed alternate group"), "invalid globs are reported: {err}");
+    }
+
+    #[test]
+    fn replace_on_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a.txt");
+        let b = dir.path().join("b.txt");
+        let bin = dir.path().join("c.bin");
+        std::fs::write(&a, "foo bar foo\r\nfoo").unwrap();
+        std::fs::write(&b, "nothing here").unwrap();
+        std::fs::write(&bin, b"foo\0foo").unwrap();
+        let search =
+            ember_text::SearchQuery { pattern: "foo".into(), ..Default::default() }.compile().unwrap().unwrap();
+        let s = replace_in_files(&[a.clone(), b.clone(), bin.clone()], &search, "baz");
+        assert_eq!((s.files_changed, s.replacements, s.failed.len()), (1, 3, 0));
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "baz bar baz\r\nbaz", "line endings kept");
+        assert_eq!(std::fs::read_to_string(&b).unwrap(), "nothing here");
+        assert_eq!(std::fs::read(&bin).unwrap(), b"foo\0foo", "binary files are skipped");
+
+        let re = ember_text::SearchQuery { pattern: r"(\w+) bar".into(), regex: true, ..Default::default() };
+        let s = replace_in_files(std::slice::from_ref(&a), &re.compile().unwrap().unwrap(), "bar $1");
+        assert_eq!(s.replacements, 1);
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "bar baz baz\r\nbaz", "capture groups");
     }
 }

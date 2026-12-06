@@ -17,12 +17,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-actions!(project_search, [RunSearch, ToggleCase, ToggleWholeWord, ToggleRegex]);
+actions!(project_search, [RunSearch, ToggleCase, ToggleWholeWord, ToggleRegex, ReplaceAllInFiles]);
 
 pub fn bind_keys(cx: &mut App) {
     let ctx = Some("ProjectSearch");
     cx.bind_keys([
         KeyBinding::new("enter", RunSearch, ctx),
+        KeyBinding::new("ctrl-alt-enter", ReplaceAllInFiles, ctx),
         KeyBinding::new("alt-c", ToggleCase, ctx),
         KeyBinding::new("alt-w", ToggleWholeWord, ctx),
         KeyBinding::new("alt-r", ToggleRegex, ctx),
@@ -35,6 +36,8 @@ const DEBOUNCE: Duration = Duration::from_millis(250);
 pub enum SearchEvent {
     /// Open `path` and select `columns` on 0-based `line`.
     Open { path: PathBuf, line: usize, columns: Range<usize> },
+    /// Replace every match in `files` (open editors in their buffers, others on disk).
+    ReplaceAll { query: SearchQuery, replacement: String, files: Vec<PathBuf>, matches: usize },
 }
 
 #[derive(Clone, Copy)]
@@ -45,6 +48,11 @@ enum Row {
 
 pub struct SearchPanel {
     query: Entity<TextInput>,
+    replace: Entity<TextInput>,
+    include: Entity<TextInput>,
+    exclude: Entity<TextInput>,
+    show_replace: bool,
+    show_filters: bool,
     case_sensitive: bool,
     whole_word: bool,
     regex: bool,
@@ -75,9 +83,21 @@ impl Focusable for SearchPanel {
 impl SearchPanel {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let query = cx.new(|cx| TextInput::new(t("search.placeholder"), cx));
-        let sub = cx.subscribe(&query, |this, _, _: &InputEvent, cx| this.schedule(cx));
+        let replace = cx.new(|cx| TextInput::new(t("search.replace_placeholder"), cx));
+        let include = cx.new(|cx| TextInput::new(t("search.include"), cx));
+        let exclude = cx.new(|cx| TextInput::new(t("search.exclude"), cx));
+        let subs = vec![
+            cx.subscribe(&query, |this, _, _: &InputEvent, cx| this.schedule(cx)),
+            cx.subscribe(&include, |this, _, _: &InputEvent, cx| this.schedule(cx)),
+            cx.subscribe(&exclude, |this, _, _: &InputEvent, cx| this.schedule(cx)),
+        ];
         Self {
             query,
+            replace,
+            include,
+            exclude,
+            show_replace: false,
+            show_filters: false,
             case_sensitive: false,
             whole_word: false,
             regex: false,
@@ -94,8 +114,50 @@ impl SearchPanel {
             debounce: None,
             scroll: UniformListScrollHandle::new(),
             focus_handle: cx.focus_handle(),
-            _subs: vec![sub],
+            _subs: subs,
         }
+    }
+
+    /// Shows the replace field (Ctrl+Shift+H) and focuses it.
+    pub fn show_replace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_replace = true;
+        window.focus(&self.replace.focus_handle(cx));
+        cx.notify();
+    }
+
+    fn query_settings(&self, cx: &App) -> SearchQuery {
+        SearchQuery {
+            pattern: self.query.read(cx).text().to_string(),
+            case_sensitive: self.case_sensitive,
+            whole_word: self.whole_word,
+            regex: self.regex,
+        }
+    }
+
+    fn replace_all(&mut self, _: &ReplaceAllInFiles, _: &mut Window, cx: &mut Context<Self>) {
+        if self.searching || self.results.is_empty() {
+            return;
+        }
+        let files = self.results.iter().map(|f| f.path.clone()).collect();
+        let matches = self.results.iter().map(FileMatches::match_count).sum();
+        cx.emit(SearchEvent::ReplaceAll {
+            query: self.query_settings(cx),
+            replacement: self.replace.read(cx).text().to_string(),
+            files,
+            matches,
+        });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_filters_for_test(&mut self, include: &str, exclude: &str, cx: &mut Context<Self>) {
+        self.include.update(cx, |i, cx| i.set_text(include, cx));
+        self.exclude.update(cx, |i, cx| i.set_text(exclude, cx));
+        self.run(cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn result_paths_for_test(&self) -> Vec<PathBuf> {
+        self.results.iter().map(|f| f.path.clone()).collect()
     }
 
     /// The folder's file index changed (folder opened, files added/removed).
@@ -145,12 +207,7 @@ impl SearchPanel {
     /// Starts a new search, cancelling any running one.
     pub fn run(&mut self, cx: &mut Context<Self>) {
         self.clear(cx);
-        let query = SearchQuery {
-            pattern: self.query.read(cx).text().to_string(),
-            case_sensitive: self.case_sensitive,
-            whole_word: self.whole_word,
-            regex: self.regex,
-        };
+        let query = self.query_settings(cx);
         let search = match query.compile() {
             Ok(Some(s)) => s,
             Ok(None) => return,
@@ -165,12 +222,33 @@ impl SearchPanel {
             cx.notify();
             return;
         };
+        let filter = match &self.root {
+            Some(root) => {
+                match ember_search::PathFilter::new(root, self.include.read(cx).text(), self.exclude.read(cx).text()) {
+                    Ok(f) => Some(f),
+                    Err(e) => {
+                        self.error = Some(tf("search.bad_glob", &[("error", &e)]));
+                        cx.notify();
+                        return;
+                    }
+                }
+            }
+            None => None,
+        };
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel = cancel.clone();
         self.searching = true;
         let (tx, mut rx) = futures::channel::mpsc::unbounded::<FileMatches>();
         let worker = cx.background_spawn(async move {
-            ember_search::search_files(&files, &search, &cancel, &|f| {
+            let filtered: Vec<PathBuf>;
+            let files: &[PathBuf] = match filter.filter(|f| !f.is_empty()) {
+                Some(f) => {
+                    filtered = files.iter().filter(|p| f.allows(p)).cloned().collect();
+                    &filtered
+                }
+                None => &files,
+            };
+            ember_search::search_files(files, &search, &cancel, &|f| {
                 let _ = tx.unbounded_send(f);
             })
         });
@@ -400,6 +478,7 @@ impl Render for SearchPanel {
             .on_action(cx.listener(Self::toggle_case))
             .on_action(cx.listener(Self::toggle_word))
             .on_action(cx.listener(Self::toggle_regex))
+            .on_action(cx.listener(Self::replace_all))
             .flex()
             .flex_col()
             .size_full()
@@ -420,6 +499,29 @@ impl Render for SearchPanel {
                     .items_center()
                     .gap_1()
                     .px_2()
+                    .child(
+                        div()
+                            .id("ps-show-replace")
+                            .flex_none()
+                            .rounded_sm()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(c(ui.hover)))
+                            .tooltip(crate::ui_kit::tooltip(t("search.toggle_replace"), Some("ctrl-shift-h")))
+                            .child(
+                                svg()
+                                    .path(if self.show_replace {
+                                        "icons/chevron-down.svg"
+                                    } else {
+                                        "icons/chevron-right.svg"
+                                    })
+                                    .size(px(14.))
+                                    .text_color(c(ui.text_muted)),
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.show_replace = !this.show_replace;
+                                cx.notify();
+                            })),
+                    )
                     .child(div().flex_1().min_w_0().child(self.query.clone()))
                     .child(
                         toggle("ps-case", "Aa", self.case_sensitive)
@@ -434,6 +536,62 @@ impl Render for SearchPanel {
                             .on_click(cx.listener(|this, _, w, cx| this.toggle_regex(&ToggleRegex, w, cx))),
                     ),
             )
+            .when(self.show_replace, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .pl(px(26.))
+                        .pr_2()
+                        .pt_1()
+                        .child(div().flex_1().min_w_0().child(self.replace.clone()))
+                        .child(
+                            div()
+                                .id("ps-replace-all")
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .w(px(24.))
+                                .h(px(22.))
+                                .rounded_sm()
+                                .cursor_pointer()
+                                .hover(|s| s.bg(c(ui.hover)))
+                                .tooltip(crate::ui_kit::tooltip(t("search.replace_all"), Some("ctrl-alt-enter")))
+                                .child(svg().path("icons/replace-all.svg").size(px(14.)).text_color(c(ui.text)))
+                                .on_click(cx.listener(|this, _, w, cx| this.replace_all(&ReplaceAllInFiles, w, cx))),
+                        ),
+                )
+            })
+            .child(
+                div().flex().justify_end().px_2().pt_1().child(
+                    div()
+                        .id("ps-filters")
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(c(ui.hover)))
+                        .tooltip(crate::ui_kit::tooltip(t("search.toggle_filters"), None))
+                        .child(svg().path("icons/ellipsis.svg").size(px(14.)).text_color(c(ui.text_muted)))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.show_filters = !this.show_filters;
+                            cx.notify();
+                        })),
+                ),
+            )
+            .when(self.show_filters, |d| {
+                let label = |text: &'static str| div().text_xs().text_color(c(ui.text_muted)).child(text);
+                d.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .px_2()
+                        .child(label(t("search.include_label")))
+                        .child(self.include.clone())
+                        .child(label(t("search.exclude_label")))
+                        .child(self.exclude.clone()),
+                )
+            })
             .child(
                 div()
                     .px_3()

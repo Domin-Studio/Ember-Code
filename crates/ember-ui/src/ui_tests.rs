@@ -528,6 +528,88 @@ fn find_in_files_lists_matches_and_opens_them(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn replace_in_files_and_file_filters(cx: &mut TestAppContext) {
+    init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("a.txt"),
+        "foo bar foo
+",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("open.txt"),
+        "foo
+",
+    )
+    .unwrap();
+    std::fs::create_dir(dir.path().join("skip")).unwrap();
+    std::fs::write(
+        dir.path().join("skip/c.txt"),
+        "foo
+",
+    )
+    .unwrap();
+    let root = dir.path().to_path_buf();
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    cx.update(|window, cx| window.focus(&ws.focus_handle(cx)));
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_folder(root.clone(), window, cx)));
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(root.join("open.txt"), window, cx)));
+    cx.run_until_parked();
+    let editor = ws.read_with(cx, |ws, _| ws.active_editor_for_test().unwrap());
+
+    // Ctrl+Shift+H opens the search panel with the replace field.
+    cx.simulate_keystrokes("ctrl-shift-h");
+    let search = ws.read_with(cx, |ws, _| ws.search_for_test());
+    cx.update(|window, cx| search.update(cx, |s, cx| s.focus_query(Some("foo".into()), window, cx)));
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(search.read_with(cx, |s, _| s.debug_state()).0, 3, "three files");
+
+    // Filters: exclude a folder, then include by name.
+    cx.update(|_, cx| search.update(cx, |s, cx| s.set_filters_for_test("", "skip/", cx)));
+    cx.run_until_parked();
+    assert_eq!(search.read_with(cx, |s, _| s.debug_state()).0, 2);
+    cx.update(|_, cx| search.update(cx, |s, cx| s.set_filters_for_test("a.*", "", cx)));
+    cx.run_until_parked();
+    assert_eq!(search.read_with(cx, |s, _| s.result_paths_for_test()), vec![root.join("a.txt")]);
+    cx.update(|_, cx| search.update(cx, |s, cx| s.set_filters_for_test("", "skip/", cx)));
+    cx.run_until_parked();
+
+    // Replace All (Ctrl+Alt+Enter) asks first; the open file changes in its
+    // editor (unsaved), the other on disk; the excluded file is untouched.
+    cx.update(|window, cx| search.update(cx, |s, cx| s.show_replace(window, cx)));
+    cx.simulate_input("baz");
+    cx.simulate_keystrokes("ctrl-alt-enter");
+    cx.run_until_parked();
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Replace All");
+    wait_until(cx, |_| {
+        std::fs::read_to_string(root.join("a.txt")).unwrap()
+            == "baz bar baz
+"
+    });
+    assert_eq!(
+        text(&editor, cx),
+        "baz
+"
+    );
+    assert!(editor.read_with(cx, |e, _| e.state.is_dirty()), "open files stay unsaved");
+    assert_eq!(
+        std::fs::read_to_string(root.join("open.txt")).unwrap(),
+        "foo
+"
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("skip/c.txt")).unwrap(),
+        "foo
+"
+    );
+    let notices = ws.read_with(cx, |ws, _| ws.notices_for_test());
+    assert!(notices.iter().any(|n| n.contains("Replaced 3")), "{notices:?}");
+}
+
+#[gpui::test]
 fn terminal_opens_routes_keys_to_the_shell_and_hides(cx: &mut TestAppContext) {
     init(cx);
     // A shell that stays alive whatever keys it gets (the default shell may
