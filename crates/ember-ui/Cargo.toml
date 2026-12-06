@@ -18,6 +18,7 @@ ember-updater.workspace = true
 ember-syntax.workspace = true
 ember-search.workspace = true
 ember-terminal.workspace = true
+ember-git.workspace = true
 futures = { version = "0.3", default-features = false, features = ["std"] }
 
 [lints]

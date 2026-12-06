@@ -31,7 +31,8 @@ Each milestone ships as reviewed pull requests. Nothing is called "supported" un
 ## Phase 3 — Essential developer tools
 - ✅ Integrated terminal: ConPTY / pty via `alacritty_terminal`, 256 colours + true colour, profiles for PowerShell 7, Windows PowerShell, Command Prompt, Git Bash, WSL, `$SHELL`; tabs, selection, copy/paste (bracketed), scrollback
 - ⏳ Terminal: split panes, mouse reporting for full-screen apps, links, search in output
-- ⏳ Git: status, staging, diff, commit, history, branches, conflicts
+- ✅ Git: status (explorer badges, status-bar branch ↑↓), Source Control panel (stage, unstage, discard with confirmation, commit / commit all), gutter change markers vs HEAD, switch branch, fetch / pull (fast-forward only) / push
+- ⏳ Git: side-by-side diff view, history/blame, merge-conflict UI, multi-line commit messages, stash
 - ✅ Project search (Ctrl+Shift+F): parallel, gitignore-aware, regex / case / whole word, streamed results
 - ⏳ Project-wide replace, include/exclude globs
 - ✅ tree-sitter highlighting with incremental parsing: Rust, Python, JS/JSX, TS/TSX, JSON, TOML, C, C++, C#, Java, Go, Shell, HTML, CSS, YAML

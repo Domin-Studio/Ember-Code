@@ -32,7 +32,10 @@ Syntax highlighting (tree-sitter) covers Rust, Python, JavaScript/JSX, TypeScrip
 - **Settings:** see [Settings](settings.md).
 
 ## Not available yet
-Language servers (completion, go to definition), Git, debugging, replace across files, split editors and plugins are planned.
+Language servers (completion, go to definition), debugging, replace across files, split editors and plugins are planned.
+
+## Git
+In a Git repository the status bar shows the branch, the explorer marks changed (**M**), new (**U**) and conflicted files, and the gutter marks lines changed since the last commit. `Ctrl+Shift+G` opens Source Control to stage, discard and commit. Ember Code runs your installed `git`, so your hooks, credential helper and commit signing apply as usual.
 
 ## Terminal
 ``Ctrl+` `` opens a terminal in the open folder. On Windows it uses PowerShell 7 if installed, otherwise Windows PowerShell; Command Prompt, Git Bash and WSL are offered when present. On Linux and macOS it uses your `$SHELL`. See the `[terminal]` section in [Settings](settings.md). See the [roadmap](../../ROADMAP.md).

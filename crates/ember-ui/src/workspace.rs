@@ -5,6 +5,7 @@ use crate::actions::*;
 use crate::editor::{Editor, EditorEvent};
 use crate::explorer::{Explorer, ExplorerEvent};
 use crate::find::{FindBar, FindEvent};
+use crate::git::{GitEvent, GitModel, SourceControlEvent, SourceControlPanel};
 use crate::palette::{Palette, PaletteEvent, PaletteMode};
 use crate::search::{SearchEvent, SearchPanel};
 use crate::terminal::{TerminalPanel, TerminalPanelEvent};
@@ -30,12 +31,17 @@ struct Notice {
 enum SidebarView {
     Explorer,
     Search,
+    SourceControl,
 }
 
 pub struct Workspace {
     root: Option<Arc<Root>>,
     explorer: Entity<Explorer>,
     search: Entity<SearchPanel>,
+    git: Entity<GitModel>,
+    scm: Entity<SourceControlPanel>,
+    /// HEAD commit the open editors' change markers were computed against.
+    diff_head: Option<String>,
     sidebar_view: SidebarView,
     /// A position to select once a file being opened has loaded.
     pending_reveal: Option<(PathBuf, usize, std::ops::Range<usize>)>,
@@ -75,6 +81,26 @@ impl Workspace {
                 this.open_file_at(path.clone(), *line, columns.clone(), window, cx)
             }
         });
+        let git = cx.new(|_| GitModel::new());
+        explorer.update(cx, |e, cx| e.set_git(git.clone(), cx));
+        let git_notice = cx.subscribe(&git, |this, _, ev: &GitEvent, cx| match ev {
+            GitEvent::Notice(msg, is_error) => this.notify(msg.clone(), *is_error, cx),
+        });
+        let git_changed = cx.observe(&git, |this, git, cx| {
+            // After a commit, checkout or pull, recompute the gutter markers.
+            let head = git.read(cx).status.as_ref().and_then(|s| s.head.clone());
+            if head != this.diff_head {
+                this.diff_head = head;
+                for editor in this.editors.clone() {
+                    this.load_diff_base(&editor, cx);
+                }
+            }
+            cx.notify();
+        });
+        let scm = cx.new(|cx| SourceControlPanel::new(git.clone(), cx));
+        let scm_sub = cx.subscribe_in(&scm, window, |this, _, ev: &SourceControlEvent, window, cx| match ev {
+            SourceControlEvent::Open(path) => this.open_file(path.clone(), window, cx),
+        });
         let updates = cx.new(Updates::new);
         let updates_notice =
             cx.subscribe(&updates, |this, _, n: &UpdatesNotice, cx| this.notify(n.message.clone(), n.is_error, cx));
@@ -83,6 +109,9 @@ impl Workspace {
             root: None,
             explorer,
             search,
+            git,
+            scm,
+            diff_head: None,
             sidebar_view: SidebarView::Explorer,
             pending_reveal: None,
             editors: Vec::new(),
@@ -103,7 +132,7 @@ impl Workspace {
             terminal_height: 260.,
             resizing_terminal: false,
             focus_handle: cx.focus_handle(),
-            _subscriptions: vec![sub, search_sub, updates_notice, updates_changed],
+            _subscriptions: vec![sub, search_sub, git_notice, git_changed, scm_sub, updates_notice, updates_changed],
         }
     }
 
@@ -148,6 +177,8 @@ impl Workspace {
         self.sidebar_visible = true;
         self.index_files(cx);
         self.watch_root(cx);
+        let folder = self.root.as_ref().map(|r| r.path.clone());
+        self.git.update(cx, |g, cx| g.open(folder, cx));
         if let Some((panel, _)) = &self.terminal {
             let cwd = self.root.as_ref().map(|r| r.path.clone());
             panel.update(cx, |p, _| p.set_cwd(cwd));
@@ -276,6 +307,7 @@ impl Workspace {
                 self.pending_reveal = Some((p, line, cols));
             }
         }
+        self.load_diff_base(&editor, cx);
         self.editors.push(editor);
         let ix = self.editors.len() - 1;
         self.activate(ix, window, cx);
@@ -339,6 +371,7 @@ impl Workspace {
     }
 
     pub(crate) fn on_disk_changes(&mut self, changes: ember_project::watch::Changes, cx: &mut Context<Self>) {
+        self.git.update(cx, |g, cx| g.refresh(cx));
         if !changes.dirs.is_empty() {
             self.explorer.update(cx, |e, cx| e.reload_dirs(changes.dirs.iter().cloned(), cx));
             self.index_files(cx);
@@ -378,6 +411,71 @@ impl Workspace {
             .ok();
         })
         .detach();
+    }
+
+    // ------------------------------------------------------------ git
+
+    /// Loads the committed text of `editor`'s file (in the background) for its change markers.
+    fn load_diff_base(&self, editor: &Entity<Editor>, cx: &mut Context<Self>) {
+        let Some(repo) = self.git.read(cx).repo.clone() else { return };
+        let Some(path) = editor.read(cx).path().map(Path::to_path_buf) else { return };
+        if !path.starts_with(&repo.root) {
+            return;
+        }
+        let editor = editor.downgrade();
+        cx.spawn(async move |_, cx| {
+            let base = cx.background_spawn(async move { repo.head_text(&path) }).await;
+            editor.update(cx, |e, cx| e.set_diff_base(base, cx)).ok();
+        })
+        .detach();
+    }
+
+    fn on_show_source_control(&mut self, _: &ShowSourceControl, window: &mut Window, cx: &mut Context<Self>) {
+        self.sidebar_visible = true;
+        self.sidebar_view = SidebarView::SourceControl;
+        self.git.update(cx, |g, cx| g.refresh(cx));
+        self.scm.read(cx).focus_message(window, cx);
+        cx.notify();
+    }
+
+    fn on_git_switch_branch(&mut self, _: &GitSwitchBranch, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(repo) = self.git.read(cx).repo.clone() else {
+            self.notify("This folder isn't a Git repository.", false, cx);
+            return;
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            let branches = cx.background_spawn(async move { repo.branches() }).await;
+            this.update_in(cx, |this, window, cx| match branches {
+                Ok(b) => {
+                    let palette = cx.new(|cx| Palette::branches(b, cx));
+                    this.attach_palette(palette, window, cx);
+                }
+                Err(e) => this.notify(e.to_string(), true, cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn on_git_pull(&mut self, _: &GitPull, _: &mut Window, cx: &mut Context<Self>) {
+        self.git.update(cx, |g, cx| g.run("Pull", |r| r.pull().map(|_| Some("Pulled.".into())), cx));
+    }
+
+    fn on_git_push(&mut self, _: &GitPush, _: &mut Window, cx: &mut Context<Self>) {
+        self.git.update(cx, |g, cx| g.run("Push", |r| r.push().map(|_| Some("Pushed.".into())), cx));
+    }
+
+    fn on_git_fetch(&mut self, _: &GitFetch, _: &mut Window, cx: &mut Context<Self>) {
+        self.git.update(cx, |g, cx| g.run("Fetch", |r| r.fetch().map(|_| Some("Fetched.".into())), cx));
+    }
+
+    fn on_git_refresh(&mut self, _: &GitRefresh, _: &mut Window, cx: &mut Context<Self>) {
+        self.git.update(cx, |g, cx| g.refresh(cx));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn git_for_test(&self) -> Entity<GitModel> {
+        self.git.clone()
     }
 
     // ------------------------------------------------------------ terminal
@@ -671,7 +769,13 @@ impl Workspace {
                 });
                 cx.new(|cx| Palette::files(root.as_deref(), files, cx))
             }
+            PaletteMode::Branches => return self.on_git_switch_branch(&GitSwitchBranch, window, cx),
         };
+        self.attach_palette(palette, window, cx);
+    }
+
+    /// Shows `palette` and handles what the user picks in it.
+    fn attach_palette(&mut self, palette: Entity<Palette>, window: &mut Window, cx: &mut Context<Self>) {
         let sub = cx.subscribe_in(&palette, window, |this, _, ev: &PaletteEvent, window, cx| match ev {
             PaletteEvent::Dismissed => {
                 if let Some(name) = this.theme_before_preview.take() {
@@ -697,6 +801,16 @@ impl Workspace {
                 this.theme_before_preview = None;
                 this.apply_theme(name.clone(), cx);
                 this.close_palette(window, cx);
+            }
+            PaletteEvent::ChooseBranch(branch) => {
+                let branch = branch.clone();
+                this.close_palette(window, cx);
+                if !branch.is_current {
+                    let label = format!("Switched to {}.", branch.name);
+                    this.git.update(cx, |g, cx| {
+                        g.run("Switch branch", move |r| r.checkout(&branch).map(|_| Some(label)), cx)
+                    });
+                }
             }
         });
         window.focus(&palette.focus_handle(cx));
@@ -951,6 +1065,16 @@ impl Workspace {
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.toggle_sidebar_view(SidebarView::Search, window, cx)
                             })),
+                    )
+                    .child(
+                        button(
+                            "act-scm",
+                            "icons/git-branch.svg",
+                            sidebar && self.sidebar_view == SidebarView::SourceControl,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.toggle_sidebar_view(SidebarView::SourceControl, window, cx)
+                        })),
                     ),
             )
             .child(
@@ -978,6 +1102,10 @@ impl Workspace {
             if view == SidebarView::Search {
                 self.search.update(cx, |s, cx| s.focus_query(None, window, cx));
             }
+            if view == SidebarView::SourceControl {
+                self.git.update(cx, |g, cx| g.refresh(cx));
+                self.scm.read(cx).focus_message(window, cx);
+            }
         }
         cx.notify();
     }
@@ -988,6 +1116,8 @@ impl Workspace {
         div().w(px(width)).flex_none().bg(c(ui.sidebar)).border_r_1().border_color(c(ui.border)).map(|d| {
             if self.sidebar_view == SidebarView::Search {
                 d.child(self.search.clone())
+            } else if self.sidebar_view == SidebarView::SourceControl {
+                d.child(self.scm.clone())
             } else if self.root.is_some() {
                 d.child(self.explorer.clone())
             } else {
@@ -1141,6 +1271,22 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .child(item(self.root.as_ref().map(|r| r.name()).unwrap_or_else(|| "No folder".into())))
+                    .children(self.git.read(cx).branch_label().map(|label| {
+                        div()
+                            .id("status-branch")
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .px_2()
+                            .h_full()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(c(ui.hover)))
+                            .child(svg().path("icons/git-branch.svg").size(px(12.)).text_color(c(ui.text_muted)))
+                            .child(label)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.on_git_switch_branch(&GitSwitchBranch, window, cx)
+                            }))
+                    }))
                     .children(self.update_item(cx)),
             )
             .child(div().flex().items_center().children(right))
@@ -1288,6 +1434,12 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_find_replace))
             .on_action(cx.listener(Self::on_find_in_files))
             .on_action(cx.listener(Self::on_toggle_terminal))
+            .on_action(cx.listener(Self::on_show_source_control))
+            .on_action(cx.listener(Self::on_git_switch_branch))
+            .on_action(cx.listener(Self::on_git_pull))
+            .on_action(cx.listener(Self::on_git_push))
+            .on_action(cx.listener(Self::on_git_fetch))
+            .on_action(cx.listener(Self::on_git_refresh))
             .on_action(cx.listener(Self::on_new_terminal))
             .on_action(cx.listener(Self::on_kill_terminal))
             .on_action(cx.listener(Self::on_find_next))

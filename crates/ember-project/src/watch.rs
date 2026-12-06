@@ -16,6 +16,9 @@ pub struct Changes {
     pub dirs: Vec<PathBuf>,
     /// Paths whose contents may have changed.
     pub files: Vec<PathBuf>,
+    /// Git's own state changed (HEAD, index or refs): commits, staging or
+    /// branch switches done outside Ember Code.
+    pub git: bool,
 }
 
 /// Keeps watching until dropped.
@@ -39,7 +42,7 @@ pub fn watch(root: &Path, on_change: impl Fn(Changes) + Send + 'static) -> notif
                     batch.push(next);
                 }
                 let changes = summarize(batch.into_iter().filter_map(Result::ok));
-                if !changes.dirs.is_empty() || !changes.files.is_empty() {
+                if !changes.dirs.is_empty() || !changes.files.is_empty() || changes.git {
                     on_change(changes);
                 }
             }
@@ -52,16 +55,29 @@ fn in_git_dir(path: &Path) -> bool {
     path.components().any(|c| matches!(c, Component::Normal(n) if n == ".git"))
 }
 
+/// The parts of `.git` that matter for status: HEAD, the index and refs.
+fn is_git_state(path: &Path) -> bool {
+    let mut after_git = path.components().skip_while(|c| !matches!(c, Component::Normal(n) if *n == ".git")).skip(1);
+    match after_git.next() {
+        Some(Component::Normal(n)) => {
+            n == "HEAD" || n == "index" || n == "refs" || n == "MERGE_HEAD" || n == "packed-refs"
+        }
+        _ => false,
+    }
+}
+
 /// Turns raw events into deduplicated, sorted directory and file lists.
 pub fn summarize(events: impl IntoIterator<Item = notify::Event>) -> Changes {
     let mut dirs = BTreeSet::new();
     let mut files = BTreeSet::new();
+    let mut git = false;
     for event in events {
         let structural = matches!(event.kind, EventKind::Create(_) | EventKind::Remove(_) | EventKind::Any)
             || matches!(event.kind, EventKind::Modify(notify::event::ModifyKind::Name(_)));
         let content = matches!(event.kind, EventKind::Modify(_) | EventKind::Create(_) | EventKind::Any);
         for path in event.paths {
             if in_git_dir(&path) {
+                git |= is_git_state(&path);
                 continue;
             }
             if structural && let Some(parent) = path.parent() {
@@ -72,7 +88,7 @@ pub fn summarize(events: impl IntoIterator<Item = notify::Event>) -> Changes {
             }
         }
     }
-    Changes { dirs: dirs.into_iter().collect(), files: files.into_iter().collect() }
+    Changes { dirs: dirs.into_iter().collect(), files: files.into_iter().collect(), git }
 }
 
 #[cfg(test)]
@@ -96,6 +112,10 @@ mod tests {
         ]);
         assert_eq!(changes.dirs, [PathBuf::from("/p/src")]);
         assert_eq!(changes.files, [PathBuf::from("/p/README.md"), PathBuf::from("/p/src/a.rs")]);
+        assert!(!changes.git, "index.lock alone isn't a state change");
+        let commit =
+            summarize([ev(EventKind::Modify(ModifyKind::Data(DataChange::Content)), "/p/.git/refs/heads/main")]);
+        assert!(commit.git && commit.dirs.is_empty() && commit.files.is_empty());
     }
 
     #[test]

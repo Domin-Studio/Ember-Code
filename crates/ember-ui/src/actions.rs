@@ -71,6 +71,12 @@ actions!(
         FindReplace,
         FindInFiles,
         ToggleTerminal,
+        ShowSourceControl,
+        GitSwitchBranch,
+        GitPull,
+        GitPush,
+        GitFetch,
+        GitRefresh,
         NewTerminal,
         KillTerminal,
         CheckForUpdates,
@@ -111,6 +117,12 @@ pub fn commands() -> Vec<Command> {
         cmd!("Replace", Some("ctrl-h"), FindReplace),
         cmd!("Search: Find in Files", Some("ctrl-shift-f"), FindInFiles),
         cmd!("View: Toggle Terminal", Some("ctrl-`"), ToggleTerminal),
+        cmd!("View: Source Control", Some("ctrl-shift-g"), ShowSourceControl),
+        cmd!("Git: Switch Branch…", None, GitSwitchBranch),
+        cmd!("Git: Pull", None, GitPull),
+        cmd!("Git: Push", None, GitPush),
+        cmd!("Git: Fetch", None, GitFetch),
+        cmd!("Git: Refresh", None, GitRefresh),
         cmd!("Terminal: New Terminal", Some("ctrl-shift-`"), NewTerminal),
         cmd!("Terminal: Kill the Active Terminal", None, KillTerminal),
         cmd!("Edit: Undo", Some("ctrl-z"), Undo),
@@ -151,6 +163,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-h", FindReplace, None),
         KeyBinding::new("ctrl-shift-f", FindInFiles, None),
         KeyBinding::new("ctrl-`", ToggleTerminal, None),
+        KeyBinding::new("ctrl-shift-g", ShowSourceControl, None),
         KeyBinding::new("ctrl-shift-`", NewTerminal, None),
         // Editor
         KeyBinding::new("left", MoveLeft, e),
@@ -215,6 +228,7 @@ pub fn bind_keys(cx: &mut App) {
     crate::find::bind_keys(cx);
     crate::search::bind_keys(cx);
     crate::terminal::bind_keys(cx);
+    crate::git::bind_keys(cx);
 }
 
 /// Formats a GPUI keystroke string for display: `ctrl-shift-p` → `Ctrl+Shift+P`.

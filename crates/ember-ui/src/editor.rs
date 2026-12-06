@@ -51,6 +51,10 @@ pub struct Editor {
     /// and the buffer version it was last brought up to date with.
     syntax: Option<ember_syntax::Syntax>,
     syntax_version: u64,
+    /// Committed text for the change markers in the gutter, and the hunks
+    /// computed for a given buffer version.
+    diff_base: Option<std::sync::Arc<String>>,
+    hunks: Option<(u64, Vec<ember_git::Hunk>)>,
 }
 
 /// Half-period of the cursor blink.
@@ -131,7 +135,36 @@ impl Editor {
             painted_focused: false,
             syntax,
             syntax_version: last_version,
+            diff_base: None,
+            hunks: None,
         }
+    }
+
+    /// The committed text to compare against (None: not tracked by Git).
+    pub fn set_diff_base(&mut self, base: Option<String>, cx: &mut Context<Self>) {
+        self.diff_base = base.map(std::sync::Arc::new);
+        self.hunks = None;
+        cx.notify();
+    }
+
+    /// Changed line ranges against the committed text (cached per buffer version).
+    fn sync_hunks(&mut self) {
+        let version = self.state.buffer.version();
+        match &self.diff_base {
+            None => self.hunks = None,
+            Some(_) if self.hunks.as_ref().is_some_and(|(v, _)| *v == version) => {}
+            Some(base) => {
+                let current = self.state.buffer.text();
+                let hunks = if current.len() > 2 << 20 { Vec::new() } else { ember_git::line_diff(base, &current) };
+                self.hunks = Some((version, hunks));
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn hunks_for_test(&mut self) -> Vec<ember_git::Hunk> {
+        self.sync_hunks();
+        self.hunks.as_ref().map(|(_, h)| h.clone()).unwrap_or_default()
     }
 
     /// Brings the parse tree up to date with the buffer (incrementally).
@@ -770,6 +803,7 @@ struct EditorElement {
 pub struct Prepaint {
     background: PaintQuad,
     current_line: Option<PaintQuad>,
+    markers: Vec<PaintQuad>,
     matches: Vec<PaintQuad>,
     selections: Vec<PaintQuad>,
     marked: Option<PaintQuad>,
@@ -845,8 +879,10 @@ impl Element for EditorElement {
             text_system.shape_line(SharedString::from(text), font_size, &[run(len, color)], None)
         };
 
+        let (added, modified, deleted) = (theme.ui.success, theme.ui.warning, theme.ui.error);
         self.editor.update(cx, |ed, _| {
             ed.sync_syntax();
+            ed.sync_hunks();
             let buffer = &ed.state.buffer;
             let line_count = buffer.len_lines();
             let lh = f32::from(line_height);
@@ -928,6 +964,35 @@ impl Element for EditorElement {
 
             let row_y = |line: usize| y0 + px((line - first) as f32 * lh);
             let find = |line: usize| lines.iter().find(|d| d.line == line);
+
+            // Git change markers at the left edge of the gutter.
+            let mut markers = Vec::new();
+            if let Some((_, hunks)) = &ed.hunks {
+                let last_visible = first + visible;
+                for h in hunks {
+                    let x = bounds.left() + px(2.);
+                    match h.kind {
+                        ember_git::HunkKind::Deleted => {
+                            let at = h.lines.start;
+                            if at >= first && at <= last_visible {
+                                let y = y0 + px((at - first) as f32 * lh) - px(2.);
+                                markers.push(fill(Bounds::new(point(x, y), size(px(6.), px(4.))), c(deleted)));
+                            }
+                        }
+                        kind => {
+                            let s = h.lines.start.max(first);
+                            let e = h.lines.end.min(last_visible);
+                            if s < e {
+                                let color = if kind == ember_git::HunkKind::Added { added } else { modified };
+                                markers.push(fill(
+                                    Bounds::new(point(x, row_y(s)), size(px(3.), line_height * (e - s) as f32)),
+                                    c(color),
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
 
             let current_line = (es.highlight_current_line && focused && find(head_line).is_some()).then(|| {
                 fill(
@@ -1028,6 +1093,7 @@ impl Element for EditorElement {
             Prepaint {
                 background: fill(bounds, c(colors.background)),
                 current_line,
+                markers,
                 matches,
                 selections,
                 marked,
@@ -1077,6 +1143,9 @@ impl Element for EditorElement {
         });
         for (num, origin) in &p.gutter {
             num.paint(*origin, lh, window, cx).ok();
+        }
+        for q in p.markers.drain(..) {
+            window.paint_quad(q);
         }
         if let Some(q) = p.scrollbar.take() {
             window.paint_quad(q);

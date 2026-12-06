@@ -338,7 +338,8 @@ fn explorer_delete_asks_first(cx: &mut TestAppContext) {
 fn files_changed_on_disk_reload_unless_dirty(cx: &mut TestAppContext) {
     let (ws, editor, _dir, cx) = workspace_with_file("one\n", cx);
     let path = editor.read_with(cx, |e, _| e.path().unwrap().to_path_buf());
-    let changed = |p: &std::path::Path| ember_project::watch::Changes { dirs: vec![], files: vec![p.to_path_buf()] };
+    let changed =
+        |p: &std::path::Path| ember_project::watch::Changes { dirs: vec![], files: vec![p.to_path_buf()], git: false };
 
     // Clean editor: adopt the new contents and stay clean.
     std::fs::write(&path, "two\r\n").unwrap();
@@ -445,4 +446,61 @@ fn terminal_opens_routes_keys_to_the_shell_and_hides(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("ctrl-`");
     assert!(ws.read_with(cx, |ws, _| ws.terminal_for_test()).is_none(), "Ctrl+` hides the panel");
     cx.update(|_, cx| panel.update(cx, |p, cx| p.kill_active(cx)));
+}
+
+fn git(dir: &std::path::Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git").current_dir(dir).args(args).output().expect("git is installed");
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+#[gpui::test]
+fn git_status_markers_and_commit(cx: &mut TestAppContext) {
+    init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path())
+        .map(|p| {
+            let s = p.to_string_lossy().to_string();
+            std::path::PathBuf::from(s.strip_prefix(r"\\?\").unwrap_or(&s))
+        })
+        .unwrap();
+    git(&root, &["init", "-q", "-b", "main"]);
+    git(&root, &["config", "user.name", "Ember Test"]);
+    git(&root, &["config", "user.email", "test@example.invalid"]);
+    git(&root, &["config", "commit.gpgsign", "false"]);
+    git(&root, &["config", "core.autocrlf", "false"]);
+    std::fs::write(root.join("a.txt"), "one\ntwo\n").unwrap();
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-q", "-m", "init"]);
+    std::fs::write(root.join("b.txt"), "new file\n").unwrap();
+
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    cx.update(|window, cx| window.focus(&ws.focus_handle(cx)));
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_folder(root.clone(), window, cx)));
+    cx.run_until_parked();
+
+    let model = ws.read_with(cx, |ws, _| ws.git_for_test());
+    let (branch, untracked) = model.read_with(cx, |g, _| (g.branch_label(), g.change_for(&root.join("b.txt"), false)));
+    assert_eq!(branch.as_deref(), Some("main"));
+    assert_eq!(untracked, Some(ember_git::Change::Untracked), "explorer badge source");
+
+    // Gutter markers follow typing, against the committed text.
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(root.join("a.txt"), window, cx)));
+    cx.run_until_parked();
+    let editor = ws.read_with(cx, |ws, _| ws.active_editor_for_test().unwrap());
+    assert!(editor.update(cx, |e, _| e.hunks_for_test()).is_empty());
+    cx.simulate_keystrokes("ctrl-end");
+    cx.simulate_input("three");
+    let hunks = editor.update(cx, |e, _| e.hunks_for_test());
+    assert_eq!(hunks, vec![ember_git::Hunk { kind: ember_git::HunkKind::Added, lines: 2..3 }]);
+
+    // Commit from the Source Control panel (nothing staged = commit all).
+    cx.simulate_keystrokes("ctrl-shift-g");
+    cx.simulate_input("Add b.txt");
+    cx.simulate_keystrokes("ctrl-enter");
+    cx.run_until_parked();
+    assert_eq!(git(&root, &["log", "-1", "--format=%s"]).trim(), "Add b.txt");
+    assert!(git(&root, &["status", "--porcelain"]).is_empty(), "b.txt committed; a.txt edits are unsaved");
+    let entries = model.read_with(cx, |g, _| g.status.as_ref().map(|s| s.entries.len()));
+    assert_eq!(entries, Some(0));
 }

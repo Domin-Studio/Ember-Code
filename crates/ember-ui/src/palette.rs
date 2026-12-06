@@ -17,6 +17,7 @@ pub enum PaletteMode {
     Commands,
     Files,
     Themes,
+    Branches,
 }
 
 pub enum PaletteEvent {
@@ -25,6 +26,7 @@ pub enum PaletteEvent {
     OpenFile(PathBuf),
     PreviewTheme(String),
     ChooseTheme(String),
+    ChooseBranch(ember_git::Branch),
 }
 
 impl EventEmitter<PaletteEvent> for Palette {}
@@ -34,6 +36,7 @@ enum Payload {
     Command(fn() -> Box<dyn Action>),
     File(PathBuf),
     Theme(String),
+    Branch(ember_git::Branch),
 }
 
 struct Item {
@@ -82,6 +85,28 @@ impl Palette {
     }
 
     /// Quick open. `files` may arrive later via [`Palette::set_files`].
+    pub fn branches(branches: Vec<ember_git::Branch>, cx: &mut Context<Self>) -> Self {
+        let items = branches
+            .into_iter()
+            .map(|b| Item {
+                label: b.name.clone(),
+                detail: Some(
+                    if b.is_current {
+                        "current"
+                    } else if b.is_remote {
+                        "remote"
+                    } else {
+                        ""
+                    }
+                    .to_string(),
+                )
+                .filter(|d| !d.is_empty()),
+                payload: Payload::Branch(b),
+            })
+            .collect();
+        Self::with_items(PaletteMode::Branches, items, cx)
+    }
+
     pub fn files(root: Option<&Path>, files: Option<Arc<Vec<PathBuf>>>, cx: &mut Context<Self>) -> Self {
         let mut p = Self::with_items(PaletteMode::Files, Vec::new(), cx);
         p.loading = files.is_none();
@@ -172,6 +197,7 @@ impl Palette {
             Payload::Command(f) => PaletteEvent::Run(f()),
             Payload::File(p) => PaletteEvent::OpenFile(p),
             Payload::Theme(t) => PaletteEvent::ChooseTheme(t),
+            Payload::Branch(b) => PaletteEvent::ChooseBranch(b),
         };
         cx.emit(event);
     }
@@ -211,6 +237,7 @@ impl Palette {
             PaletteMode::Commands => "Type a command",
             PaletteMode::Files => "Search files by name",
             PaletteMode::Themes => "Select a color theme (↑↓ to preview)",
+            PaletteMode::Branches => "Switch to branch",
         }
     }
 }

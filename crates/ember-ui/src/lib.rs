@@ -6,6 +6,7 @@ mod assets;
 mod editor;
 mod explorer;
 mod find;
+mod git;
 mod input;
 mod palette;
 mod search;

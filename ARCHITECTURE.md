@@ -20,7 +20,7 @@ _Status: proposal v1 (2026-12-06). Decisions marked **[ADR]** are recorded in `d
 | Language intelligence | LSP client in `ember-lsp` | Reuses rust-analyzer, tsserver, pyright, clangd, gopls… | writing our own analysers (no) |
 | Debugging | DAP client in `ember-dap` | Reuses codelldb, debugpy, js-debug, delve, netcoredbg | — |
 | Terminal | `portable-pty` + `alacritty_terminal` (VT parser/grid) | ConPTY on Windows; battle-tested emulator core | writing a VT parser |
-| Git | `gix` for reads (status, log, diff); `git` CLI for writes (commit, push, merge) | gix is fast and pure Rust; the CLI respects the user's hooks, credential helpers and signing config | libgit2 (C dependency, diverges from git CLI behaviour) |
+| Git | `git` CLI for everything (v1); `gix` for hot reads later if status latency needs it | the CLI respects the user's hooks, credential helpers, signing and config exactly; reads run off the UI thread, `GIT_TERMINAL_PROMPT=0`, no console windows | libgit2 (C dependency, diverges from git CLI behaviour) |
 | Search | `ignore` + `grep-searcher`/`grep-regex` (ripgrep's crates) | Same engine as ripgrep; respects .gitignore | — |
 | Plugins **[ADR-0002]** | **WebAssembly Component Model on Wasmtime**, API defined in WIT | Sandboxed by construction, language-agnostic (Rust, C, Go, JS via componentize), per-instance memory/CPU limits | native dylibs (no isolation, ABI breakage); Node extension host (the VS Code problem) |
 | Settings | TOML files, typed schema in Rust | Human-friendly, comments allowed, schema generates the settings UI | JSON (no comments) |

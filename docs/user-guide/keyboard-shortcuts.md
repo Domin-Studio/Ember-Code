@@ -59,6 +59,14 @@ In regular-expression mode the replacement can use `$1`, `${name}`, `$0`, `\n` a
 
 Inside the terminal, `Ctrl+W`, `Ctrl+B`, `Ctrl+N`, `Ctrl+O`, `Ctrl+F`, `Ctrl+H`, `Ctrl+K` and `F3` go to the shell, not the editor. The command palette, Go to File, Find in Files, tab switching and Quit still work.
 
+## Git
+| Action | Keys |
+|---|---|
+| Source Control panel | `Ctrl+Shift+G` |
+| Commit (from the message box) | `Ctrl+Enter`; with nothing staged, all changes are committed |
+| Switch branch | click the branch in the status bar, or *Git: Switch Branch…* in the palette |
+| Fetch / Pull / Push | *Git: Fetch*, *Git: Pull*, *Git: Push* in the palette |
+
 ## Selection & cursors
 | Action | Keys |
 |---|---|

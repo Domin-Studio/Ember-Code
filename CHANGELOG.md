@@ -37,3 +37,9 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
   Command Prompt, Git Bash, WSL and `$SHELL`; several terminals as tabs; 256-colour and true-colour
   output; mouse selection, copy/paste (bracketed paste), scrollback; resizable panel. Programs can't
   read or set the clipboard through escape sequences (OSC 52 is ignored).
+- Git (`ember-git`, via the `git` CLI so hooks, credentials and signing behave as in a terminal):
+  explorer status badges, current branch with ahead/behind in the status bar, Source Control panel
+  (`Ctrl+Shift+G`) to stage, unstage, discard (confirmed; new files go to the Recycle Bin) and commit,
+  gutter markers for lines changed since the last commit, *Switch Branch*, *Fetch*, *Pull*
+  (fast-forward only) and *Push*. Git never prompts in a hidden window: missing credentials fail
+  with an error.

@@ -77,9 +77,16 @@ pub struct Explorer {
     menu: Option<Menu>,
     focus_handle: FocusHandle,
     scroll: UniformListScrollHandle,
+    git: Option<(Entity<crate::git::GitModel>, Subscription)>,
 }
 
 impl Explorer {
+    /// Shows Git status colours and badges from `git`.
+    pub fn set_git(&mut self, git: Entity<crate::git::GitModel>, cx: &mut Context<Self>) {
+        let sub = cx.observe(&git, |_, _, cx| cx.notify());
+        self.git = Some((git, sub));
+    }
+
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
             root: None,
@@ -91,6 +98,7 @@ impl Explorer {
             menu: None,
             focus_handle: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
+            git: None,
         }
     }
 
@@ -628,7 +636,12 @@ impl Explorer {
             (true, false) => "icons/folder.svg",
             _ => "icons/file.svg",
         };
-        let text_color = if row.entry.is_ignored { ui.text_disabled } else { ui.text };
+        let change = self.git.as_ref().and_then(|(g, _)| g.read(cx).change_for(&row.entry.path, row.entry.is_dir));
+        let text_color = match change {
+            _ if row.entry.is_ignored => ui.text_disabled,
+            Some(ch) => crate::git::change_color(ch, &ui),
+            None => ui.text,
+        };
         let path = row.entry.path.clone();
         let name: gpui::AnyElement = match (&self.editing, renaming) {
             (Some(edit), true) => {
@@ -662,6 +675,17 @@ impl Explorer {
                 ui.text_muted
             })))
             .child(name)
+            .child(div().flex_1())
+            .when_some(change.filter(|_| !renaming), |d, ch| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .text_xs()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(c(crate::git::change_color(ch, &ui)))
+                        .child(if row.entry.is_dir { "•" } else { ch.letter() }),
+                )
+            })
             .on_click(cx.listener(move |this, _, _, cx| this.click(row_ix, cx)))
             .on_mouse_down(
                 MouseButton::Right,
