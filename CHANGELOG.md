@@ -4,6 +4,14 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 ### Added
+- Plugins can bring language servers and formatters (`[[language_servers]]`, `[[formatters]]` in
+  `plugin.toml`, gated by `process:<program>` permissions), with no code needed. A language can now have
+  several servers (a linter such as ESLint next to TypeScript). Problems are merged and code actions come from all of them.
+  Programs are found in the project's `node_modules/.bin` first.
+- `editor.format_on_save`: formats with the plugin formatter or language server before writing.
+- Pull diagnostics (LSP 3.17 `textDocument/diagnostic` and refresh). Ember now also tells servers it
+  answers `workspace/configuration`. Problems show their rule, e.g. "(eslint: no-var)".
+- Less, Vue and GraphQL files are recognized.
 - Plugin settings: plugins declare `[[settings]]` in `plugin.toml` and get their own group under
   **Settings → Plugins** (switches, text boxes, drop-downs). Changes are saved under `[plugins."<id>"]`
   and the plugin restarts with them. Saving settings.toml in the editor now applies it immediately.

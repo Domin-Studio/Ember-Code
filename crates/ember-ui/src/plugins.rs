@@ -10,6 +10,8 @@ use std::sync::{Arc, Mutex};
 
 pub enum PluginEvent {
     Notice(String, bool),
+    /// The language servers or formatters enabled plugins bring changed.
+    ContributionsChanged,
     /// A plugin (with `terminal.run`) wants a program in a terminal tab.
     OpenTerminal {
         title: String,
@@ -54,6 +56,8 @@ pub struct PluginStore {
     session_start: u64,
     /// The settings each plugin was last started with, to restart it when they change.
     started_with: BTreeMap<String, BTreeMap<String, String>>,
+    /// Approved plugins without code (they only contribute servers, formatters, …).
+    active_data: HashSet<String>,
 }
 
 impl EventEmitter<PluginEvent> for PluginStore {}
@@ -80,6 +84,7 @@ impl PluginStore {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_secs()),
             started_with: BTreeMap::new(),
+            active_data: HashSet::new(),
         };
         store.load_all(cx);
         store
@@ -160,6 +165,15 @@ impl PluginStore {
 
     /// Compiles, instantiates and activates a plugin on a background thread.
     fn start(&mut self, installed: Installed, cx: &mut Context<Self>) {
+        if installed.manifest.entry.is_none() {
+            // Nothing to run: what it contributes is enabled now.
+            self.active_data.insert(installed.manifest.id.clone());
+            cx.emit(PluginEvent::ContributionsChanged);
+            cx.notify();
+            return;
+        }
+        let has_contributions =
+            !installed.manifest.language_servers.is_empty() || !installed.manifest.formatters.is_empty();
         let Some(host) = self.host() else { return };
         let config = config_for(&installed.manifest, cx);
         self.started_with.insert(installed.manifest.id.clone(), config.clone());
@@ -183,7 +197,12 @@ impl PluginStore {
                 })
                 .await;
             this.update(cx, |this, cx| match result {
-                Ok(effects) => this.apply(effects, cx),
+                Ok(effects) => {
+                    this.apply(effects, cx);
+                    if has_contributions {
+                        cx.emit(PluginEvent::ContributionsChanged);
+                    }
+                }
                 Err(e) => cx.emit(PluginEvent::Notice(e, true)),
             })
             .ok();
@@ -327,7 +346,47 @@ impl PluginStore {
     /// Installed plugins with whether each is running.
     pub fn installed_plugins(&self) -> Vec<(Manifest, bool)> {
         let running = self.plugins.lock().unwrap_or_else(|e| e.into_inner());
-        self.installed.values().map(|(_, m)| (m.clone(), running.iter().any(|p| p.manifest.id == m.id))).collect()
+        self.installed
+            .values()
+            .map(|(_, m)| {
+                (m.clone(), self.active_data.contains(&m.id) || running.iter().any(|p| p.manifest.id == m.id))
+            })
+            .collect()
+    }
+
+    /// Language servers and formatters of enabled plugins, for the LSP store.
+    pub fn contributions(&self) -> (Vec<ember_lsp::ServerConfig>, Vec<crate::lsp::FormatterConfig>) {
+        let running: HashSet<String> =
+            self.plugins.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|p| p.manifest.id.clone()).collect();
+        let enabled = self
+            .installed
+            .values()
+            .map(|(_, m)| m)
+            .filter(|m| running.contains(&m.id) || self.active_data.contains(&m.id));
+        let mut servers = Vec::new();
+        let mut formatters = Vec::new();
+        for m in enabled {
+            for s in &m.language_servers {
+                let mut config = ember_lsp::ServerConfig::new(
+                    &s.name,
+                    &s.command,
+                    &s.args.iter().map(String::as_str).collect::<Vec<_>>(),
+                    &s.languages.iter().map(String::as_str).collect::<Vec<_>>(),
+                );
+                config.additional = s.additional;
+                config.configuration = s.configuration.as_ref().and_then(|t| ember_lsp::serde_json::to_value(t).ok());
+                config.install = s.install.clone();
+                servers.push(config);
+            }
+            formatters.extend(m.formatters.iter().map(|f| crate::lsp::FormatterConfig {
+                name: f.name.clone(),
+                command: f.command.clone(),
+                args: f.args.clone(),
+                languages: f.languages.clone(),
+                install: f.install.clone(),
+            }));
+        }
+        (servers, formatters)
     }
 
     /// Restarts running plugins whose settings changed, so they see the new values.
@@ -369,6 +428,12 @@ impl PluginStore {
         }
         self.presences.remove(id);
         self.started_with.remove(id);
+        let had_contributions =
+            self.installed.get(id).is_some_and(|(_, m)| !m.language_servers.is_empty() || !m.formatters.is_empty());
+        self.active_data.remove(id);
+        if had_contributions {
+            cx.emit(PluginEvent::ContributionsChanged);
+        }
         if let Some((dir, manifest)) = self.installed.remove(id) {
             match std::fs::remove_dir_all(&dir) {
                 Ok(()) => cx.emit(PluginEvent::Notice(tf("plugins.uninstalled", &[("name", &manifest.name)]), false)),

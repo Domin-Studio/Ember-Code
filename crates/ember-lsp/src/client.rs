@@ -70,16 +70,30 @@ pub struct Client {
     child: Option<Child>,
     pub capabilities: ServerCapabilities,
     pub encoding: Encoding,
+    /// Answers to `workspace/configuration` (set before initializing).
+    configuration: Arc<Mutex<Option<Value>>>,
 }
 
 /// Replies to requests the server sends to us. We answer everything so a
 /// server never waits forever; nothing here changes files.
-fn answer_server_request(method: &str, params: &Value) -> Value {
+fn answer_server_request(method: &str, params: &Value, configuration: Option<&Value>) -> Value {
     match method {
-        // One `null` per requested item: "use your defaults".
+        // The configured settings for each item (its `section` of them when
+        // asked for one), else `null`: "use your defaults".
         "workspace/configuration" => {
-            let n = params.get("items").and_then(Value::as_array).map_or(0, Vec::len);
-            Value::Array(vec![Value::Null; n])
+            let items = params.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
+            Value::Array(
+                items
+                    .iter()
+                    .map(|item| match (configuration, item.get("section").and_then(Value::as_str)) {
+                        (Some(c), Some(section)) if !section.is_empty() => {
+                            section.split('.').try_fold(c, |v, k| v.get(k)).cloned().unwrap_or(Value::Null)
+                        }
+                        (Some(c), _) => c.clone(),
+                        (None, _) => Value::Null,
+                    })
+                    .collect(),
+            )
         }
         "workspace/workspaceFolders" => Value::Null,
         // registerCapability, workDoneProgress/create, showMessageRequest, …
@@ -154,8 +168,9 @@ impl Client {
     ) -> Client {
         let writer: Writer = Arc::new(Mutex::new(Box::new(writer)));
         let pending: Pending = Arc::default();
+        let configuration: Arc<Mutex<Option<Value>>> = Arc::default();
         {
-            let (writer, pending) = (writer.clone(), pending.clone());
+            let (writer, pending, configuration) = (writer.clone(), pending.clone(), configuration.clone());
             std::thread::Builder::new()
                 .name("lsp-reader".into())
                 .spawn(move || {
@@ -172,7 +187,11 @@ impl Client {
                                     let result = match msg.get("error") {
                                         Some(e) => Err(ClientError::Rpc {
                                             code: e.get("code").and_then(Value::as_i64).unwrap_or(0),
-                                            message: e.get("message").and_then(Value::as_str).unwrap_or("error").to_string(),
+                                            message: e
+                                                .get("message")
+                                                .and_then(Value::as_str)
+                                                .unwrap_or("error")
+                                                .to_string(),
                                         }),
                                         None => Ok(msg.get("result").cloned().unwrap_or(Value::Null)),
                                     };
@@ -189,9 +208,17 @@ impl Client {
                             // Other requests from the server.
                             (Some(id), Some(method)) => {
                                 let params = msg.get("params").cloned().unwrap_or(Value::Null);
-                                let reply = json!({"jsonrpc": "2.0", "id": id, "result": answer_server_request(&method, &params)});
-                                let mut w = writer.lock().unwrap_or_else(|e| e.into_inner());
-                                let _ = write_message(&mut *w, &reply);
+                                let config = configuration.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                                let result = answer_server_request(&method, &params, config.as_ref());
+                                let reply = json!({"jsonrpc": "2.0", "id": id, "result": result});
+                                {
+                                    let mut w = writer.lock().unwrap_or_else(|e| e.into_inner());
+                                    let _ = write_message(&mut *w, &reply);
+                                }
+                                // The editor acts on some requests after we've answered.
+                                if method == "workspace/diagnostic/refresh" {
+                                    on_notification(ServerNotification::Notification { method, params });
+                                }
                             }
                             (None, Some(method)) => on_notification(ServerNotification::Notification {
                                 method,
@@ -220,6 +247,7 @@ impl Client {
             child: None,
             capabilities: ServerCapabilities::default(),
             encoding: Encoding::Utf16,
+            configuration,
         }
     }
 
@@ -261,6 +289,11 @@ impl Client {
     }
 
     /// The `initialize` handshake. Offers UTF-8 positions (falls back to UTF-16).
+    /// What to answer when the server asks for its settings (`workspace/configuration`).
+    pub fn set_configuration(&self, configuration: Option<Value>) {
+        *self.configuration.lock().unwrap_or_else(|e| e.into_inner()) = configuration;
+    }
+
     pub fn initialize_params(root: &Path, name: &str) -> InitializeParams {
         let uri = crate::uri::path_to_uri(root);
         #[allow(deprecated)] // root_uri is deprecated but many servers still read it
@@ -294,6 +327,8 @@ impl Client {
                         ..Default::default()
                     }),
                     publish_diagnostics: Some(PublishDiagnosticsClientCapabilities::default()),
+                    // Pull diagnostics (LSP 3.17), which some servers use instead of pushing.
+                    diagnostic: Some(lsp_types::DiagnosticClientCapabilities::default()),
                     references: Some(lsp_types::DynamicRegistrationClientCapabilities::default()),
                     rename: Some(lsp_types::RenameClientCapabilities::default()),
                     signature_help: Some(lsp_types::SignatureHelpClientCapabilities {
@@ -330,6 +365,9 @@ impl Client {
                 }),
                 workspace: Some(lsp_types::WorkspaceClientCapabilities {
                     apply_edit: Some(true),
+                    // We answer workspace/configuration (with the server's settings, if any).
+                    configuration: Some(true),
+                    diagnostic: Some(lsp_types::DiagnosticWorkspaceClientCapabilities { refresh_support: Some(true) }),
                     workspace_edit: Some(lsp_types::WorkspaceEditClientCapabilities {
                         document_changes: Some(true),
                         ..Default::default()
@@ -541,5 +579,16 @@ pub(crate) mod tests {
             matches!(exited, ServerNotification::Exited { ref stderr } if stderr.contains("not installed")),
             "{exited:?}"
         );
+    }
+
+    #[test]
+    fn configuration_answers_whole_settings_or_a_section() {
+        let config = json!({"validate": "on", "eslint": {"run": "onType"}});
+        let ask =
+            |items: Value| answer_server_request("workspace/configuration", &json!({"items": items}), Some(&config));
+        assert_eq!(ask(json!([{"scopeUri": "file:///a"}])), json!([config]));
+        assert_eq!(ask(json!([{"section": "eslint.run"}, {"section": "missing"}])), json!(["onType", null]));
+        let none = answer_server_request("workspace/configuration", &json!({"items": [{}, {}]}), None);
+        assert_eq!(none, json!([null, null]));
     }
 }

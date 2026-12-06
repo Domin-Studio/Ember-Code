@@ -221,6 +221,7 @@
 "lsp.rename_failed" = "Hernoemen mislukt: {error}"
 "lsp.edit_skipped" = "{count} bestandsbewerking(en) van de taalserver zijn niet toegepast (bestanden maken, hernoemen of verwijderen wordt nog niet ondersteund)."
 "lsp.command_failed" = "Opdracht van de taalserver mislukt: {error}"
+"lsp.program_missing" = "{name} heeft {command} nodig, maar dat is niet geïnstalleerd. {install}"
 
 "cmd.replace_in_files" = "Zoeken: Vervangen in bestanden"
 "search.replace_placeholder" = "Vervangen"
@@ -291,6 +292,8 @@
 "settings.editor.word_wrap.desc" = "Lange regels afbreken aan de rand van de editor (Alt+Z)."
 "settings.editor.minimap" = "Minimap"
 "settings.editor.minimap.desc" = "Een codeoverzicht naast de schuifbalk tonen."
+"settings.editor.format_on_save" = "Opmaken bij opslaan"
+"settings.editor.format_on_save.desc" = "Het bestand opmaken vóór het opslaan, met de formatter van een plug-in (zoals Prettier) of de taalserver."
 "settings.workbench.theme" = "Kleurthema"
 "settings.workbench.theme.desc" = "Kleuren van de interface en de editor."
 "settings.workbench.language" = "Weergavetaal"

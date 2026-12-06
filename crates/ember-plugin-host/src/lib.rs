@@ -10,7 +10,10 @@
 mod manifest;
 pub mod package;
 
-pub use manifest::{Engines, Manifest, PLUGIN_API, SUPPORTED_APIS, SettingKind, SettingSpec, SettingValue};
+pub use manifest::{
+    Engines, FormatterSpec, LanguageServerSpec, Manifest, PLUGIN_API, SUPPORTED_APIS, SettingKind, SettingSpec,
+    SettingValue,
+};
 
 use anyhow::{Context as _, Result, anyhow};
 use std::collections::{BTreeMap, HashSet};

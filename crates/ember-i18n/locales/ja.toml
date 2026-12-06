@@ -221,6 +221,7 @@
 "lsp.rename_failed" = "名前の変更に失敗しました: {error}"
 "lsp.edit_skipped" = "言語サーバーからのファイル操作 {count} 件は適用されませんでした (ファイルの作成・名前変更・削除はまだサポートされていません)。"
 "lsp.command_failed" = "言語サーバーのコマンドが失敗しました: {error}"
+"lsp.program_missing" = "{name} には {command} が必要ですが、インストールされていません。{install}"
 
 "cmd.replace_in_files" = "検索: 複数ファイルで置換"
 "search.replace_placeholder" = "置換"
@@ -291,6 +292,8 @@
 "settings.editor.word_wrap.desc" = "長い行をエディターの端で折り返します (Alt+Z)。"
 "settings.editor.minimap" = "ミニマップ"
 "settings.editor.minimap.desc" = "スクロール バーの横にコードの概要を表示します。"
+"settings.editor.format_on_save" = "保存時にフォーマット"
+"settings.editor.format_on_save.desc" = "保存前に、プラグインのフォーマッター (Prettier など) または言語サーバーでファイルを整形します。"
 "settings.workbench.theme" = "配色テーマ"
 "settings.workbench.theme.desc" = "インターフェイスとエディターの色。"
 "settings.workbench.language" = "表示言語"

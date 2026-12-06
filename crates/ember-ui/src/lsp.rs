@@ -58,28 +58,58 @@ enum Server {
 
 struct Doc {
     editor: WeakEntity<Editor>,
-    server: String,
+    /// The servers this document is open in: the language's main server
+    /// first, then additional ones (linters).
+    links: Vec<Link>,
     language_id: String,
+    _sub: Subscription,
+}
+
+/// One server's view of a document.
+struct Link {
+    server: String,
     synced_version: Option<u64>,
     /// The text the server last saw, to send only what changed.
     synced_text: Option<ropey::Rope>,
     lsp_version: i32,
-    _sub: Subscription,
+}
+
+impl Link {
+    fn new(server: String) -> Self {
+        Self { server, synced_version: None, synced_text: None, lsp_version: 0 }
+    }
+}
+
+/// A plugin-contributed formatter: the text goes in on stdin, comes out on stdout.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FormatterConfig {
+    pub name: String,
+    pub command: String,
+    /// `${file}` is replaced with the document's path.
+    pub args: Vec<String>,
+    pub languages: Vec<String>,
+    /// How to install the program, shown when it's missing.
+    pub install: String,
 }
 
 pub struct LspStore {
     root: Option<PathBuf>,
     servers: HashMap<String, Server>,
     docs: HashMap<PathBuf, Doc>,
-    /// Latest diagnostics per file, as sent (positions in the server's encoding).
-    diagnostics: HashMap<PathBuf, (String, Vec<lsp::Diagnostic>)>,
+    /// Latest diagnostics per file and server (positions in that server's encoding).
+    diagnostics: HashMap<PathBuf, std::collections::BTreeMap<String, Vec<lsp::Diagnostic>>>,
     /// Running progress per server ("Indexing", …).
     progress: HashMap<String, String>,
     configs: Vec<ServerConfig>,
+    /// Servers contributed by plugins (tried before the built-in ones).
+    plugin_configs: Vec<ServerConfig>,
+    formatters: Vec<FormatterConfig>,
     launcher: Launcher,
     sync_task: Option<Task<()>>,
-    /// The last code actions offered: server, its encoding, the actions.
-    code_actions: Option<(String, Encoding, Vec<lsp::CodeActionOrCommand>)>,
+    /// The last code actions offered: each with its server and that server's encoding.
+    code_actions: Option<Vec<(String, Encoding, lsp::CodeActionOrCommand)>>,
+    /// Documents (and servers) that changed since their diagnostics were last pulled.
+    needs_pull: std::collections::HashSet<(PathBuf, String)>,
 }
 
 impl EventEmitter<LspEvent> for LspStore {}
@@ -93,8 +123,13 @@ thread_local! {
 
 #[cfg(not(test))]
 fn default_launcher() -> Launcher {
+    real_launcher()
+}
+
+/// Starts real server programs (tests use it only when asked to).
+pub(crate) fn real_launcher() -> Launcher {
     Arc::new(|config, root, on_event| {
-        let exe = ember_lsp::find_executable(&config.command).ok_or_else(|| {
+        let exe = ember_lsp::find_executable_in(root, &config.command).ok_or_else(|| {
             std::io::Error::new(std::io::ErrorKind::NotFound, format!("{} isn't installed", config.command))
         })?;
         Client::spawn(&exe, &config.args, root, on_event)
@@ -121,10 +156,79 @@ impl LspStore {
             diagnostics: HashMap::new(),
             progress: HashMap::new(),
             configs,
+            plugin_configs: Vec::new(),
+            formatters: Vec::new(),
             launcher,
             sync_task: None,
             code_actions: None,
+            needs_pull: Default::default(),
         }
+    }
+
+    /// Language servers and formatters from enabled plugins. Servers that are
+    /// no longer contributed are stopped; documents pick up new ones when reopened.
+    pub fn set_plugin_contributions(
+        &mut self,
+        servers: Vec<ServerConfig>,
+        formatters: Vec<FormatterConfig>,
+        cx: &mut Context<Self>,
+    ) {
+        let gone: Vec<String> = self
+            .plugin_configs
+            .iter()
+            .filter(|old| !servers.iter().any(|s| s.name == old.name))
+            .map(|s| s.name.clone())
+            .collect();
+        for name in gone {
+            if let Some(Server::Ready(c)) = self.servers.remove(&name) {
+                c.shutdown();
+            }
+            for doc in self.docs.values_mut() {
+                doc.links.retain(|l| l.server != name);
+            }
+            for diags in self.diagnostics.values_mut() {
+                diags.remove(&name);
+            }
+        }
+        let added = servers.iter().any(|s| !self.plugin_configs.iter().any(|o| o.name == s.name));
+        self.plugin_configs = servers;
+        self.formatters = formatters;
+        if added {
+            // Open documents join the new servers.
+            let editors: Vec<Entity<Editor>> = self.docs.values().filter_map(|d| d.editor.upgrade()).collect();
+            for e in editors {
+                self.open_editor(&e, cx);
+            }
+        }
+        let paths: Vec<PathBuf> = self.docs.keys().cloned().collect();
+        for p in paths {
+            self.push_diagnostics(&p, cx);
+        }
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn code_action_titles_for_test(&self) -> Vec<String> {
+        self.code_actions
+            .iter()
+            .flatten()
+            .map(|(_, _, a)| match a {
+                lsp::CodeActionOrCommand::Command(c) => c.title.clone(),
+                lsp::CodeActionOrCommand::CodeAction(a) => a.title.clone(),
+            })
+            .collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn request_code_actions_for_test(&mut self, editor: Entity<Editor>, cx: &mut Context<Self>) {
+        if let Some(path) = editor.read(cx).path().map(Path::to_path_buf) {
+            self.code_actions_at(&path, editor, cx);
+        }
+    }
+
+    /// The plugin formatter for a language, if one is contributed.
+    pub fn formatter_for(&self, language: &str) -> Option<FormatterConfig> {
+        self.formatters.iter().find(|f| f.languages.iter().any(|l| l == language)).cloned()
     }
 
     /// A new folder: stop all servers (they're started again on demand).
@@ -142,15 +246,23 @@ impl LspStore {
         cx.notify();
     }
 
-    fn config_for(&self, language: &str) -> Option<ServerConfig> {
-        let candidates: Vec<&ServerConfig> =
-            self.configs.iter().filter(|s| s.languages.iter().any(|l| l == language)).collect();
-        // Prefer an installed server; tests' fake configs have no executable.
-        candidates
+    /// The servers for a language: its main server (plugins' first, then the
+    /// built-in ones, preferring an installed one) and every additional one.
+    fn configs_for(&self, language: &str) -> Vec<ServerConfig> {
+        let all: Vec<&ServerConfig> = self
+            .plugin_configs
             .iter()
-            .find(|s| ember_lsp::find_executable(&s.command).is_some())
-            .or(candidates.first())
-            .map(|s| (*s).clone())
+            .chain(self.configs.iter())
+            .filter(|s| s.languages.iter().any(|l| l == language))
+            .collect();
+        let main: Vec<&&ServerConfig> = all.iter().filter(|s| !s.additional).collect();
+        let installed = |s: &ServerConfig| match &self.root {
+            Some(root) => ember_lsp::find_executable_in(root, &s.command).is_some(),
+            None => ember_lsp::find_executable(&s.command).is_some(),
+        };
+        // Prefer an installed server; tests' fake configs have no executable.
+        let primary = main.iter().find(|s| installed(s)).or(main.first()).map(|s| (**s).clone());
+        primary.into_iter().chain(all.iter().filter(|s| s.additional).map(|s| (*s).clone())).collect()
     }
 
     fn client(&self, server: &str) -> Option<Arc<Client>> {
@@ -171,48 +283,55 @@ impl LspStore {
         if !path.starts_with(&root) {
             return;
         }
-        let Some(config) = self.config_for(language) else { return };
-        let sub = cx.subscribe(editor, |this, editor, ev: &EditorEvent, cx| this.on_editor_event(editor, ev, cx));
-        self.docs.insert(
-            path.clone(),
-            Doc {
-                editor: editor.downgrade(),
-                server: config.name.clone(),
-                language_id: language.to_string(),
-                synced_version: None,
-                synced_text: None,
-                lsp_version: 0,
-                _sub: sub,
-            },
-        );
-        match self.servers.get(&config.name) {
-            Some(Server::Ready(_)) => self.did_open(&path, cx),
-            Some(Server::Starting) | Some(Server::Failed) => {}
-            None => self.start(config, root, cx),
+        let configs = self.configs_for(language);
+        if configs.is_empty() {
+            return;
+        }
+        if !self.docs.contains_key(&path) {
+            let sub = cx.subscribe(editor, |this, editor, ev: &EditorEvent, cx| this.on_editor_event(editor, ev, cx));
+            self.docs.insert(
+                path.clone(),
+                Doc { editor: editor.downgrade(), links: Vec::new(), language_id: language.to_string(), _sub: sub },
+            );
+        }
+        for config in configs {
+            let Some(doc) = self.docs.get_mut(&path) else { return };
+            if doc.links.iter().any(|l| l.server == config.name) {
+                continue;
+            }
+            doc.links.push(Link::new(config.name.clone()));
+            match self.servers.get(&config.name) {
+                Some(Server::Ready(_)) => self.did_open(&path, &config.name, cx),
+                Some(Server::Starting) | Some(Server::Failed) => {}
+                None => self.start(config, root.clone(), cx),
+            }
         }
         self.push_diagnostics(&path, cx);
     }
 
     pub fn close_editor(&mut self, path: &Path, cx: &mut Context<Self>) {
-        if let Some(doc) = self.docs.remove(path)
-            && let Some(client) = self.client(&doc.server)
-        {
-            client.notify::<notif::DidCloseTextDocument>(lsp::DidCloseTextDocumentParams {
-                text_document: lsp::TextDocumentIdentifier { uri: path_to_uri(path) },
-            });
+        if let Some(doc) = self.docs.remove(path) {
+            for link in &doc.links {
+                if let Some(client) = self.client(&link.server) {
+                    client.notify::<notif::DidCloseTextDocument>(lsp::DidCloseTextDocumentParams {
+                        text_document: lsp::TextDocumentIdentifier { uri: path_to_uri(path) },
+                    });
+                }
+            }
         }
         cx.notify();
     }
 
     pub fn did_save(&mut self, path: &Path, cx: &mut Context<Self>) {
         self.sync(path, cx);
-        if let Some(doc) = self.docs.get(path)
-            && let Some(client) = self.client(&doc.server)
-        {
-            client.notify::<notif::DidSaveTextDocument>(lsp::DidSaveTextDocumentParams {
-                text_document: lsp::TextDocumentIdentifier { uri: path_to_uri(path) },
-                text: None,
-            });
+        let Some(doc) = self.docs.get(path) else { return };
+        for link in &doc.links {
+            if let Some(client) = self.client(&link.server) {
+                client.notify::<notif::DidSaveTextDocument>(lsp::DidSaveTextDocumentParams {
+                    text_document: lsp::TextDocumentIdentifier { uri: path_to_uri(path) },
+                    text: None,
+                });
+            }
         }
     }
 
@@ -227,12 +346,21 @@ impl LspStore {
             }),
         );
         let mut client = match launched {
-            Ok(c) => c,
+            Ok(c) => {
+                c.set_configuration(config.configuration_for(&root));
+                c
+            }
             Err(e) => {
                 self.servers.insert(config.name.clone(), Server::Failed);
-                // Missing servers are normal (the language just has no smart features);
-                // only say something if one was found but couldn't start.
-                if e.kind() != std::io::ErrorKind::NotFound {
+                // Missing built-in servers are normal (the language just has no smart
+                // features); a plugin's server says how to install it.
+                if e.kind() == std::io::ErrorKind::NotFound && !config.install.is_empty() {
+                    let msg = tf(
+                        "lsp.program_missing",
+                        &[("name", &config.name), ("command", &config.command), ("install", &config.install)],
+                    );
+                    cx.emit(LspEvent::Notice(msg, true));
+                } else if e.kind() != std::io::ErrorKind::NotFound {
                     cx.emit(LspEvent::Notice(tf("lsp.couldnt_start", &[("name", &config.name), ("error", &e)]), true));
                 }
                 return;
@@ -260,10 +388,14 @@ impl LspStore {
                 Ok(init) => {
                     client.set_initialized(init);
                     this.servers.insert(name.clone(), Server::Ready(Arc::new(client)));
-                    let paths: Vec<PathBuf> =
-                        this.docs.iter().filter(|(_, d)| d.server == name).map(|(p, _)| p.clone()).collect();
+                    let paths: Vec<PathBuf> = this
+                        .docs
+                        .iter()
+                        .filter(|(_, d)| d.links.iter().any(|l| l.server == name))
+                        .map(|(p, _)| p.clone())
+                        .collect();
                     for p in paths {
-                        this.did_open(&p, cx);
+                        this.did_open(&p, &name, cx);
                     }
                     cx.notify();
                 }
@@ -278,10 +410,13 @@ impl LspStore {
         .detach();
     }
 
-    fn did_open(&mut self, path: &Path, cx: &mut Context<Self>) {
+    fn did_open(&mut self, path: &Path, server: &str, cx: &mut Context<Self>) {
         let Some(doc) = self.docs.get_mut(path) else { return };
-        let Some(Server::Ready(client)) = self.servers.get(&doc.server) else { return };
+        let Some(Server::Ready(client)) = self.servers.get(server) else { return };
         let Some(editor) = doc.editor.upgrade() else { return };
+        let is_main = doc.links.first().is_some_and(|l| l.server == server);
+        let language_id = doc.language_id.clone();
+        let Some(link) = doc.links.iter_mut().find(|l| l.server == server) else { return };
         let triggers = client
             .capabilities
             .completion_provider
@@ -299,51 +434,105 @@ impl LspStore {
             })
             .unwrap_or_default();
         let (text, version, rope) = editor.update(cx, |e, _| {
-            e.set_completion_triggers(triggers);
-            e.set_signature_triggers(signature_triggers);
+            // Completion and signature triggers come from the main server.
+            if is_main {
+                e.set_completion_triggers(triggers);
+                e.set_signature_triggers(signature_triggers);
+            }
             (e.state.buffer.text(), e.state.buffer.version(), e.state.buffer.rope().clone())
         });
-        doc.lsp_version = 1;
-        doc.synced_version = Some(version);
-        doc.synced_text = Some(rope);
+        link.lsp_version = 1;
+        link.synced_version = Some(version);
+        link.synced_text = Some(rope);
         client.notify::<notif::DidOpenTextDocument>(lsp::DidOpenTextDocumentParams {
-            text_document: lsp::TextDocumentItem {
-                uri: path_to_uri(path),
-                language_id: doc.language_id.clone(),
-                version: 1,
-                text,
-            },
+            text_document: lsp::TextDocumentItem { uri: path_to_uri(path), language_id, version: 1, text },
         });
+        self.pull_diagnostics(path, server, cx);
     }
 
-    /// Sends the full text if the buffer changed since the last sync.
+    /// Asks a server that uses pull diagnostics (LSP 3.17) for a document's problems.
+    fn pull_diagnostics(&mut self, path: &Path, server: &str, cx: &mut Context<Self>) {
+        let Some(client) = self.client(server) else { return };
+        if client.capabilities.diagnostic_provider.is_none() {
+            return;
+        }
+        let request = client.request::<req::DocumentDiagnosticRequest>(lsp::DocumentDiagnosticParams {
+            text_document: lsp::TextDocumentIdentifier { uri: path_to_uri(path) },
+            identifier: None,
+            previous_result_id: None,
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        });
+        let (path, server) = (path.to_path_buf(), server.to_string());
+        cx.spawn(async move |this, cx| {
+            let items = match request.await {
+                Ok(lsp::DocumentDiagnosticReportResult::Report(lsp::DocumentDiagnosticReport::Full(r))) => {
+                    r.full_document_diagnostic_report.items
+                }
+                _ => return, // unchanged, or the server couldn't say
+            };
+            this.update(cx, |this, cx| {
+                if !this.docs.contains_key(&path) {
+                    return;
+                }
+                this.diagnostics.entry(path.clone()).or_default().insert(server, items);
+                this.push_diagnostics(&path, cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Sends each server what changed since it last saw the buffer.
     fn sync(&mut self, path: &Path, cx: &mut App) {
         let Some(doc) = self.docs.get_mut(path) else { return };
-        let Some(Server::Ready(client)) = self.servers.get(&doc.server) else { return };
         let Some(editor) = doc.editor.upgrade() else { return };
         let e = editor.read(cx);
         let version = e.state.buffer.version();
-        if doc.synced_version == Some(version) {
-            return;
-        }
-        doc.synced_version = Some(version);
         let rope = e.state.buffer.rope().clone();
-        // Only the changed part when the server accepts that, else the whole text.
-        let change = match &doc.synced_text {
-            Some(old) if wants_incremental(client) => {
-                match ember_lsp::incremental_change(old, &rope, client.encoding) {
-                    Some(c) => c,
-                    None => return,
-                }
+        for link in &mut doc.links {
+            let Some(Server::Ready(client)) = self.servers.get(&link.server) else { continue };
+            if link.synced_version == Some(version) {
+                continue;
             }
-            _ => lsp::TextDocumentContentChangeEvent { range: None, range_length: None, text: rope.to_string() },
-        };
-        doc.synced_text = Some(rope);
-        doc.lsp_version += 1;
-        client.notify::<notif::DidChangeTextDocument>(lsp::DidChangeTextDocumentParams {
-            text_document: lsp::VersionedTextDocumentIdentifier { uri: path_to_uri(path), version: doc.lsp_version },
-            content_changes: vec![change],
-        });
+            link.synced_version = Some(version);
+            // Only the changed part when the server accepts that, else the whole text.
+            let change = match &link.synced_text {
+                Some(old) if wants_incremental(client) => {
+                    match ember_lsp::incremental_change(old, &rope, client.encoding) {
+                        Some(c) => c,
+                        None => continue,
+                    }
+                }
+                _ => lsp::TextDocumentContentChangeEvent { range: None, range_length: None, text: rope.to_string() },
+            };
+            link.synced_text = Some(rope.clone());
+            link.lsp_version += 1;
+            if client.capabilities.diagnostic_provider.is_some() {
+                self.needs_pull.insert((path.to_path_buf(), link.server.clone()));
+            }
+            client.notify::<notif::DidChangeTextDocument>(lsp::DidChangeTextDocumentParams {
+                text_document: lsp::VersionedTextDocumentIdentifier {
+                    uri: path_to_uri(path),
+                    version: link.lsp_version,
+                },
+                content_changes: vec![change],
+            });
+        }
+    }
+
+    /// The first running server of a document (the main one when it runs).
+    fn main_client(&self, path: &Path) -> Option<Arc<Client>> {
+        self.docs.get(path)?.links.iter().find_map(|l| self.client(&l.server))
+    }
+
+    /// Every running server of a document, with its name.
+    fn clients(&self, path: &Path) -> Vec<(String, Arc<Client>)> {
+        self.docs
+            .get(path)
+            .map(|d| d.links.iter().filter_map(|l| self.client(&l.server).map(|c| (l.server.clone(), c))).collect())
+            .unwrap_or_default()
     }
 
     fn schedule_sync(&mut self, cx: &mut Context<Self>) {
@@ -353,6 +542,9 @@ impl LspStore {
                 let paths: Vec<PathBuf> = this.docs.keys().cloned().collect();
                 for p in paths {
                     this.sync(&p, cx);
+                }
+                for (path, server) in std::mem::take(&mut this.needs_pull) {
+                    this.pull_diagnostics(&path, &server, cx);
                 }
             })
             .ok();
@@ -366,7 +558,8 @@ impl LspStore {
             EditorEvent::Hover(offset) => self.hover(&path, editor, *offset, cx),
             EditorEvent::GoToDefinition(offset) => self.definition(&path, editor, *offset, cx),
             EditorEvent::Complete(offset) => self.complete(&path, editor, *offset, cx),
-            EditorEvent::Format => self.format(&path, editor, cx),
+            EditorEvent::Format => self.format(&path, editor, false, cx),
+            EditorEvent::FormatAndSave => {} // the workspace calls `format_and_save`
             EditorEvent::References(offset) => self.references(&path, editor, *offset, cx),
             EditorEvent::CodeActions => self.code_actions_at(&path, editor, cx),
             EditorEvent::SignatureHelp(offset) => self.signature_help(&path, editor, *offset, cx),
@@ -386,7 +579,7 @@ impl LspStore {
         cx: &mut App,
     ) -> Option<(Arc<Client>, lsp::TextDocumentPositionParams)> {
         self.sync(path, cx);
-        let client = self.client(&self.docs.get(path)?.server)?;
+        let client = self.main_client(path)?;
         let position = char_to_position(editor.read(cx).state.buffer.rope(), offset, client.encoding);
         Some((
             client,
@@ -469,10 +662,36 @@ impl LspStore {
         .detach();
     }
 
-    fn format(&mut self, path: &Path, editor: Entity<Editor>, cx: &mut Context<Self>) {
+    /// Formats, then saves, whatever happens (a failing formatter mustn't stop a save).
+    pub fn format_and_save(&mut self, editor: Entity<Editor>, cx: &mut Context<Self>) {
+        let Some(path) = editor.read(cx).path().map(Path::to_path_buf) else { return };
+        self.format(&path, editor, true, cx);
+    }
+
+    /// Formats with the language's plugin formatter, else its language server.
+    /// With `then_save` the file is written afterwards.
+    fn format(&mut self, path: &Path, editor: Entity<Editor>, then_save: bool, cx: &mut Context<Self>) {
+        let save = move |editor: &Entity<Editor>, cx: &mut App| {
+            if then_save {
+                editor.update(cx, |e, cx| e.write_now(cx));
+            }
+        };
+        if let Some(formatter) = self.formatter_for(editor.read(cx).language().id) {
+            self.run_formatter(formatter, path, editor, then_save, cx);
+            return;
+        }
         self.sync(path, cx);
-        let Some(client) = self.docs.get(path).and_then(|d| self.client(&d.server)) else {
-            cx.emit(LspEvent::Notice(t("lsp.no_formatter").into(), false));
+        let client = self
+            .clients(path)
+            .into_iter()
+            .map(|(_, c)| c)
+            .find(|c| c.capabilities.document_formatting_provider.is_some());
+        let Some(client) = client else {
+            if then_save {
+                save(&editor, cx);
+            } else {
+                cx.emit(LspEvent::Notice(t("lsp.no_formatter").into(), false));
+            }
             return;
         };
         let tab_size = editor.read(cx).state.tab_size as u32;
@@ -486,26 +705,85 @@ impl LspStore {
         });
         cx.spawn(async move |this, cx| {
             let result = request.await;
-            this.update(cx, |_, cx| match result {
-                Ok(Some(edits)) if !edits.is_empty() => {
-                    editor.update(cx, |e, cx| {
-                        if e.state.buffer.version() != version {
-                            return; // the user kept typing; the edits no longer apply
-                        }
-                        let rope = e.state.buffer.rope().clone();
-                        let edits = edits
-                            .into_iter()
-                            .map(|te| {
-                                let s = position_to_char(&rope, te.range.start, encoding);
-                                let en = position_to_char(&rope, te.range.end, encoding);
-                                (s..en, te.new_text.replace("\r\n", "\n"))
-                            })
-                            .collect();
-                        e.apply_edits(edits, cx);
-                    });
+            this.update(cx, |_, cx| {
+                match result {
+                    Ok(Some(edits)) if !edits.is_empty() => {
+                        editor.update(cx, |e, cx| {
+                            if e.state.buffer.version() != version {
+                                return; // the user kept typing; the edits no longer apply
+                            }
+                            let rope = e.state.buffer.rope().clone();
+                            let edits = edits
+                                .into_iter()
+                                .map(|te| {
+                                    let s = position_to_char(&rope, te.range.start, encoding);
+                                    let en = position_to_char(&rope, te.range.end, encoding);
+                                    (s..en, te.new_text.replace("\r\n", "\n"))
+                                })
+                                .collect();
+                            e.apply_edits(edits, cx);
+                        });
+                    }
+                    Ok(_) => {}
+                    Err(e) => cx.emit(LspEvent::Notice(tf("lsp.format_failed", &[("error", &e)]), true)),
                 }
-                Ok(_) => {}
-                Err(e) => cx.emit(LspEvent::Notice(tf("lsp.format_failed", &[("error", &e)]), true)),
+                save(&editor, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Formats with a plugin's formatter program: the buffer on stdin, the
+    /// result on stdout, applied as one edit around what changed.
+    fn run_formatter(
+        &mut self,
+        f: FormatterConfig,
+        path: &Path,
+        editor: Entity<Editor>,
+        then_save: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let root = self.root.clone().unwrap_or_else(|| path.parent().map(Path::to_path_buf).unwrap_or_default());
+        let Some(exe) = ember_lsp::find_executable_in(&root, &f.command) else {
+            let msg = tf("lsp.program_missing", &[("name", &f.name), ("command", &f.command), ("install", &f.install)]);
+            cx.emit(LspEvent::Notice(msg.trim().to_string(), true));
+            if then_save {
+                editor.update(cx, |e, cx| e.write_now(cx));
+            }
+            return;
+        };
+        let (text, version) = {
+            let e = editor.read(cx);
+            (e.state.buffer.text(), e.state.buffer.version())
+        };
+        let file = path.to_string_lossy().into_owned();
+        let args: Vec<String> = f.args.iter().map(|a| a.replace("${file}", &file)).collect();
+        let name = f.name.clone();
+        let job = cx.background_executor().spawn(async move { run_formatter_program(&exe, &args, &root, &text) });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            this.update(cx, |_, cx| {
+                match result {
+                    Ok(formatted) => {
+                        editor.update(cx, |e, cx| {
+                            if e.state.buffer.version() != version {
+                                return; // the user kept typing; the result is stale
+                            }
+                            let old = e.state.buffer.text();
+                            if let Some(edit) = minimal_edit(&old, &formatted) {
+                                e.apply_edits(vec![edit], cx);
+                            }
+                        });
+                    }
+                    Err(e) => {
+                        let error = format!("{name}: {e}");
+                        cx.emit(LspEvent::Notice(tf("lsp.format_failed", &[("error", &error)]), true))
+                    }
+                }
+                if then_save {
+                    editor.update(cx, |e, cx| e.write_now(cx));
+                }
             })
             .ok();
         })
@@ -575,43 +853,59 @@ impl LspStore {
     }
 
     /// Code actions for the selection (or the cursor), with the problems there.
+    /// Code actions for the selection (or the cursor) from every server of the
+    /// document, each given the problems it reported there.
     fn code_actions_at(&mut self, path: &Path, editor: Entity<Editor>, cx: &mut Context<Self>) {
         let sel = editor.read(cx).state.selections().primary();
-        let Some((client, pos)) = self.prepare(path, &editor, sel.start(), cx) else {
-            cx.emit(LspEvent::Notice(t("lsp.no_server").into(), false));
-            return;
-        };
-        if client.capabilities.code_action_provider.is_none() {
-            cx.emit(LspEvent::Notice(t("lsp.no_code_actions").into(), false));
+        self.sync(path, cx);
+        let clients: Vec<(String, Arc<Client>)> =
+            self.clients(path).into_iter().filter(|(_, c)| c.capabilities.code_action_provider.is_some()).collect();
+        if clients.is_empty() {
+            let key = if self.main_client(path).is_some() { "lsp.no_code_actions" } else { "lsp.no_server" };
+            cx.emit(LspEvent::Notice(t(key).into(), false));
             return;
         }
-        let encoding = client.encoding;
-        let server = self.docs.get(path).map(|d| d.server.clone()).unwrap_or_default();
-        let end = char_to_position(editor.read(cx).state.buffer.rope(), sel.end(), encoding);
-        let range = lsp::Range { start: pos.position, end };
-        let diagnostics: Vec<lsp::Diagnostic> = self
-            .diagnostics
-            .get(path)
-            .map(|(_, ds)| {
-                ds.iter()
-                    .filter(|d| d.range.start.line <= range.end.line && d.range.end.line >= range.start.line)
-                    .cloned()
-                    .collect()
+        let rope = editor.read(cx).state.buffer.rope().clone();
+        let requests: Vec<_> = clients
+            .into_iter()
+            .map(|(server, client)| {
+                let encoding = client.encoding;
+                let range = lsp::Range {
+                    start: char_to_position(&rope, sel.start(), encoding),
+                    end: char_to_position(&rope, sel.end(), encoding),
+                };
+                let diagnostics: Vec<lsp::Diagnostic> = self
+                    .diagnostics
+                    .get(path)
+                    .and_then(|by_server| by_server.get(&server))
+                    .map(|ds| {
+                        ds.iter()
+                            .filter(|d| d.range.start.line <= range.end.line && d.range.end.line >= range.start.line)
+                            .cloned()
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let request = client.request::<req::CodeActionRequest>(lsp::CodeActionParams {
+                    text_document: lsp::TextDocumentIdentifier { uri: path_to_uri(path) },
+                    range,
+                    context: lsp::CodeActionContext {
+                        diagnostics,
+                        only: None,
+                        trigger_kind: Some(lsp::CodeActionTriggerKind::INVOKED),
+                    },
+                    work_done_progress_params: Default::default(),
+                    partial_result_params: Default::default(),
+                });
+                (server, encoding, request)
             })
-            .unwrap_or_default();
-        let request = client.request::<req::CodeActionRequest>(lsp::CodeActionParams {
-            text_document: pos.text_document,
-            range,
-            context: lsp::CodeActionContext {
-                diagnostics,
-                only: None,
-                trigger_kind: Some(lsp::CodeActionTriggerKind::INVOKED),
-            },
-            work_done_progress_params: Default::default(),
-            partial_result_params: Default::default(),
-        });
+            .collect();
         cx.spawn(async move |this, cx| {
-            let actions = request.await.ok().flatten().unwrap_or_default();
+            let mut actions = Vec::new();
+            for (server, encoding, request) in requests {
+                for a in request.await.ok().flatten().unwrap_or_default() {
+                    actions.push((server.clone(), encoding, a));
+                }
+            }
             this.update(cx, |this, cx| {
                 if actions.is_empty() {
                     cx.emit(LspEvent::Notice(t("lsp.no_code_actions").into(), false));
@@ -619,12 +913,12 @@ impl LspStore {
                 }
                 let titles = actions
                     .iter()
-                    .map(|a| match a {
+                    .map(|(_, _, a)| match a {
                         lsp::CodeActionOrCommand::Command(c) => c.title.clone(),
                         lsp::CodeActionOrCommand::CodeAction(a) => a.title.clone(),
                     })
                     .collect();
-                this.code_actions = Some((server, encoding, actions));
+                this.code_actions = Some(actions);
                 cx.emit(LspEvent::CodeActions(titles));
             })
             .ok();
@@ -634,9 +928,10 @@ impl LspStore {
 
     /// Runs the code action picked from the last list: its edit, then its command.
     pub fn choose_code_action(&mut self, ix: usize, cx: &mut Context<Self>) {
-        let Some((server, encoding, actions)) = self.code_actions.take() else { return };
+        let Some(actions) = self.code_actions.take() else { return };
+        let Some((server, encoding, action)) = actions.into_iter().nth(ix) else { return };
         let Some(client) = self.client(&server) else { return };
-        match actions.into_iter().nth(ix) {
+        match Some(action) {
             Some(lsp::CodeActionOrCommand::Command(c)) => self.execute_command(&client, c, cx),
             Some(lsp::CodeActionOrCommand::CodeAction(a)) => {
                 if let Some(edit) = a.edit {
@@ -698,7 +993,7 @@ impl LspStore {
                     };
                     let Some(path) = ember_lsp::uri_to_path(&p.uri) else { return };
                     let path = self.docs.keys().find(|k| same_path(k, &path)).cloned().unwrap_or(path);
-                    self.diagnostics.insert(path.clone(), (server.to_string(), p.diagnostics));
+                    self.diagnostics.entry(path.clone()).or_default().insert(server.to_string(), p.diagnostics);
                     self.push_diagnostics(&path, cx);
                     cx.notify();
                 }
@@ -715,6 +1010,18 @@ impl LspStore {
                         }
                     }
                     cx.notify();
+                }
+                // The server's problems changed (settings, other files): ask again.
+                "workspace/diagnostic/refresh" => {
+                    let paths: Vec<PathBuf> = self
+                        .docs
+                        .iter()
+                        .filter(|(_, d)| d.links.iter().any(|l| l.server == server))
+                        .map(|(p, _)| p.clone())
+                        .collect();
+                    for p in paths {
+                        self.pull_diagnostics(&p, server, cx);
+                    }
                 }
                 "window/showMessage" => {
                     if let Ok(p) = ember_lsp::serde_json::from_value::<lsp::ShowMessageParams>(params)
@@ -754,13 +1061,25 @@ impl LspStore {
     fn push_diagnostics(&self, path: &Path, cx: &mut App) {
         let Some(doc) = self.docs.get(path) else { return };
         let Some(editor) = doc.editor.upgrade() else { return };
-        let encoding = self.client(&doc.server).map_or(Encoding::Utf16, |c| c.encoding);
-        let diags = self.diagnostics.get(path).map(|(_, d)| d.clone()).unwrap_or_default();
+        // Every server's problems, each converted with its own position encoding.
+        let diags: Vec<(Encoding, lsp::Diagnostic)> = self
+            .diagnostics
+            .get(path)
+            .map(|by_server| {
+                by_server
+                    .iter()
+                    .flat_map(|(server, ds)| {
+                        let encoding = self.client(server).map_or(Encoding::Utf16, |c| c.encoding);
+                        ds.iter().map(move |d| (encoding, d.clone()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         editor.update(cx, |e, cx| {
             let rope = e.state.buffer.rope().clone();
             let marks = diags
                 .into_iter()
-                .map(|d| DiagnosticMark {
+                .map(|(encoding, d)| DiagnosticMark {
                     range: position_to_char(&rope, d.range.start, encoding)
                         ..position_to_char(&rope, d.range.end, encoding),
                     severity: match d.severity {
@@ -768,10 +1087,7 @@ impl LspStore {
                         Some(lsp::DiagnosticSeverity::WARNING) => Severity::Warning,
                         _ => Severity::Info,
                     },
-                    message: match &d.source {
-                        Some(src) => format!("{} ({src})", d.message),
-                        None => d.message,
-                    },
+                    message: diagnostic_message(&d),
                 })
                 .collect();
             e.set_diagnostics(marks, cx);
@@ -781,7 +1097,7 @@ impl LspStore {
     /// (errors, warnings) across all files.
     pub fn diagnostic_counts(&self) -> (usize, usize) {
         let mut counts = (0, 0);
-        for (_, diags) in self.diagnostics.values() {
+        for diags in self.diagnostics.values().flat_map(|by_server| by_server.values()) {
             for d in diags {
                 match d.severity {
                     Some(lsp::DiagnosticSeverity::ERROR) => counts.0 += 1,
@@ -797,6 +1113,87 @@ impl LspStore {
     pub fn status(&self) -> Option<String> {
         self.progress.iter().next().map(|(server, title)| format!("{server}: {title}"))
     }
+}
+
+/// The problem's text with where it came from: "message (eslint: no-var)".
+fn diagnostic_message(d: &lsp::Diagnostic) -> String {
+    let code = match &d.code {
+        Some(lsp::NumberOrString::String(s)) => Some(s.clone()),
+        Some(lsp::NumberOrString::Number(n)) => Some(n.to_string()),
+        None => None,
+    };
+    match (&d.source, code) {
+        (Some(src), Some(code)) => format!("{} ({src}: {code})", d.message),
+        (Some(src), None) => format!("{} ({src})", d.message),
+        (None, Some(code)) => format!("{} ({code})", d.message),
+        (None, None) => d.message.clone(),
+    }
+}
+
+/// Runs a formatter program with `text` on stdin; its stdout is the result.
+fn run_formatter_program(exe: &Path, args: &[String], cwd: &Path, text: &str) -> Result<String, String> {
+    use std::io::Write as _;
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args(args)
+        .current_dir(cwd)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+    let mut stdin = child.stdin.take().ok_or("no stdin")?;
+    let input = text.to_string();
+    std::thread::spawn(move || {
+        let _ = stdin.write_all(input.as_bytes()); // dropping stdin closes it
+    });
+    let read = |mut r: Box<dyn std::io::Read + Send>| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = r.read_to_end(&mut buf);
+            buf
+        })
+    };
+    let stdout = read(Box::new(child.stdout.take().ok_or("no stdout")?));
+    let stderr = read(Box::new(child.stderr.take().ok_or("no stderr")?));
+    // A formatter that hangs mustn't hold up saving.
+    let deadline = std::time::Instant::now() + FORMAT_TIMEOUT;
+    let status = loop {
+        if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+            break status;
+        }
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("no answer within {} seconds", FORMAT_TIMEOUT.as_secs()));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    let (out, err) = (stdout.join().unwrap_or_default(), stderr.join().unwrap_or_default());
+    if !status.success() {
+        let err = String::from_utf8_lossy(&err);
+        let line = err.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("it failed");
+        return Err(line.to_string());
+    }
+    String::from_utf8(out).map(|s| s.replace("\r\n", "\n")).map_err(|_| "output isn't UTF-8".to_string())
+}
+
+const FORMAT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// One edit (char range, replacement) turning `old` into `new`, keeping the
+/// unchanged start and end so the cursor and scroll stay put.
+fn minimal_edit(old: &str, new: &str) -> Option<(std::ops::Range<usize>, String)> {
+    if old == new {
+        return None;
+    }
+    let (o, n): (Vec<char>, Vec<char>) = (old.chars().collect(), new.chars().collect());
+    let prefix = o.iter().zip(&n).take_while(|(a, b)| a == b).count();
+    let max_suffix = o.len().min(n.len()) - prefix;
+    let suffix = o.iter().rev().zip(n.iter().rev()).take(max_suffix).take_while(|(a, b)| a == b).count();
+    Some((prefix..o.len() - suffix, n[prefix..n.len() - suffix].iter().collect()))
 }
 
 /// Whether the server takes changed ranges rather than whole documents.
@@ -930,6 +1327,27 @@ mod tests {
         // UTF-16 offsets 15..22 cover "bé: i32".
         let (label, range) = signature_view(sig(lsp::ParameterLabel::LabelOffsets([15, 22]))).unwrap();
         assert_eq!(&label[range.unwrap()], "bé: i32");
+    }
+
+    #[test]
+    fn diagnostics_name_their_source_and_rule() {
+        let mut d = lsp::Diagnostic { message: "Unexpected var".into(), ..Default::default() };
+        assert_eq!(diagnostic_message(&d), "Unexpected var");
+        d.source = Some("eslint".into());
+        assert_eq!(diagnostic_message(&d), "Unexpected var (eslint)");
+        d.code = Some(lsp::NumberOrString::String("no-var".into()));
+        assert_eq!(diagnostic_message(&d), "Unexpected var (eslint: no-var)");
+        d.source = None;
+        d.code = Some(lsp::NumberOrString::Number(2304));
+        assert_eq!(diagnostic_message(&d), "Unexpected var (2304)");
+    }
+
+    #[test]
+    fn minimal_edit_keeps_the_unchanged_ends() {
+        assert_eq!(minimal_edit("a", "a"), None);
+        assert_eq!(minimal_edit("let x=1;\n", "let x = 1;\n"), Some((5..6, " = ".into())));
+        assert_eq!(minimal_edit("aaa", "aa"), Some((2..3, String::new())));
+        assert_eq!(minimal_edit("é1", "é12"), Some((2..2, "2".into())), "char offsets, not bytes");
     }
 
     #[test]

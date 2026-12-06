@@ -221,6 +221,7 @@
 "lsp.rename_failed" = "Přejmenování selhalo: {error}"
 "lsp.edit_skipped" = "Operace se soubory od jazykového serveru ({count}) nebyly použity (vytváření, přejmenování a mazání souborů zatím není podporováno)."
 "lsp.command_failed" = "Příkaz jazykového serveru selhal: {error}"
+"lsp.program_missing" = "{name} potřebuje {command}, který není nainstalován. {install}"
 
 "cmd.replace_in_files" = "Hledat: Nahradit v souborech"
 "search.replace_placeholder" = "Nahradit"
@@ -291,6 +292,8 @@
 "settings.editor.word_wrap.desc" = "Zalamovat dlouhé řádky na okraji editoru (Alt+Z)."
 "settings.editor.minimap" = "Minimapa"
 "settings.editor.minimap.desc" = "Zobrazit přehled kódu vedle posuvníku."
+"settings.editor.format_on_save" = "Formátovat při uložení"
+"settings.editor.format_on_save.desc" = "Před uložením soubor naformátovat formátovačem z modulu (např. Prettier) nebo jazykovým serverem."
 "settings.workbench.theme" = "Barevný motiv"
 "settings.workbench.theme.desc" = "Barvy rozhraní a editoru."
 "settings.workbench.language" = "Jazyk zobrazení"

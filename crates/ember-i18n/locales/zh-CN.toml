@@ -221,6 +221,7 @@
 "lsp.rename_failed" = "重命名失败：{error}"
 "lsp.edit_skipped" = "未应用语言服务器的 {count} 个文件操作（尚不支持创建、重命名或删除文件）。"
 "lsp.command_failed" = "语言服务器命令失败：{error}"
+"lsp.program_missing" = "{name} 需要 {command}，但尚未安装。{install}"
 
 "cmd.replace_in_files" = "搜索：在文件中替换"
 "search.replace_placeholder" = "替换"
@@ -291,6 +292,8 @@
 "settings.editor.word_wrap.desc" = "在编辑器边缘自动换行长行 (Alt+Z)。"
 "settings.editor.minimap" = "小地图"
 "settings.editor.minimap.desc" = "在滚动条旁显示代码概览。"
+"settings.editor.format_on_save" = "保存时格式化"
+"settings.editor.format_on_save.desc" = "保存前使用插件的格式化程序（如 Prettier）或语言服务器格式化文件。"
 "settings.workbench.theme" = "颜色主题"
 "settings.workbench.theme.desc" = "界面和编辑器的颜色。"
 "settings.workbench.language" = "显示语言"

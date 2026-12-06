@@ -221,6 +221,7 @@
 "lsp.rename_failed" = "Zmiana nazwy nie powiodła się: {error}"
 "lsp.edit_skipped" = "Nie zastosowano operacji na plikach od serwera języka ({count}) — tworzenie, zmiana nazwy i usuwanie plików nie są jeszcze obsługiwane."
 "lsp.command_failed" = "Polecenie serwera języka nie powiodło się: {error}"
+"lsp.program_missing" = "{name} wymaga programu {command}, który nie jest zainstalowany. {install}"
 
 "cmd.replace_in_files" = "Wyszukiwanie: Zamień w plikach"
 "search.replace_placeholder" = "Zamień"
@@ -291,6 +292,8 @@
 "settings.editor.word_wrap.desc" = "Zawijaj długie wiersze przy krawędzi edytora (Alt+Z)."
 "settings.editor.minimap" = "Minimapa"
 "settings.editor.minimap.desc" = "Pokazuj podgląd kodu obok paska przewijania."
+"settings.editor.format_on_save" = "Formatuj przy zapisie"
+"settings.editor.format_on_save.desc" = "Formatuj plik przed zapisem formaterem z wtyczki (np. Prettier) lub serwerem języka."
 "settings.workbench.theme" = "Motyw kolorów"
 "settings.workbench.theme.desc" = "Kolory interfejsu i edytora."
 "settings.workbench.language" = "Język interfejsu"

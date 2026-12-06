@@ -230,6 +230,10 @@ impl Workspace {
         let plugins = cx.new(|cx| PluginStore::new(plugins_dir, cx));
         let plugins_sub = cx.subscribe_in(&plugins, window, |this, store, ev: &PluginEvent, window, cx| match ev {
             PluginEvent::Notice(msg, is_error) => this.notify(msg.clone(), *is_error, cx),
+            PluginEvent::ContributionsChanged => {
+                let (servers, formatters) = this.plugins.read(cx).contributions();
+                this.lsp.update(cx, |l, cx| l.set_plugin_contributions(servers, formatters, cx));
+            }
             PluginEvent::OpenTerminal { title, program, args } => {
                 this.open_plugin_terminal(&title.clone(), &program.clone(), &args.clone(), window, cx)
             }
@@ -762,6 +766,10 @@ impl Workspace {
                         this.edit_breakpoint(path, *line + 1, window, cx);
                     }
                 }
+                EditorEvent::FormatAndSave => {
+                    let editor = editor.clone();
+                    this.lsp.update(cx, |l, cx| l.format_and_save(editor, cx));
+                }
                 EditorEvent::Edited
                 | EditorEvent::Hover(_)
                 | EditorEvent::GoToDefinition(_)
@@ -993,6 +1001,11 @@ impl Workspace {
 
     fn on_git_refresh(&mut self, _: &GitRefresh, _: &mut Window, cx: &mut Context<Self>) {
         self.git.update(cx, |g, cx| g.refresh(cx));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn lsp_for_test(&self) -> Entity<LspStore> {
+        self.lsp.clone()
     }
 
     #[cfg(test)]

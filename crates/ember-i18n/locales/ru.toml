@@ -221,6 +221,7 @@
 "lsp.rename_failed" = "Не удалось переименовать: {error}"
 "lsp.edit_skipped" = "Операции с файлами от языкового сервера ({count}) не применены (создание, переименование и удаление файлов пока не поддерживаются)."
 "lsp.command_failed" = "Команда языкового сервера завершилась ошибкой: {error}"
+"lsp.program_missing" = "{name} требуется {command}, но он не установлен. {install}"
 
 "cmd.replace_in_files" = "Поиск: Заменить в файлах"
 "search.replace_placeholder" = "Заменить"
@@ -291,6 +292,8 @@
 "settings.editor.word_wrap.desc" = "Переносить длинные строки у края редактора (Alt+Z)."
 "settings.editor.minimap" = "Миникарта"
 "settings.editor.minimap.desc" = "Показывать обзор кода рядом с полосой прокрутки."
+"settings.editor.format_on_save" = "Форматировать при сохранении"
+"settings.editor.format_on_save.desc" = "Форматировать файл перед сохранением средством из плагина (например, Prettier) или языковым сервером."
 "settings.workbench.theme" = "Цветовая тема"
 "settings.workbench.theme.desc" = "Цвета интерфейса и редактора."
 "settings.workbench.language" = "Язык интерфейса"

@@ -221,6 +221,7 @@
 "lsp.rename_failed" = "Échec du renommage : {error}"
 "lsp.edit_skipped" = "{count} opération(s) sur des fichiers du serveur de langage n'ont pas été appliquées (la création, le renommage ou la suppression de fichiers n'est pas encore pris en charge)."
 "lsp.command_failed" = "La commande du serveur de langage a échoué : {error}"
+"lsp.program_missing" = "{name} a besoin de {command}, qui n'est pas installé. {install}"
 
 "cmd.replace_in_files" = "Rechercher : Remplacer dans les fichiers"
 "search.replace_placeholder" = "Remplacer"
@@ -291,6 +292,8 @@
 "settings.editor.word_wrap.desc" = "Couper les lignes longues au bord de l'éditeur (Alt+Z)."
 "settings.editor.minimap" = "Minimap"
 "settings.editor.minimap.desc" = "Afficher un aperçu du code à côté de la barre de défilement."
+"settings.editor.format_on_save" = "Formater à l'enregistrement"
+"settings.editor.format_on_save.desc" = "Formater le fichier avant de l'enregistrer, avec le formateur d'un plugin (comme Prettier) ou le serveur de langage."
 "settings.workbench.theme" = "Thème de couleur"
 "settings.workbench.theme.desc" = "Couleurs de l'interface et de l'éditeur."
 "settings.workbench.language" = "Langue d'affichage"

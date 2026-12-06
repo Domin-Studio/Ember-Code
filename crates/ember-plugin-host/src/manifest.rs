@@ -115,7 +115,44 @@ pub struct Engines {
     pub plugin_api: String,
 }
 
+/// A language server the plugin brings (`[[language_servers]]`). Ember Code
+/// runs it; the plugin needs `process:<command>`.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LanguageServerSpec {
+    pub name: String,
+    /// A program name looked up in the project's node_modules/.bin, then PATH.
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    pub languages: Vec<String>,
+    /// Runs next to the language's main server (a linter) instead of replacing it.
+    #[serde(default)]
+    pub additional: bool,
+    /// Answers to the server's `workspace/configuration` requests.
+    #[serde(default)]
+    pub configuration: Option<toml::Table>,
+    /// How to install the program, shown when it's missing.
+    #[serde(default)]
+    pub install: String,
+}
+
+/// A formatter program the plugin brings (`[[formatters]]`): the document on
+/// stdin, the formatted text on stdout. Needs `process:<command>`.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FormatterSpec {
+    pub name: String,
+    pub command: String,
+    /// `${file}` is replaced with the document's path.
+    #[serde(default)]
+    pub args: Vec<String>,
+    pub languages: Vec<String>,
+    #[serde(default)]
+    pub install: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct Manifest {
     pub manifest_version: u32,
     pub id: String,
@@ -131,6 +168,10 @@ pub struct Manifest {
     pub permissions: Vec<String>,
     #[serde(default)]
     pub settings: Vec<SettingSpec>,
+    #[serde(default)]
+    pub language_servers: Vec<LanguageServerSpec>,
+    #[serde(default)]
+    pub formatters: Vec<FormatterSpec>,
 }
 
 impl Manifest {
@@ -179,6 +220,26 @@ impl Manifest {
             s.validate()?;
             if self.settings[..i].iter().any(|o| o.key == s.key) {
                 return Err(format!("setting {} is declared twice", s.key));
+            }
+        }
+        // Every program a plugin brings must be a bare name it asked to run.
+        let programs = self
+            .language_servers
+            .iter()
+            .map(|s| (&s.name, &s.command, &s.languages))
+            .chain(self.formatters.iter().map(|f| (&f.name, &f.command, &f.languages)));
+        for (name, command, languages) in programs {
+            let bare = !command.is_empty()
+                && command.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+                && !command.starts_with('.');
+            if !bare {
+                return Err(format!("{name}: command \"{command}\" must be a program name, not a path"));
+            }
+            if !self.permissions.iter().any(|p| p.strip_prefix("process:") == Some(command.as_str())) {
+                return Err(format!("{name} runs {command}, so the plugin needs the permission \"process:{command}\""));
+            }
+            if name.trim().is_empty() || languages.is_empty() {
+                return Err(format!("{command}: a name and at least one language are required"));
             }
         }
         Ok(())
@@ -239,6 +300,24 @@ categories = ["other"]
 ember = ">=0.1.0"
 plugin_api = "0.1"
 "#;
+
+    #[test]
+    fn programs_need_a_process_permission() {
+        let base = GOOD.replace(
+            "permissions = [\"workspace.read\", \"net:api.example.com\"]",
+            "permissions = [\"process:eslint-ls\"]",
+        );
+        let server = "[[language_servers]]\nname = \"ESLint\"\ncommand = \"eslint-ls\"\nargs = [\"--stdio\"]\nlanguages = [\"javascript\"]\nadditional = true\n[language_servers.configuration]\nvalidate = \"on\"\n";
+        let m = Manifest::parse(&format!("{base}\n{server}")).unwrap();
+        assert_eq!(m.language_servers[0].configuration.as_ref().unwrap()["validate"].as_str(), Some("on"));
+        assert!(m.language_servers[0].additional);
+
+        let other = "[[formatters]]\nname = \"P\"\ncommand = \"prettier\"\nlanguages = [\"css\"]\n";
+        let e = Manifest::parse(&format!("{base}\n{other}")).unwrap_err();
+        assert!(e.contains("process:prettier"), "{e}");
+        let path = "[[formatters]]\nname = \"P\"\ncommand = \"../evil\"\nlanguages = [\"css\"]\n";
+        assert!(Manifest::parse(&format!("{base}\n{path}")).unwrap_err().contains("not a path"));
+    }
 
     #[test]
     fn settings_are_checked_and_defaults_apply() {

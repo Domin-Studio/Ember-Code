@@ -221,6 +221,7 @@
 "lsp.rename_failed" = "Yeniden adlandırma başarısız: {error}"
 "lsp.edit_skipped" = "Dil sunucusundan gelen {count} dosya işlemi uygulanmadı (dosya oluşturma, yeniden adlandırma veya silme henüz desteklenmiyor)."
 "lsp.command_failed" = "Dil sunucusu komutu başarısız oldu: {error}"
+"lsp.program_missing" = "{name} için {command} gerekli, ancak yüklü değil. {install}"
 
 "cmd.replace_in_files" = "Ara: Dosyalarda Değiştir"
 "search.replace_placeholder" = "Değiştir"
@@ -291,6 +292,8 @@
 "settings.editor.word_wrap.desc" = "Uzun satırları düzenleyici kenarında kaydır (Alt+Z)."
 "settings.editor.minimap" = "Mini harita"
 "settings.editor.minimap.desc" = "Kaydırma çubuğunun yanında kod özetini göster."
+"settings.editor.format_on_save" = "Kaydederken biçimlendir"
+"settings.editor.format_on_save.desc" = "Dosyayı kaydetmeden önce bir eklentinin biçimlendiricisiyle (Prettier gibi) veya dil sunucusuyla biçimlendir."
 "settings.workbench.theme" = "Renk teması"
 "settings.workbench.theme.desc" = "Arayüzün ve düzenleyicinin renkleri."
 "settings.workbench.language" = "Görüntüleme dili"
