@@ -14,6 +14,8 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 - Minimap (`editor.minimap`, on by default; *View: Toggle Minimap*): the file in miniature with syntax
   colours beside the scrollbar, scrolling in proportion for long files; click or drag the slider to
   move. Its blocks are cached per text version, so idle repaints (cursor blink) don't recompute them.
+- Tooltips with shortcut hints on the activity bar, explorer header buttons and tab close buttons
+  (one shared, animated tooltip style). *View: Explorer* (`Ctrl+Shift+E`).
 - Scrollbar: drag the thumb or click the track (dragging continues outside the editor); it widens on
   hover. An overview ruler along it marks Git changes, errors and warnings, search matches and the
   cursor across the whole file.
@@ -74,3 +76,8 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
   Ember Code asks before a plugin first runs (and when its permissions change). Plugins can add
   palette commands, show status-bar text, notify, and read files in the open folder. *Plugins:
   Install from Folder…*, *Show Running Plugins*, *Open Plugins Folder*. Example: `sdk/examples/word-count`.
+
+### Fixed
+- Keyboard shortcuts stopped working after *Source Control* (`Ctrl+Shift+G`) was opened without a Git
+  repository, or the explorer was focused without an open folder: focus went to a panel that wasn't
+  shown. Hiding the sidebar while it has focus now moves focus to the editor.
