@@ -1070,6 +1070,70 @@ fn a_plugin_language_server_runs_next_to_the_main_one(cx: &mut TestAppContext) {
     wait_until(cx, |cx| messages(cx) == ["rust-analyzer says hi"]);
 }
 
+#[test]
+fn icon_themes_match_names_then_longest_extension() {
+    use crate::ui_kit::IconTheme;
+    let mut spec = ember_plugin_host::IconThemeSpec { name: "T".into(), ..Default::default() };
+    spec.file = Some("file.svg".into());
+    spec.folder = Some("folder.svg".into());
+    spec.folder_open = Some("folder-open.svg".into());
+    spec.extensions = [("ts", "ts.svg"), ("d.ts", "dts.svg")].map(|(k, v)| (k.into(), v.into())).into();
+    spec.file_names = [("Package.json", "pkg.svg")].map(|(k, v)| (k.into(), v.into())).into();
+    spec.folder_names = [("src", "src.svg")].map(|(k, v)| (k.into(), v.into())).into();
+    let t = IconTheme::new("/t".into(), spec);
+    let name = |p: Option<std::path::PathBuf>| p.unwrap().file_name().unwrap().to_string_lossy().into_owned();
+    assert_eq!(name(t.file("main.ts")), "ts.svg");
+    assert_eq!(name(t.file("types.d.ts")), "dts.svg", "the longest extension wins");
+    assert_eq!(name(t.file("PACKAGE.JSON")), "pkg.svg", "names match case-insensitively");
+    assert_eq!(name(t.file("notes.xyz")), "file.svg");
+    assert_eq!(name(t.folder("SRC", false)), "src.svg");
+    assert_eq!(name(t.folder("src", true)), "src.svg", "open falls back to the closed icon");
+    assert_eq!(name(t.folder("other", true)), "folder-open.svg");
+}
+
+#[gpui::test]
+fn an_icon_theme_plugin_is_picked_in_settings(cx: &mut TestAppContext) {
+    init(cx);
+    let plugins = tempfile::tempdir().unwrap();
+    data_plugin(
+        plugins.path(),
+        "acme.icons",
+        "[icon_theme]
+name = \"Acme Icons\"
+file = \"icons/file.svg\"
+[icon_theme.extensions]
+rs = \"icons/rust.svg\"
+",
+    );
+    let icons = plugins.path().join("acme.icons/icons");
+    std::fs::create_dir_all(&icons).unwrap();
+    for f in ["file.svg", "rust.svg"] {
+        std::fs::write(icons.join(f), "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 16 16\"/>").unwrap();
+    }
+    crate::workspace::TEST_PLUGINS_DIR.with(|d| *d.borrow_mut() = Some(plugins.path().to_path_buf()));
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    wait_until(cx, |cx| cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Allow");
+    let store = ws.read_with(cx, |ws, _| ws.plugins_for_test());
+    wait_until(cx, |cx| !store.read_with(cx, |s, _| s.icon_themes()).is_empty());
+    assert_eq!(store.read_with(cx, |s, _| s.icon_themes()), [("acme.icons".to_string(), "Acme Icons".to_string())]);
+    assert_eq!(crate::ui_kit::themed_file_icon_for_test("main.rs"), None, "built-in icons until it's picked");
+
+    // Picking it in the Settings page applies it at once.
+    cx.update(|window, cx| window.focus(&ws.focus_handle(cx)));
+    cx.simulate_keystrokes("ctrl-,");
+    let page = ws.read_with(cx, |ws, _| ws.settings_page_for_test()).unwrap();
+    cx.update(|_, cx| page.update(cx, |p, cx| p.set_choice_for_test("workbench", "icon_theme", "acme.icons", cx)));
+    cx.run_until_parked();
+    assert_eq!(crate::ui_kit::themed_file_icon_for_test("main.rs"), Some(icons.join("rust.svg")));
+    assert_eq!(crate::ui_kit::themed_file_icon_for_test("x.txt"), Some(icons.join("file.svg")));
+
+    // Uninstalling the plugin goes back to the built-in icons.
+    cx.update(|_, cx| store.update(cx, |s, cx| s.uninstall("acme.icons", cx)));
+    cx.run_until_parked();
+    assert_eq!(crate::ui_kit::themed_file_icon_for_test("main.rs"), None);
+}
+
 #[gpui::test]
 fn a_plugin_formatter_formats_on_save(cx: &mut TestAppContext) {
     init(cx);
@@ -1464,7 +1528,7 @@ fn settings_page_changes_apply_at_once(cx: &mut TestAppContext) {
     cx.update(|window, cx| window.focus(&ws.focus_handle(cx)));
     cx.simulate_keystrokes("ctrl-,");
     let page = ws.read_with(cx, |ws, _| ws.settings_page_for_test()).expect("settings tab is shown");
-    assert_eq!(page.read_with(cx, |p, cx| p.visible_for_test(cx)), 26);
+    assert_eq!(page.read_with(cx, |p, cx| p.visible_for_test(cx)), 27);
 
     // Search narrows the list (labels, descriptions and keys).
     cx.update(|_, cx| page.update(cx, |p, cx| p.set_search_for_test("minimap", cx)));
@@ -1534,7 +1598,7 @@ fn plugin_settings_appear_in_the_settings_page_and_restart_the_plugin(cx: &mut T
     cx.update(|window, cx| window.focus(&ws.focus_handle(cx)));
     cx.simulate_keystrokes("ctrl-,");
     let page = ws.read_with(cx, |ws, _| ws.settings_page_for_test()).expect("settings tab is shown");
-    assert_eq!(page.read_with(cx, |p, cx| p.visible_for_test(cx)), 26 + 3);
+    assert_eq!(page.read_with(cx, |p, cx| p.visible_for_test(cx)), 27 + 3);
     cx.update(|_, cx| page.update(cx, |p, cx| p.set_search_for_test("word count", cx)));
     assert_eq!(page.read_with(cx, |p, cx| p.visible_for_test(cx)), 3, "the plugin's name finds its settings");
 

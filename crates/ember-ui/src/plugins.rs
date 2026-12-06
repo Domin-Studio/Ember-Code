@@ -172,8 +172,9 @@ impl PluginStore {
             cx.notify();
             return;
         }
-        let has_contributions =
-            !installed.manifest.language_servers.is_empty() || !installed.manifest.formatters.is_empty();
+        let has_contributions = !installed.manifest.language_servers.is_empty()
+            || !installed.manifest.formatters.is_empty()
+            || installed.manifest.icon_theme.is_some();
         let Some(host) = self.host() else { return };
         let config = config_for(&installed.manifest, cx);
         self.started_with.insert(installed.manifest.id.clone(), config.clone());
@@ -354,6 +355,26 @@ impl PluginStore {
             .collect()
     }
 
+    fn is_enabled(&self, id: &str) -> bool {
+        self.active_data.contains(id)
+            || self.plugins.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|p| p.manifest.id == id)
+    }
+
+    /// Icon themes of enabled plugins: (plugin id, theme name).
+    pub fn icon_themes(&self) -> Vec<(String, String)> {
+        self.installed
+            .values()
+            .filter(|(_, m)| self.is_enabled(&m.id))
+            .filter_map(|(_, m)| m.icon_theme.as_ref().map(|t| (m.id.clone(), t.name.clone())))
+            .collect()
+    }
+
+    /// The icon theme of an enabled plugin, with the folder its files are in.
+    pub fn icon_theme(&self, id: &str) -> Option<crate::ui_kit::IconTheme> {
+        let (dir, m) = self.installed.get(id).filter(|_| self.is_enabled(id))?;
+        Some(crate::ui_kit::IconTheme::new(dir.clone(), m.icon_theme.clone()?))
+    }
+
     /// Language servers and formatters of enabled plugins, for the LSP store.
     pub fn contributions(&self) -> (Vec<ember_lsp::ServerConfig>, Vec<crate::lsp::FormatterConfig>) {
         let running: HashSet<String> =
@@ -428,8 +449,10 @@ impl PluginStore {
         }
         self.presences.remove(id);
         self.started_with.remove(id);
-        let had_contributions =
-            self.installed.get(id).is_some_and(|(_, m)| !m.language_servers.is_empty() || !m.formatters.is_empty());
+        let had_contributions = self
+            .installed
+            .get(id)
+            .is_some_and(|(_, m)| !m.language_servers.is_empty() || !m.formatters.is_empty() || m.icon_theme.is_some());
         self.active_data.remove(id);
         if had_contributions {
             cx.emit(PluginEvent::ContributionsChanged);

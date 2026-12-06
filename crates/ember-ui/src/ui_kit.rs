@@ -4,7 +4,7 @@
 use crate::theme::{ActiveTheme, c};
 use gpui::{
     Animation, AnimationExt, AnyView, App, AppContext, Context, ElementId, IntoElement, ParentElement, Render,
-    SharedString, Styled, Svg, Window, div, ease_out_quint, px, svg,
+    SharedString, Styled, Window, div, ease_out_quint, px, svg,
 };
 use std::path::Path;
 use std::time::Duration;
@@ -53,9 +53,98 @@ pub fn file_color(name: &str) -> u32 {
     }
 }
 
-/// A file icon tinted with its type's colour.
-pub fn file_icon(name: &str, size: f32) -> Svg {
-    svg().path("icons/file.svg").size(px(size)).flex_none().text_color(gpui::rgb(file_color(name)))
+/// The file icon theme in use (from a plugin), if any.
+pub struct IconTheme {
+    dir: std::path::PathBuf,
+    spec: ember_plugin_host::IconThemeSpec,
+    /// Lower-cased keys, for case-insensitive matching.
+    file_names: std::collections::HashMap<String, String>,
+    folder_names: std::collections::HashMap<String, String>,
+    folder_names_open: std::collections::HashMap<String, String>,
+    extensions: std::collections::HashMap<String, String>,
+}
+
+impl IconTheme {
+    pub fn new(dir: std::path::PathBuf, spec: ember_plugin_host::IconThemeSpec) -> Self {
+        let lower = |m: &std::collections::BTreeMap<String, String>| {
+            m.iter().map(|(k, v)| (k.to_lowercase(), v.clone())).collect()
+        };
+        Self {
+            file_names: lower(&spec.file_names),
+            folder_names: lower(&spec.folder_names),
+            folder_names_open: lower(&spec.folder_names_open),
+            extensions: lower(&spec.extensions),
+            dir,
+            spec,
+        }
+    }
+
+    /// The icon for a file: its exact name, then its longest extension
+    /// (`app.test.ts` tries `test.ts`, then `ts`), then the default.
+    pub fn file(&self, name: &str) -> Option<std::path::PathBuf> {
+        let lower = name.to_lowercase();
+        let by_name = self.file_names.get(&lower);
+        let by_ext =
+            || lower.char_indices().filter(|(_, c)| *c == '.').find_map(|(i, _)| self.extensions.get(&lower[i + 1..]));
+        by_name.or_else(by_ext).or(self.spec.file.as_ref()).map(|f| self.dir.join(f))
+    }
+
+    pub fn folder(&self, name: &str, open: bool) -> Option<std::path::PathBuf> {
+        let lower = name.to_lowercase();
+        let named = if open {
+            self.folder_names_open.get(&lower).or_else(|| self.folder_names.get(&lower))
+        } else {
+            self.folder_names.get(&lower)
+        };
+        let default =
+            if open { self.spec.folder_open.as_ref().or(self.spec.folder.as_ref()) } else { self.spec.folder.as_ref() };
+        named.or(default).map(|f| self.dir.join(f))
+    }
+}
+
+thread_local! {
+    static ICON_THEME: std::cell::RefCell<Option<std::rc::Rc<IconTheme>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Switches the file icon theme (None: the built-in icons).
+pub fn set_icon_theme(theme: Option<IconTheme>) {
+    ICON_THEME.with(|t| *t.borrow_mut() = theme.map(std::rc::Rc::new));
+}
+
+fn icon_theme() -> Option<std::rc::Rc<IconTheme>> {
+    ICON_THEME.with(|t| t.borrow().clone())
+}
+
+/// The themed icon a file would get (None: the built-in icon).
+#[cfg(test)]
+pub(crate) fn themed_file_icon_for_test(name: &str) -> Option<std::path::PathBuf> {
+    icon_theme().and_then(|t| t.file(name))
+}
+
+fn themed_icon(path: std::path::PathBuf, size: f32) -> gpui::AnyElement {
+    // Theme icons leave a margin inside their 16-unit box; draw them a little larger.
+    gpui::img(path).size(px(size + 2.)).m(px(-1.)).flex_none().into_any_element()
+}
+
+/// A file's icon: from the icon theme, else the built-in icon tinted with its type's colour.
+pub fn file_icon(name: &str, size: f32) -> gpui::AnyElement {
+    if let Some(path) = icon_theme().and_then(|t| t.file(name)) {
+        return themed_icon(path, size);
+    }
+    svg().path("icons/file.svg").size(px(size)).flex_none().text_color(gpui::rgb(file_color(name))).into_any_element()
+}
+
+/// A folder's icon: from the icon theme, else the built-in one in `color`.
+pub fn folder_icon(name: &str, open: bool, size: f32, color: gpui::Rgba) -> gpui::AnyElement {
+    if let Some(path) = icon_theme().and_then(|t| t.folder(name, open)) {
+        return themed_icon(path, size);
+    }
+    svg()
+        .path(if open { "icons/folder-open.svg" } else { "icons/folder.svg" })
+        .size(px(size))
+        .flex_none()
+        .text_color(color)
+        .into_any_element()
 }
 
 /// Fades an element in while it slides up a few pixels — the entrance used

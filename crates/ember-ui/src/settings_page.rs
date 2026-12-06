@@ -64,6 +64,7 @@ const SPECS: &[Spec] = &[
     spec("editor", "format_on_save", Kind::Bool),
     spec("workbench", "theme", Kind::Choice),
     spec("workbench", "language", Kind::Choice),
+    spec("workbench", "icon_theme", Kind::Choice),
     spec("workbench", "ui_font_size", num(10., 20., 1.)),
     spec("workbench", "sidebar_visible", Kind::Bool),
     spec("workbench", "sidebar_width", num(160., 600., 10.)),
@@ -322,6 +323,14 @@ impl SettingsPage {
         }
     }
 
+    /// Picks a value of a choice setting as clicking it in the list would.
+    #[cfg(test)]
+    pub(crate) fn set_choice_for_test(&mut self, section: &str, field: &str, value: &str, cx: &mut Context<Self>) {
+        let s = SPECS.iter().find(|s| s.section == section && s.field == field).expect("a setting");
+        assert!(self.choices(s, cx).iter().any(|(v, _)| v == value), "{value} isn't offered");
+        self.set(s.section, s.field, toml::Value::String(value.to_string()), true, cx);
+    }
+
     #[cfg(test)]
     pub(crate) fn plugin_input_for_test(&self, id: &str, key: &str) -> Option<Entity<TextInput>> {
         self.plugin_texts.get(&(id.to_string(), key.to_string())).cloned()
@@ -354,8 +363,13 @@ impl SettingsPage {
     }
 
     /// Options of a choice setting: (value, label).
-    fn choices(s: &Spec) -> Vec<(String, String)> {
+    fn choices(&self, s: &Spec, cx: &App) -> Vec<(String, String)> {
         match (s.section, s.field) {
+            ("workbench", "icon_theme") => {
+                std::iter::once((String::new(), t("settings.icon_theme.builtin").to_string()))
+                    .chain(self.plugins.iter().flat_map(|p| p.read(cx).icon_themes()))
+                    .collect()
+            }
             ("workbench", "theme") => {
                 ember_theme::builtin_themes().into_iter().map(|t| (t.name.clone(), t.name)).collect()
             }
@@ -449,7 +463,7 @@ impl SettingsPage {
             }
             Kind::Choice => {
                 let current = value.as_str().unwrap_or_default().to_string();
-                let options = Self::choices(s);
+                let options = self.choices(s, cx);
                 let label = options.iter().find(|(v, _)| *v == current).map_or(current.clone(), |(_, l)| l.clone());
                 let open = self.open_choice == Some((s.section, s.field));
                 div()

@@ -11,8 +11,8 @@ mod manifest;
 pub mod package;
 
 pub use manifest::{
-    Engines, FormatterSpec, LanguageServerSpec, Manifest, PLUGIN_API, SUPPORTED_APIS, SettingKind, SettingSpec,
-    SettingValue,
+    Engines, FormatterSpec, IconThemeSpec, LanguageServerSpec, Manifest, PLUGIN_API, SUPPORTED_APIS, SettingKind,
+    SettingSpec, SettingValue,
 };
 
 use anyhow::{Context as _, Result, anyhow};
@@ -350,16 +350,9 @@ pub fn discover(plugins_dir: &Path) -> Vec<Result<Installed, String>> {
 
 /// Copies a plugin folder into `plugins_dir/<id>` after validating it.
 pub fn install_from_folder(host: &Host, src: &Path, plugins_dir: &Path) -> Result<Installed> {
-    let text = std::fs::read_to_string(src.join("plugin.toml")).context("no plugin.toml in that folder")?;
-    let manifest = Manifest::parse(&text).map_err(|e| anyhow!(e))?;
-    let entry = manifest.entry.clone().ok_or_else(|| anyhow!("the plugin has no entry .wasm"))?;
-    let wasm = std::fs::read(src.join(&entry)).with_context(|| format!("missing {entry}"))?;
-    host.check(&wasm)?; // reject anything that isn't a valid plugin before copying
-    let dest = plugins_dir.join(&manifest.id);
-    std::fs::create_dir_all(&dest)?;
-    std::fs::write(dest.join("plugin.toml"), text)?;
-    std::fs::write(dest.join(&entry), wasm)?;
-    Ok(Installed { dir: dest, manifest })
+    // The same files and checks as a package: manifest, entry, icons, extras.
+    let (_, bytes) = package::pack(src)?;
+    install_package(host, &bytes, plugins_dir)
 }
 
 /// Public keys (base64 ed25519) whose signatures mark a registry package as

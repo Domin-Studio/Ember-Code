@@ -72,7 +72,7 @@ impl Render for DraggedEntry {
             .text_color(c(ui.text))
             .map(|d| {
                 if self.is_dir {
-                    d.child(svg().path("icons/folder.svg").size(px(14.)).text_color(c(ui.accent)))
+                    d.child(crate::ui_kit::folder_icon(&self.name, false, 14., c(ui.accent)))
                 } else {
                     d.child(crate::ui_kit::file_icon(&self.name, 14.))
                 }
@@ -698,11 +698,6 @@ impl Explorer {
         let row = &self.rows[row_ix];
         let renaming = matches!(slot, Some(EditSlot::Replace(r)) if r == row_ix);
         let selected = self.selected.as_ref() == Some(&row.entry.path);
-        let icon = match (row.entry.is_dir, row.expanded) {
-            (true, true) => "icons/folder-open.svg",
-            (true, false) => "icons/folder.svg",
-            _ => "icons/file.svg",
-        };
         let change = self.git.as_ref().and_then(|(g, _)| g.read(cx).change_for(&row.entry.path, row.entry.is_dir));
         let text_color = match change {
             _ if row.entry.is_ignored => ui.text_disabled,
@@ -756,7 +751,7 @@ impl Explorer {
             }))
             .map(|d| {
                 if row.entry.is_dir {
-                    d.child(svg().path(icon).size(px(14.)).flex_none().text_color(c(ui.accent)))
+                    d.child(crate::ui_kit::folder_icon(&row.entry.name, row.expanded, 14., c(ui.accent)))
                 } else {
                     d.child(crate::ui_kit::file_icon(&row.entry.name, 14.))
                 }
