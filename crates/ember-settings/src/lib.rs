@@ -23,6 +23,8 @@ pub struct EditorSettings {
     pub smooth_caret: bool,
     /// Highlight other occurrences of the word or selection under the cursor.
     pub occurrence_highlight: bool,
+    /// Show who last changed the cursor's line (git blame) after its end.
+    pub inline_blame: bool,
     pub word_wrap: bool,
     pub minimap: bool,
 }
@@ -40,6 +42,7 @@ impl Default for EditorSettings {
             cursor_blink: true,
             smooth_caret: true,
             occurrence_highlight: true,
+            inline_blame: true,
             word_wrap: false,
             minimap: true,
         }

@@ -35,7 +35,8 @@ Each milestone ships as reviewed pull requests. Nothing is called "supported" un
 - ✅ Integrated terminal: ConPTY / pty via `alacritty_terminal`, 256 colours + true colour, profiles for PowerShell 7, Windows PowerShell, Command Prompt, Git Bash, WSL, `$SHELL`; tabs, selection, copy/paste (bracketed), scrollback
 - ⏳ Terminal: split panes, mouse reporting for full-screen apps, links, search in output
 - ✅ Git: status (explorer badges, status-bar branch ↑↓), Source Control panel (stage, unstage, discard with confirmation, commit / commit all), gutter change markers vs HEAD, switch branch, fetch / pull (fast-forward only) / push
-- ⏳ Git: side-by-side diff view, history/blame, merge-conflict UI, multi-line commit messages, stash
+- ✅ Git: inline diff view (HEAD vs working tree), inline blame for the cursor line, stash / pop
+- ⏳ Git: side-by-side diff, file history, merge-conflict UI, multi-line commit messages
 - ✅ Project search (Ctrl+Shift+F): parallel, gitignore-aware, regex / case / whole word, streamed results
 - ✅ Project-wide replace (confirmed; open files in-editor, others atomically on disk), include/exclude globs
 - ✅ tree-sitter highlighting with incremental parsing: Rust, Python, JS/JSX, TS/TSX, JSON, TOML, C, C++, C#, Java, Go, Shell, HTML, CSS, YAML

@@ -34,6 +34,8 @@ pub struct EditorState {
     history: History,
     pub tab_size: usize,
     pub insert_spaces: bool,
+    /// Refuses every change to the text (diff views and other generated documents).
+    pub read_only: bool,
     /// Version of the buffer when last saved, for dirty tracking.
     saved_version: u64,
     /// Soft wrap width in columns (None: no wrapping) and the row map for it,
@@ -86,6 +88,7 @@ impl EditorState {
             history: History::default(),
             tab_size: 4,
             insert_spaces: true,
+            read_only: false,
             saved_version,
             wrap_cols: None,
             wrap: None,
@@ -281,6 +284,9 @@ impl EditorState {
     /// Replaces each range with its text as **one** undo step (Replace All).
     /// Selections are mapped through the change. Returns how many ranges were replaced.
     pub fn replace_ranges(&mut self, replacements: Vec<(Range<usize>, String)>) -> usize {
+        if self.read_only {
+            return 0;
+        }
         let count = replacements.len();
         let edits = replacements.into_iter().map(|(r, t)| Edit::replace(r, t)).collect();
         let Ok(tx) = Transaction::new(edits) else { return 0 };
@@ -326,6 +332,9 @@ impl EditorState {
         kind: EditKind,
         mut f: impl FnMut(&Self, &Selection) -> Option<(Range<usize>, String, usize)>,
     ) {
+        if self.read_only {
+            return;
+        }
         let mut edits = Vec::new();
         let mut carets = Vec::new();
         for sel in self.selections.iter() {
@@ -464,6 +473,9 @@ impl EditorState {
     /// Applies edits and maps existing selections through them (instead of
     /// collapsing to cursors). Used by line-wise operations.
     fn apply_keeping_selections(&mut self, edits: Vec<Edit>) {
+        if self.read_only {
+            return;
+        }
         let Ok(tx) = Transaction::new(edits) else { return };
         if tx.is_empty() {
             return;
@@ -627,6 +639,9 @@ impl EditorState {
     // ---------------------------------------------------------------- history
 
     pub fn undo(&mut self) -> bool {
+        if self.read_only {
+            return false;
+        }
         match self.history.undo(&mut self.buffer) {
             Some(sel) => {
                 self.selections = sel;
@@ -637,6 +652,9 @@ impl EditorState {
     }
 
     pub fn redo(&mut self) -> bool {
+        if self.read_only {
+            return false;
+        }
         match self.history.redo(&mut self.buffer) {
             Some(sel) => {
                 self.selections = sel;
@@ -1247,5 +1265,29 @@ mod wrap_tests {
         ed.sync_wrap();
         assert_eq!(ed.visual_rows(), 1);
         assert_eq!(ed.row_to_line(0), (0, 0));
+    }
+}
+
+#[cfg(test)]
+mod read_only_tests {
+    use super::EditorState;
+
+    #[test]
+    fn read_only_text_never_changes() {
+        let mut ed = EditorState::from_text("fixed\ntext");
+        ed.read_only = true;
+        ed.insert_text("x");
+        ed.newline();
+        ed.backspace();
+        ed.indent();
+        ed.toggle_line_comment("//");
+        ed.paste("pasted");
+        let _ = ed.cut();
+        assert_eq!(ed.replace_ranges(vec![(0..5, "y".into())]), 0);
+        assert!(!ed.undo());
+        assert_eq!(ed.buffer.text(), "fixed\ntext");
+        assert!(!ed.is_dirty());
+        ed.select_all();
+        assert_eq!(ed.copy(), vec!["fixed\ntext".to_string()], "copying still works");
     }
 }

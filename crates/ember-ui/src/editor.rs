@@ -41,6 +41,18 @@ pub enum EditorEvent {
     /// Code actions for the current selection.
     CodeActions,
     SignatureHelp(usize),
+    /// The cursor moved to another line, or the text changed (0-based line).
+    CursorMoved(usize),
+}
+
+/// A generated inline diff shown in a read-only editor.
+struct DiffDecor {
+    /// The file it compares, and the tab title.
+    of: PathBuf,
+    title: String,
+    kinds: Vec<ember_git::RowKind>,
+    /// Gutter text per line: old and new line numbers and a +/- sign.
+    gutter: Vec<String>,
 }
 
 impl EventEmitter<EditorEvent> for Editor {}
@@ -83,6 +95,11 @@ pub struct Editor {
     completion_triggers: Vec<String>,
     signature: Option<lsp::SignatureView>,
     signature_triggers: Vec<String>,
+    diff: Option<DiffDecor>,
+    /// Faded text after the end of a line (inline blame): line, text.
+    annotation: Option<(usize, String)>,
+    /// Cursor line and buffer version last reported with `CursorMoved`.
+    cursor_reported: (usize, u64),
     /// Scrollbar drag in progress: how far below the thumb's top it was grabbed.
     scrollbar_grab: Option<f32>,
     /// The drag above is on the minimap slider rather than the scrollbar.
@@ -386,6 +403,9 @@ impl Editor {
             completion_triggers: Vec::new(),
             signature: None,
             signature_triggers: Vec::new(),
+            diff: None,
+            annotation: None,
+            cursor_reported: (usize::MAX, 0),
             scrollbar_grab: None,
             drag_minimap: false,
             minimap_cache: None,
@@ -574,7 +594,58 @@ impl Editor {
         self.language
     }
 
+    /// A read-only inline diff of `of` (removed and added lines interleaved).
+    pub fn new_diff(of: PathBuf, title: String, rows: Vec<ember_git::DiffRow>, cx: &mut Context<Self>) -> Self {
+        let text = rows.iter().map(|r| r.text.as_str()).collect::<Vec<_>>().join("\n");
+        // Built with the path so the language (and highlighting) matches the file.
+        let mut editor = Self::new(Buffer::from_text(&text), Some(of.clone()), cx);
+        editor.path = None;
+        editor.state.read_only = true;
+        let width = rows.iter().filter_map(|r| r.old.max(r.new)).max().unwrap_or(1).to_string().len();
+        let gutter = rows
+            .iter()
+            .map(|r| {
+                let num = |n: Option<usize>| n.map_or(String::new(), |n| n.to_string());
+                let sign = match r.kind {
+                    ember_git::RowKind::Added => "+",
+                    ember_git::RowKind::Removed => "−",
+                    ember_git::RowKind::Same => " ",
+                };
+                format!("{:>width$} {:>width$} {sign}", num(r.old), num(r.new))
+            })
+            .collect();
+        editor.diff = Some(DiffDecor { of, title, kinds: rows.iter().map(|r| r.kind).collect(), gutter });
+        editor
+    }
+
+    /// The file this diff view compares, if it is one.
+    pub fn diff_of(&self) -> Option<&Path> {
+        self.diff.as_ref().map(|d| d.of.as_path())
+    }
+
+    /// Shows `text` after `line` if the cursor is still there and the text unchanged.
+    pub fn set_annotation(&mut self, line: usize, version: u64, text: String, cx: &mut Context<Self>) {
+        let head_line = self.state.buffer.char_to_line(self.state.selections().primary().head);
+        if head_line == line && self.state.buffer.version() == version {
+            self.annotation = Some((line, text));
+            cx.notify();
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn diff_kinds_for_test(&self) -> Option<Vec<ember_git::RowKind>> {
+        self.diff.as_ref().map(|d| d.kinds.clone())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn annotation_for_test(&self) -> Option<String> {
+        self.annotation.as_ref().map(|a| a.1.clone())
+    }
+
     pub fn title(&self) -> String {
+        if let Some(d) = &self.diff {
+            return d.title.clone();
+        }
         match &self.path {
             Some(p) => p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
             None => t("common.untitled").into(),
@@ -587,6 +658,16 @@ impl Editor {
         self.restart_blink(cx);
         self.refilter_completions();
         self.check_signature();
+        // Report line changes (for inline blame); a stale annotation goes away.
+        let line = self.state.buffer.char_to_line(self.state.selections().primary().head);
+        let version = self.state.buffer.version();
+        if self.cursor_reported != (line, version) {
+            self.cursor_reported = (line, version);
+            self.annotation = None;
+            if self.path.is_some() {
+                cx.emit(EditorEvent::CursorMoved(line));
+            }
+        }
         if self.hover.is_some() {
             self.hover = None;
         }
@@ -775,6 +856,9 @@ impl Editor {
 
     /// Saves to the current path, or asks for one if the buffer is untitled.
     pub fn save_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state.read_only {
+            return;
+        }
         if self.saving {
             return;
         }
@@ -1196,6 +1280,8 @@ struct EditorElement {
 
 pub struct Prepaint {
     background: PaintQuad,
+    diff_bg: Vec<PaintQuad>,
+    annotation: Option<(ShapedLine, Point<Pixels>)>,
     current_line: Option<PaintQuad>,
     markers: Vec<PaintQuad>,
     squiggles: Vec<PaintQuad>,
@@ -1309,7 +1395,10 @@ impl Element for EditorElement {
             let height = f32::from(bounds.size.height);
 
             let char_w = shape("0".into(), colors.text).width;
-            let gutter_w = if es.line_numbers {
+            let gutter_w = if let Some(diff) = &ed.diff {
+                let chars = diff.gutter.first().map_or(5, |g| g.chars().count()) as f32;
+                px(chars * f32::from(char_w) + 30.)
+            } else if es.line_numbers {
                 let digits = line_count.max(99).to_string().len() as f32;
                 px(digits * f32::from(char_w) + 36.)
             } else {
@@ -1417,7 +1506,11 @@ impl Element for EditorElement {
                     None,
                 );
                 text.push((shaped.clone(), point(text_x + indent, y)));
-                if es.line_numbers && seg == 0 {
+                if let Some(label) = ed.diff.as_ref().and_then(|d| d.gutter.get(line)).filter(|_| seg == 0) {
+                    let num = shape(label.clone(), colors.line_number);
+                    let x = bounds.left() + gutter_w - px(18.) - num.width;
+                    gutter.push((num, point(x, y)));
+                } else if es.line_numbers && seg == 0 && ed.diff.is_none() {
                     let active = cursor_lines.contains(&line);
                     let num = shape(
                         (line + 1).to_string(),
@@ -1431,6 +1524,41 @@ impl Element for EditorElement {
             }
 
             let row_top = |row: usize| y0 + px(row as f32 * lh - first as f32 * lh);
+
+            // Diff views: tint added and removed lines across the whole width.
+            let mut diff_bg = Vec::new();
+            if let Some(diff) = &ed.diff {
+                for d in &lines {
+                    let tint = match diff.kinds.get(d.line) {
+                        Some(ember_git::RowKind::Added) => Some(added),
+                        Some(ember_git::RowKind::Removed) => Some(deleted),
+                        _ => None,
+                    };
+                    if let Some(tint) = tint {
+                        diff_bg.push(fill(
+                            Bounds::new(point(bounds.left(), d.y), size(bounds.size.width, line_height)),
+                            c(tint.with_alpha(0x26)),
+                        ));
+                    }
+                }
+            }
+
+            // Inline blame after the end of the cursor's line (its last row).
+            let annotation = ed.annotation.as_ref().and_then(|(line, text)| {
+                let d = lines.iter().rfind(|d| d.line == *line && d.last)?;
+                let mut f = font.clone();
+                f.style = gpui::FontStyle::Italic;
+                let run = TextRun {
+                    len: text.len(),
+                    font: f,
+                    color: c(colors.line_number).into(),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                let shaped = text_system.shape_line(SharedString::from(text.clone()), font_size, &[run], None);
+                Some((shaped, point(text_x + d.indent + d.shaped.width + char_w * 4., d.y)))
+            });
             let find = |line: usize, col: usize| lines.iter().filter(|d| d.line == line).find(|d| d.contains(col));
             let rows_in = |sl: usize, el: usize| lines.iter().filter(move |d| d.line >= sl && d.line <= el);
             let band = |d: &DisplayLine, x1: Pixels, x2: Pixels| {
@@ -1788,6 +1916,8 @@ impl Element for EditorElement {
 
             Prepaint {
                 background: fill(bounds, c(colors.background)),
+                diff_bg,
+                annotation,
                 current_line,
                 markers,
                 squiggles,
@@ -1822,6 +1952,9 @@ impl Element for EditorElement {
         let focus_handle = self.editor.read(cx).focus_handle.clone();
         window.handle_input(&focus_handle, ElementInputHandler::new(bounds, self.editor.clone()), cx);
         window.paint_quad(p.background.clone());
+        for q in p.diff_bg.drain(..) {
+            window.paint_quad(q);
+        }
         if let Some(q) = p.current_line.take() {
             window.paint_quad(q);
         }
@@ -1838,6 +1971,9 @@ impl Element for EditorElement {
             }
             for (line, origin) in &p.text {
                 line.paint(*origin, lh, window, cx).ok();
+            }
+            if let Some((text, origin)) = &p.annotation {
+                text.paint(*origin, lh, window, cx).ok();
             }
             for q in p.squiggles.drain(..) {
                 window.paint_quad(q);

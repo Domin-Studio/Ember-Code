@@ -11,6 +11,12 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 - Editor: indent guides, matching-bracket highlight, occurrence highlight for the word or selection
   under the cursor (`editor.occurrence_highlight`), rounded selections, and a smooth caret that
   glides on cursor moves but never while typing (`editor.smooth_caret`).
+- Git diff view: clicking a changed file in Source Control (or *Git: Open Changes*) opens a read-only
+  inline diff against the last commit — removed and added lines interleaved with red/green tints, old
+  and new line numbers in the gutter, syntax highlighting. The file icon on the row opens the file.
+- Inline blame (`editor.inline_blame`): after the cursor rests on a line, the author, date and commit
+  summary appear faded after its end; changed lines say "Uncommitted changes".
+- *Git: Stash (Include Untracked)* and *Git: Pop Latest Stash*.
 - Replace in Files (`Ctrl+Shift+H`, or the chevron in the Search panel; *Replace All* with `Ctrl+Alt+Enter`):
   asks first, then changes open files in their editors (unsaved, undoable) and rewrites the others on disk
   atomically, keeping line endings; regex mode expands `$1`. *Files to include / exclude* (the `…`
