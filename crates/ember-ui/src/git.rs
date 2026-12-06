@@ -4,6 +4,7 @@
 use crate::input::{InputEvent, TextInput};
 use crate::theme::{ActiveTheme, c};
 use ember_git::{Change, Entry, Repo, Status};
+use ember_i18n::{t, tf};
 use gpui::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyBinding, PromptLevel, Render,
     SharedString, Subscription, Task, Window, actions, div, prelude::*, px, svg,
@@ -156,11 +157,11 @@ impl GitModel {
         cx: &mut Context<Self>,
     ) {
         let Some(repo) = self.repo.clone() else {
-            cx.emit(GitEvent::Notice("This folder isn't a Git repository.".into(), false));
+            cx.emit(GitEvent::Notice(t("git.not_repo").into(), false));
             return;
         };
         if let Some(b) = &self.busy {
-            cx.emit(GitEvent::Notice(format!("Wait for \"{b}\" to finish."), false));
+            cx.emit(GitEvent::Notice(tf("git.wait_for", &[("task", b)]), false));
             return;
         }
         self.busy = Some(label.to_string());
@@ -214,7 +215,7 @@ impl Focusable for SourceControlPanel {
 
 impl SourceControlPanel {
     pub fn new(git: Entity<GitModel>, cx: &mut Context<Self>) -> Self {
-        let message = cx.new(|cx| TextInput::new("Message (Ctrl+Enter to commit)", cx));
+        let message = cx.new(|cx| TextInput::new(t("git.message_placeholder"), cx));
         let subs = vec![
             cx.observe(&git, |_, _, cx| cx.notify()),
             cx.subscribe(&message, |_, _, _: &InputEvent, cx| cx.notify()),
@@ -229,19 +230,19 @@ impl SourceControlPanel {
     fn commit(&mut self, _: &Commit, _: &mut Window, cx: &mut Context<Self>) {
         let msg = self.message.read(cx).text().trim().to_string();
         if msg.is_empty() {
-            self.git.update(cx, |_, cx| cx.emit(GitEvent::Notice("Write a commit message first.".into(), false)));
+            self.git.update(cx, |_, cx| cx.emit(GitEvent::Notice(t("git.write_message").into(), false)));
             return;
         }
         let nothing_staged = self.git.read(cx).status.as_ref().is_none_or(|s| !s.entries.iter().any(Entry::is_staged));
         self.git.update(cx, |g, cx| {
             g.run(
-                "Commit",
+                t("git.commit"),
                 move |repo| {
                     if nothing_staged {
                         // Like other editors: with nothing staged, commit all changes.
                         repo.stage_all()?;
                     }
-                    repo.commit(&msg).map(|s| Some(format!("Committed {s}")))
+                    repo.commit(&msg).map(|s| Some(tf("git.committed", &[("summary", &s)])))
                 },
                 cx,
             )
@@ -250,11 +251,11 @@ impl SourceControlPanel {
     }
 
     fn stage(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-        self.git.update(cx, |g, cx| g.run("Stage", move |r| r.stage(&paths).map(|_| None), cx));
+        self.git.update(cx, |g, cx| g.run(t("git.stage"), move |r| r.stage(&paths).map(|_| None), cx));
     }
 
     fn unstage(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-        self.git.update(cx, |g, cx| g.run("Unstage", move |r| r.unstage(&paths).map(|_| None), cx));
+        self.git.update(cx, |g, cx| g.run(t("git.unstage"), move |r| r.unstage(&paths).map(|_| None), cx));
     }
 
     /// Asks first; tracked files go back to the committed/staged version,
@@ -262,16 +263,12 @@ impl SourceControlPanel {
     fn discard(&mut self, entry: Entry, window: &mut Window, cx: &mut Context<Self>) {
         let name = entry.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let untracked = entry.worktree == Change::Untracked;
-        let detail = if untracked {
-            "This new file will be moved to the Recycle Bin / Trash."
-        } else {
-            "Your uncommitted changes in this file will be lost."
-        };
+        let detail = if untracked { t("git.discard_new") } else { t("git.discard_tracked") };
         let answer = window.prompt(
             PromptLevel::Warning,
-            &format!("Discard changes in \"{name}\"?"),
+            &tf("git.discard_prompt", &[("name", &name)]),
             Some(detail),
-            &["Discard", "Cancel"],
+            &[t("common.discard"), t("common.cancel")],
             cx,
         );
         let git = self.git.clone();
@@ -281,7 +278,7 @@ impl SourceControlPanel {
             }
             git.update(cx, |g, cx| {
                 g.run(
-                    "Discard",
+                    t("common.discard"),
                     move |r| {
                         if untracked {
                             ember_project::move_to_trash(&entry.path).map_err(|e| ember_git::GitError::Failed {
@@ -400,9 +397,9 @@ impl Render for SourceControlPanel {
             .text_xs()
             .font_weight(gpui::FontWeight::SEMIBOLD)
             .text_color(c(ui.text_muted))
-            .child("SOURCE CONTROL");
+            .child(t("git.title"));
         let Some(status) = git.status.clone() else {
-            let msg = if git.repo.is_some() { "Loading…" } else { "The open folder isn't a Git repository." };
+            let msg = if git.repo.is_some() { t("common.loading") } else { t("git.not_repo") };
             return div()
                 .flex()
                 .flex_col()
@@ -454,15 +451,15 @@ impl Render for SourceControlPanel {
                         })
                         .when(!can_commit, |d| d.bg(c(ui.hover)).text_color(c(ui.text_muted)))
                         .child(SharedString::from(match &busy {
-                            Some(b) => format!("{b}…"),
-                            None if staged.is_empty() && !changes.is_empty() => "Commit All".to_string(),
-                            None => "Commit".to_string(),
+                            Some(b) => tf("git.busy", &[("task", b)]),
+                            None if staged.is_empty() && !changes.is_empty() => t("git.commit_all").to_string(),
+                            None => t("git.commit").to_string(),
                         }))
                         .on_click(cx.listener(|this, _, w, cx| this.commit(&Commit, w, cx))),
                 ),
             )
             .when(status.entries.is_empty(), |d| {
-                d.child(div().px_3().pt_3().text_sm().text_color(c(ui.text_muted)).child("No changes."))
+                d.child(div().px_3().pt_3().text_sm().text_color(c(ui.text_muted)).child(t("git.no_changes")))
             })
             .child(
                 div()
@@ -472,7 +469,7 @@ impl Render for SourceControlPanel {
                     .overflow_y_scroll()
                     .text_sm()
                     .when(!staged.is_empty(), |d| {
-                        d.child(section(format!("STAGED CHANGES ({})", staged.len()))).children(staged_rows)
+                        d.child(section(tf("git.staged", &[("count", &staged.len())]))).children(staged_rows)
                     })
                     .when(!changes.is_empty(), |d| {
                         d.child(
@@ -481,7 +478,7 @@ impl Render for SourceControlPanel {
                                 .items_center()
                                 .justify_between()
                                 .pr_2()
-                                .child(section(format!("CHANGES ({})", changes.len())))
+                                .child(section(tf("git.changes", &[("count", &changes.len())])))
                                 .child(
                                     div()
                                         .id("scm-stage-all")
@@ -491,7 +488,7 @@ impl Render for SourceControlPanel {
                                         .text_xs()
                                         .text_color(c(ui.text_muted))
                                         .hover(|s| s.bg(c(ui.hover)).text_color(c(ui.text)))
-                                        .child("Stage all")
+                                        .child(t("git.stage_all"))
                                         .on_click(
                                             cx.listener(move |this, _, _, cx| this.stage(all_unstaged.clone(), cx)),
                                         ),

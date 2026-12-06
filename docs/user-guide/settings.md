@@ -20,6 +20,7 @@ line_numbers = true
 highlight_current_line = true
 
 [workbench]
+language = "auto"          # follows the Windows/macOS/Linux display language; or "en", "pl", "de", "fr", "es", "it", "pt-BR", "nl", "cs", "uk", "ru", "tr", "ja", "ko", "zh-CN"
 theme = "Ember Dark"       # "Ember Light", "Ember Midnight"
 ui_font_size = 13
 sidebar_visible = true

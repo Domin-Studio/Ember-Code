@@ -5,6 +5,7 @@
 //! clicking *Restart to Update*.
 
 use crate::theme::ActiveTheme;
+use ember_i18n::{t, tf};
 use ember_settings::UpdateChannel;
 use ember_updater::{Channel, Offer, Startup, Updater};
 use gpui::{AppContext, Context, EventEmitter, SharedString, Task};
@@ -76,13 +77,10 @@ pub fn early_startup(args: &[OsString]) -> Option<Startup> {
 pub fn startup_message(startup: &Startup) -> Option<(String, bool)> {
     let v = ember_updater::current_version();
     match startup {
-        Startup::JustUpdated { from } => Some((format!("Ember Code was updated to {v} (from {from})."), false)),
-        Startup::Notice(ember_updater::Notice::RolledBack { failed, restored }) => Some((
-            format!(
-                "Ember Code {failed} didn't start correctly, so {restored} was restored. Please report this on GitHub."
-            ),
-            true,
-        )),
+        Startup::JustUpdated { from } => Some((tf("update.updated", &[("version", &v), ("from", from)]), false)),
+        Startup::Notice(ember_updater::Notice::RolledBack { failed, restored }) => {
+            Some((tf("update.rolled_back", &[("failed", failed), ("restored", restored)]), true))
+        }
         _ => None,
     }
 }
@@ -137,7 +135,7 @@ impl Updates {
             UpdateChannel::Preview => Channel::Preview,
             UpdateChannel::None => {
                 if manual {
-                    self.notice("Update checks are turned off (update.channel = \"none\").", false, cx);
+                    self.notice(t("update.checks_off"), false, cx);
                 }
                 return;
             }
@@ -146,8 +144,7 @@ impl Updates {
             UpdateStatus::Checking | UpdateStatus::Downloading { .. } => return,
             UpdateStatus::Ready { offer, .. } => {
                 if manual {
-                    let msg =
-                        format!("Ember Code {} is ready. Use \"Restart to Update\" to install it.", offer.version);
+                    let msg = tf("update.ready_use_restart", &[("version", &offer.version)]);
                     self.notice(msg, false, cx);
                 }
                 return;
@@ -156,13 +153,13 @@ impl Updates {
         }
         let Some(updater) = self.updater.clone() else {
             if manual {
-                self.notice("Can't check for updates: no data folder for this user.", true, cx);
+                self.notice(t("update.no_data_folder"), true, cx);
             }
             return;
         };
         if let Some(reason) = updater.disabled_reason() {
             if manual {
-                let msg = format!("Ember Code {} can't update itself: {reason}.", self.current_version());
+                let msg = tf("update.cant_update", &[("version", &self.current_version()), ("reason", &reason)]);
                 self.notice(msg, false, cx);
             }
             return;
@@ -176,12 +173,12 @@ impl Updates {
                     Ok(r) => {
                         if manual {
                             for skipped in &r.skipped {
-                                this.notice(format!("Skipped release {skipped}"), true, cx);
+                                this.notice(tf("update.skipped", &[("release", skipped)]), true, cx);
                             }
                         }
                         match r.offer {
                             Some(offer) => {
-                                this.notice(format!("Ember Code {} is available.", offer.version), false, cx);
+                                this.notice(tf("update.available", &[("version", &offer.version)]), false, cx);
                                 this.status = UpdateStatus::Available(offer);
                                 if settings.auto_download {
                                     this.download(cx);
@@ -190,7 +187,7 @@ impl Updates {
                             None => {
                                 this.status = UpdateStatus::UpToDate;
                                 if manual {
-                                    let msg = format!("Ember Code is up to date ({}).", this.current_version());
+                                    let msg = tf("update.up_to_date", &[("version", &this.current_version())]);
                                     this.notice(msg, false, cx);
                                 }
                             }
@@ -199,7 +196,7 @@ impl Updates {
                     Err(e) => {
                         // Background checks fail quietly (offline is normal); manual ones say why.
                         if manual {
-                            this.notice(format!("Update check failed: {e}"), true, cx);
+                            this.notice(tf("update.check_failed", &[("error", &e)]), true, cx);
                         }
                         this.status = UpdateStatus::Failed;
                     }
@@ -250,13 +247,13 @@ impl Updates {
             this.update(cx, |this, cx| {
                 match result {
                     Ok(staged) => {
-                        let msg = format!("Ember Code {} is ready. Restart to update.", offer.version);
+                        let msg = tf("update.ready_restart", &[("version", &offer.version)]);
                         this.status = UpdateStatus::Ready { offer, staged };
                         this.notice(msg, false, cx);
                     }
                     Err(ember_updater::UpdateError::Cancelled) => this.status = UpdateStatus::Available(offer),
                     Err(e) => {
-                        this.notice(format!("Downloading the update failed: {e}"), true, cx);
+                        this.notice(tf("update.download_failed", &[("error", &e)]), true, cx);
                         this.status = UpdateStatus::Available(offer);
                     }
                 }
@@ -270,24 +267,20 @@ impl Updates {
     /// Installs the staged update, starts the new version with `args`, and quits.
     pub fn install_and_restart(&mut self, args: Vec<OsString>, cx: &mut Context<Self>) {
         let UpdateStatus::Ready { offer, staged } = &self.status else {
-            self.notice("No update has been downloaded yet.", false, cx);
+            self.notice(t("update.nothing_downloaded"), false, cx);
             return;
         };
         let Some(updater) = self.updater.clone() else { return };
         let installer = match updater.installer() {
             Ok(i) => i,
-            Err(e) => return self.notice(format!("Can't install the update: {e}"), true, cx),
+            Err(e) => return self.notice(tf("update.cant_install", &[("error", &e)]), true, cx),
         };
         if let Err(e) = installer.apply(staged, updater.current(), &offer.version) {
-            return self.notice(format!("Installing the update failed: {e}"), true, cx);
+            return self.notice(tf("update.install_failed", &[("error", &e)]), true, cx);
         }
         match std::process::Command::new(installer.exe()).args(args).spawn() {
             Ok(_) => cx.quit(),
-            Err(e) => self.notice(
-                format!("The update is installed but Ember Code couldn't restart ({e}). Please start it again."),
-                true,
-                cx,
-            ),
+            Err(e) => self.notice(tf("update.restart_failed", &[("error", &e)]), true, cx),
         }
     }
 

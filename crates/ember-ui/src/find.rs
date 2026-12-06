@@ -3,6 +3,7 @@
 use crate::editor::{Editor, EditorEvent};
 use crate::input::{InputEvent, TextInput};
 use crate::theme::{ActiveTheme, c};
+use ember_i18n::{t, tf};
 use ember_text::SearchQuery;
 use ember_text::search::{MAX_MATCHES, nearest_match};
 use gpui::{
@@ -59,8 +60,8 @@ impl EventEmitter<FindEvent> for FindBar {}
 
 impl FindBar {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let query = cx.new(|cx| TextInput::new("Find", cx));
-        let replacement = cx.new(|cx| TextInput::new("Replace", cx));
+        let query = cx.new(|cx| TextInput::new(t("find.find"), cx));
+        let replacement = cx.new(|cx| TextInput::new(t("find.replace"), cx));
         let sub = cx.subscribe(&query, |this, _, _: &InputEvent, cx| this.search(true, cx));
         Self {
             query,
@@ -270,9 +271,9 @@ impl FindBar {
         let n = self.matches.len();
         let total = if n >= MAX_MATCHES { format!("{MAX_MATCHES}+") } else { n.to_string() };
         match (n, self.active) {
-            (0, _) => ("No results".into(), true),
-            (_, Some(i)) => (format!("{} of {total}", i + 1), false),
-            _ => (format!("{total} results"), false),
+            (0, _) => (t("common.no_results").into(), true),
+            (_, Some(i)) => (tf("find.of", &[("current", &(i + 1)), ("total", &total)]), false),
+            _ => (tf("find.results", &[("total", &total)]), false),
         }
     }
 
@@ -390,15 +391,15 @@ impl Render for FindBar {
                             .gap_1()
                             .child(div().flex_1().min_w_0().child(self.query.clone()))
                             .child(
-                                toggle("find-case", "Aa", self.case_sensitive, "Match Case (Alt+C)")
+                                toggle("find-case", "Aa", self.case_sensitive, t("find.match_case"))
                                     .on_click(cx.listener(|this, _, w, cx| this.toggle_case(&ToggleCase, w, cx))),
                             )
                             .child(
-                                toggle("find-word", "ab", self.whole_word, "Match Whole Word (Alt+W)")
+                                toggle("find-word", "ab", self.whole_word, t("find.whole_word"))
                                     .on_click(cx.listener(|this, _, w, cx| this.toggle_word(&ToggleWholeWord, w, cx))),
                             )
                             .child(
-                                toggle("find-regex", ".*", self.regex, "Use Regular Expression (Alt+R)")
+                                toggle("find-regex", ".*", self.regex, t("find.regex"))
                                     .on_click(cx.listener(|this, _, w, cx| this.toggle_regex(&ToggleRegex, w, cx))),
                             ),
                     )
@@ -416,11 +417,11 @@ impl Render for FindBar {
                                         .child(self.replacement.clone()),
                                 )
                                 .child(
-                                    button("replace-one", "Replace")
+                                    button("replace-one", t("find.replace_one"))
                                         .on_click(cx.listener(|this, _, w, cx| this.replace_next(&ReplaceNext, w, cx))),
                                 )
                                 .child(
-                                    button("replace-all", "All")
+                                    button("replace-all", t("find.replace_all"))
                                         .on_click(cx.listener(|this, _, w, cx| this.replace_all(&ReplaceAll, w, cx))),
                                 ),
                         )

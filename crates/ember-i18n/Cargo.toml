@@ -1,0 +1,14 @@
+[package]
+name = "ember-i18n"
+description = "Translations for Ember Code: OS language detection, bundled catalogs, English fallback"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+toml.workspace = true
+sys-locale = "0.3.2"
+
+[lints]
+workspace = true

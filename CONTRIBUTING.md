@@ -12,6 +12,9 @@ Thanks for your interest!
 ## Checking the UI
 UI behaviour is covered by headless GPUI tests (`crates/ember-ui/src/ui_tests.rs`) that send real keystrokes through the keymap. For a visual check, debug builds accept `EMBER_DEV_OPEN=terminal`, which opens the terminal panel at startup. That lets you take screenshots without automating keyboard input on your desktop.
 
+## Translations
+UI text lives in `crates/ember-i18n/locales/<language>.toml` (English is `en.toml`). To add a string, add the key to `en.toml` and every other catalog; the `every_catalog_is_complete_and_keeps_placeholders` test fails if a key or a `{placeholder}` is missing. The translations were written without native-speaker review; corrections are very welcome.
+
 ## Code guidelines
 - Crates below `ember-ui` must not depend on GPUI (see [ARCHITECTURE.md](ARCHITECTURE.md)).
 - Never block the UI thread with I/O or parsing.

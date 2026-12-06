@@ -54,6 +54,9 @@ fn default_mono_font() -> &'static str {
 #[serde(default, deny_unknown_fields)]
 pub struct WorkbenchSettings {
     pub theme: String,
+    /// "auto" follows the operating system's display language; otherwise a
+    /// language code such as "pl", "de" or "pt-BR".
+    pub language: String,
     pub ui_font_size: f32,
     pub sidebar_visible: bool,
     pub sidebar_width: f32,
@@ -61,7 +64,13 @@ pub struct WorkbenchSettings {
 
 impl Default for WorkbenchSettings {
     fn default() -> Self {
-        Self { theme: "Ember Dark".into(), ui_font_size: 13.0, sidebar_visible: true, sidebar_width: 260.0 }
+        Self {
+            theme: "Ember Dark".into(),
+            language: "auto".into(),
+            ui_font_size: 13.0,
+            sidebar_visible: true,
+            sidebar_width: 260.0,
+        }
     }
 }
 

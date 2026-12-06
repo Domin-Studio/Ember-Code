@@ -1,6 +1,7 @@
 //! Installed plugins: discovery, the permission prompt, palette commands,
 //! status-bar text. Plugin code runs on background threads.
 
+use ember_i18n::{t, tf};
 use ember_plugin_host::{Effect, Host, Installed, Plugin};
 use gpui::{AppContext, Context, EventEmitter};
 use std::collections::{BTreeMap, HashSet};
@@ -78,7 +79,7 @@ impl PluginStore {
                 for item in found {
                     match item {
                         Ok(installed) => this.consider(installed, cx),
-                        Err(e) => cx.emit(PluginEvent::Notice(format!("A plugin couldn't be read: {e}"), true)),
+                        Err(e) => cx.emit(PluginEvent::Notice(tf("plugins.unreadable", &[("error", &e)]), true)),
                     }
                 }
             })
@@ -248,7 +249,7 @@ impl PluginStore {
     pub fn installed_summary(&self) -> String {
         let plugins = self.plugins.lock().unwrap_or_else(|e| e.into_inner());
         if plugins.is_empty() {
-            return "No plugins are running.".into();
+            return t("plugins.none_running").into();
         }
         plugins.iter().map(|p| format!("{} {}", p.manifest.name, p.manifest.version)).collect::<Vec<_>>().join(", ")
     }
@@ -262,12 +263,14 @@ impl PluginStore {
             this.update(cx, |this, cx| match result {
                 Ok(installed) => {
                     let name = installed.manifest.name.clone();
-                    cx.emit(PluginEvent::Notice(format!("Installed {name}."), false));
+                    cx.emit(PluginEvent::Notice(tf("plugins.installed", &[("name", &name)]), false));
                     // Reinstalling replaces a running copy only after a restart.
                     this.approvals.remove(&installed.manifest.id);
                     this.consider(installed, cx);
                 }
-                Err(e) => cx.emit(PluginEvent::Notice(format!("Couldn't install the plugin: {e:#}"), true)),
+                Err(e) => {
+                    cx.emit(PluginEvent::Notice(tf("plugins.install_failed", &[("error", &format!("{e:#}"))]), true))
+                }
             })
             .ok();
         })
