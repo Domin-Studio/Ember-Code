@@ -371,7 +371,7 @@ impl LspStore {
             EditorEvent::CodeActions => self.code_actions_at(&path, editor, cx),
             EditorEvent::SignatureHelp(offset) => self.signature_help(&path, editor, *offset, cx),
             EditorEvent::Rename(_) => {} // the workspace asks for the new name, then calls `rename`
-            EditorEvent::CursorMoved(_) | EditorEvent::ToggleBreakpoint(_) => {}
+            EditorEvent::CursorMoved(_) | EditorEvent::ToggleBreakpoint(_) | EditorEvent::EditBreakpoint(_) => {}
             EditorEvent::Saved(p) => self.did_save(p, cx),
             EditorEvent::Error(_) => {}
         }

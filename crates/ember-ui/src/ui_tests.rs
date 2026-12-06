@@ -1534,6 +1534,102 @@ fn marketplace_refuses_packages_that_do_not_match_the_registry(cx: &mut TestAppC
     assert!(!plugins.path().join("ember.tampered").exists(), "nothing was installed");
 }
 
+#[test]
+fn breakpoints_send_only_what_is_set() {
+    use crate::debug::Breakpoint;
+    assert_eq!(Breakpoint::default().to_dap(3), serde_json::json!({"line": 3}));
+    let bp = Breakpoint { condition: " x > 1 ".into(), hit_condition: String::new(), log_message: "x={x}".into() };
+    assert_eq!(bp.to_dap(7), serde_json::json!({"line": 7, "condition": "x > 1", "logMessage": "x={x}"}));
+    assert_eq!(bp.mark(), crate::editor::BreakpointMark::Log, "a log message makes it a logpoint");
+    let bp = Breakpoint { hit_condition: ">= 2".into(), ..Default::default() };
+    assert_eq!(bp.mark(), crate::editor::BreakpointMark::Conditional);
+    assert_eq!(bp.summary().as_deref(), Some("hit count >= 2"));
+    assert_eq!(Breakpoint::default().summary(), None);
+}
+
+#[gpui::test]
+fn shift_f9_edits_a_breakpoint_condition_and_log_message(cx: &mut TestAppContext) {
+    use crate::debug::BreakpointField;
+    use crate::editor::BreakpointMark;
+    init(cx);
+    crate::debug::TEST_DAP_LAUNCHER.with(|l| *l.borrow_mut() = Some(crate::debug::fake_launcher()));
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let file = root.join("prog.py");
+    std::fs::write(&file, "a = 1\nb = 2\nanswer = 42\nprint(answer)\n").unwrap();
+    std::fs::create_dir(root.join(".ember")).unwrap();
+    std::fs::write(
+        root.join(".ember/launch.toml"),
+        "[[configuration]]\nname = \"Fake\"\ntype = \"custom\"\nadapter = [\"fake-adapter\"]\nprogram = \"${file}\"\n",
+    )
+    .unwrap();
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_folder(root.clone(), window, cx)));
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(file.clone(), window, cx)));
+    cx.run_until_parked();
+    let editor = ws.read_with(cx, |ws, _| ws.active_editor_for_test().unwrap());
+    cx.update(|window, cx| window.focus(&editor.focus_handle(cx)));
+    let debug = ws.read_with(cx, |ws, _| ws.debug_for_test());
+    let panel = ws.read_with(cx, |ws, _| ws.debug_panel_for_test());
+
+    // Shift+F9 on line 3 adds a breakpoint and opens its condition editor.
+    cx.simulate_keystrokes("ctrl-home down down shift-f9");
+    cx.run_until_parked();
+    assert_eq!(
+        panel.read_with(cx, |p, _| p.breakpoint_edit_for_test()),
+        Some((file.clone(), 3, BreakpointField::Condition))
+    );
+    cx.simulate_input("answer > 1");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(panel.read_with(cx, |p, _| p.breakpoint_edit_for_test()), None, "enter saves and closes");
+    let bp = debug.read_with(cx, |d, _| d.breakpoint(&file, 3).cloned().unwrap());
+    assert_eq!(bp.condition, "answer > 1");
+    assert_eq!(editor.read_with(cx, |e, _| e.breakpoint_marks_for_test()), [(2, BreakpointMark::Conditional)]);
+
+    // Starting a session sends the condition to the adapter.
+    cx.update(|window, cx| window.focus(&editor.focus_handle(cx)));
+    cx.simulate_keystrokes("f5");
+    wait_until(cx, |cx| debug.read_with(cx, |d, _| d.console.iter().any(|(_, t)| t.contains("bp 3 if answer > 1"))));
+
+    // A change made straight away, while the session may still be starting, reaches the
+    // adapter too (it used to be dropped until the session was running).
+    let bp =
+        crate::debug::Breakpoint { condition: "answer > 1".into(), hit_condition: "2".into(), ..Default::default() };
+    cx.update(|_, cx| debug.update(cx, |d, cx| d.set_breakpoint(file.clone(), 3, bp, cx)));
+    wait_until(cx, |cx| debug.read_with(cx, |d, _| d.console.iter().any(|(_, t)| t == "bp 3 if answer > 1 hits 2")));
+    wait_until(cx, |cx| debug.read_with(cx, |d, _| d.state == crate::debug::State::Stopped && !d.scopes.is_empty()));
+
+    // Editing again: switch to Log Message; the condition typed before is kept.
+    cx.update(|window, cx| window.focus(&editor.focus_handle(cx)));
+    cx.simulate_keystrokes("shift-f9");
+    cx.run_until_parked();
+    let input = panel.read_with(cx, |p, _| p.breakpoint_input_for_test());
+    assert_eq!(input.read_with(cx, |i, _| i.text().to_string()), "answer > 1", "opens with the current condition");
+    cx.update(|window, cx| {
+        panel.update(cx, |p, cx| p.switch_breakpoint_field_for_test(BreakpointField::LogMessage, window, cx))
+    });
+    cx.simulate_input("answer is {answer}");
+    cx.simulate_keystrokes("enter");
+    wait_until(cx, |cx| {
+        debug.read_with(cx, |d, _| {
+            d.console.iter().any(|(_, t)| t == "bp 3 if answer > 1 hits 2 log answer is {answer}")
+        })
+    });
+    assert_eq!(editor.read_with(cx, |e, _| e.breakpoint_marks_for_test()), [(2, BreakpointMark::Log)]);
+
+    // Escape cancels without changing anything.
+    cx.update(|window, cx| window.focus(&editor.focus_handle(cx)));
+    cx.simulate_keystrokes("shift-f9");
+    cx.run_until_parked();
+    cx.simulate_input("changed");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert_eq!(panel.read_with(cx, |p, _| p.breakpoint_edit_for_test()), None);
+    assert_eq!(debug.read_with(cx, |d, _| d.breakpoint(&file, 3).unwrap().log_message.clone()), "answer is {answer}");
+    cx.update(|_, cx| debug.update(cx, |d, cx| d.stop(cx)));
+}
+
 #[gpui::test]
 fn debugging_breakpoints_stepping_variables_and_console(cx: &mut TestAppContext) {
     init(cx);
@@ -1558,7 +1654,7 @@ fn debugging_breakpoints_stepping_variables_and_console(cx: &mut TestAppContext)
 
     // F9 on line 3 sets a breakpoint (shown in the editor's gutter).
     cx.simulate_keystrokes("ctrl-home down down f9");
-    assert_eq!(debug.read_with(cx, |d, _| d.lines_for(&file)), vec![2]);
+    assert_eq!(debug.read_with(cx, |d, _| d.lines_for(&file)), vec![(2, crate::editor::BreakpointMark::Plain)]);
     assert_eq!(editor.read_with(cx, |e, _| e.debug_marks_for_test()), (vec![2], None));
 
     // F5 starts the only configuration; it stops at the breakpoint.

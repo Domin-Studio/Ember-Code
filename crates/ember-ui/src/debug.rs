@@ -11,16 +11,18 @@ use gpui::{
     Task, Window, actions, div, prelude::*, px, svg,
 };
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-actions!(debug_panel, [EvaluateInConsole, AddWatch]);
+actions!(debug_panel, [EvaluateInConsole, AddWatch, SaveBreakpointEdit, CancelBreakpointEdit]);
 
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("enter", EvaluateInConsole, Some("DebugConsoleInput")),
         KeyBinding::new("enter", AddWatch, Some("DebugWatchInput")),
+        KeyBinding::new("enter", SaveBreakpointEdit, Some("DebugBreakpointInput")),
+        KeyBinding::new("escape", CancelBreakpointEdit, Some("DebugBreakpointInput")),
     ]);
 }
 
@@ -83,13 +85,70 @@ pub enum DebugEvent {
     Notice(String, bool),
 }
 
+/// What a breakpoint does besides stopping. Empty strings mean "not set".
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Breakpoint {
+    /// Stop only when this expression is true.
+    pub condition: String,
+    /// Stop only when the hit count matches, e.g. `5` or `>= 3` (adapter syntax).
+    pub hit_condition: String,
+    /// A logpoint: print this instead of stopping; `{expr}` is interpolated.
+    pub log_message: String,
+}
+
+impl Breakpoint {
+    /// The `SourceBreakpoint` sent to the adapter.
+    pub fn to_dap(&self, line: usize) -> Value {
+        let mut bp = json!({"line": line});
+        for (key, value) in
+            [("condition", &self.condition), ("hitCondition", &self.hit_condition), ("logMessage", &self.log_message)]
+        {
+            if !value.trim().is_empty() {
+                bp[key] = json!(value.trim());
+            }
+        }
+        bp
+    }
+
+    /// How the gutter draws it.
+    pub fn mark(&self) -> BreakpointMark {
+        if !self.log_message.trim().is_empty() {
+            BreakpointMark::Log
+        } else if !self.condition.trim().is_empty() || !self.hit_condition.trim().is_empty() {
+            BreakpointMark::Conditional
+        } else {
+            BreakpointMark::Plain
+        }
+    }
+
+    /// One line for the Breakpoints list, if it's more than a plain breakpoint.
+    pub fn summary(&self) -> Option<String> {
+        let (c, h, l) = (self.condition.trim(), self.hit_condition.trim(), self.log_message.trim());
+        let mut parts = Vec::new();
+        if !c.is_empty() {
+            parts.push(tf("debug.bp_when", &[("expr", &c)]));
+        }
+        if !h.is_empty() {
+            parts.push(tf("debug.bp_hits", &[("count", &h)]));
+        }
+        if !l.is_empty() {
+            parts.push(tf("debug.bp_log", &[("message", &l)]));
+        }
+        (!parts.is_empty()).then(|| parts.join(" · "))
+    }
+}
+
+pub use crate::editor::BreakpointMark;
+
 pub struct DebugModel {
     client: Option<Arc<Client>>,
     pub config: Option<Configuration>,
     pub state: State,
-    /// 1-based lines per file.
-    pub breakpoints: BTreeMap<PathBuf, BTreeSet<usize>>,
+    /// Breakpoints by file and 1-based line.
+    pub breakpoints: BTreeMap<PathBuf, BTreeMap<usize, Breakpoint>>,
     thread: Option<i64>,
+    /// The adapter has had the initial breakpoints (after its `initialized` event).
+    breakpoints_sent: bool,
     pub frames: Vec<Frame>,
     pub selected_frame: usize,
     /// Top-level scopes with their variables.
@@ -112,6 +171,7 @@ impl DebugModel {
             state: State::Idle,
             breakpoints: BTreeMap::new(),
             thread: None,
+            breakpoints_sent: false,
             frames: Vec::new(),
             selected_frame: 0,
             scopes: Vec::new(),
@@ -134,35 +194,54 @@ impl DebugModel {
         }
     }
 
-    /// Breakpoint lines (0-based) for an editor.
-    pub fn lines_for(&self, path: &Path) -> Vec<usize> {
-        self.breakpoints.get(path).map(|s| s.iter().map(|l| l - 1).collect()).unwrap_or_default()
+    /// Breakpoint lines (0-based) and how to draw them, for an editor.
+    pub fn lines_for(&self, path: &Path) -> Vec<(usize, BreakpointMark)> {
+        self.breakpoints.get(path).map(|s| s.iter().map(|(l, bp)| (l - 1, bp.mark())).collect()).unwrap_or_default()
+    }
+
+    pub fn breakpoint(&self, path: &Path, line: usize) -> Option<&Breakpoint> {
+        self.breakpoints.get(path).and_then(|s| s.get(&line))
     }
 
     /// Adds or removes a breakpoint (1-based line), live in a running session.
     pub fn toggle_breakpoint(&mut self, path: PathBuf, line: usize, cx: &mut Context<Self>) {
         let set = self.breakpoints.entry(path.clone()).or_default();
-        if !set.remove(&line) {
-            set.insert(line);
+        if set.remove(&line).is_none() {
+            set.insert(line, Breakpoint::default());
         }
         if set.is_empty() {
             self.breakpoints.remove(&path);
         }
-        self.send_breakpoints(&path, cx);
-        cx.emit(DebugEvent::Breakpoints);
-        cx.notify();
+        self.breakpoints_changed(&path, cx);
+    }
+
+    /// Adds a breakpoint or changes its condition, hit count or log message.
+    pub fn set_breakpoint(&mut self, path: PathBuf, line: usize, bp: Breakpoint, cx: &mut Context<Self>) {
+        self.breakpoints.entry(path.clone()).or_default().insert(line, bp);
+        self.breakpoints_changed(&path, cx);
     }
 
     pub fn remove_breakpoint(&mut self, path: PathBuf, line: usize, cx: &mut Context<Self>) {
-        if self.breakpoints.get(&path).is_some_and(|s| s.contains(&line)) {
+        if self.breakpoint(&path, line).is_some() {
             self.toggle_breakpoint(path, line, cx);
         }
     }
 
+    fn breakpoints_changed(&mut self, path: &Path, cx: &mut Context<Self>) {
+        self.send_breakpoints(path, cx);
+        cx.emit(DebugEvent::Breakpoints);
+        cx.notify();
+    }
+
+    fn dap_breakpoints(&self, path: &Path) -> Vec<Value> {
+        self.breakpoints.get(path).map(|s| s.iter().map(|(l, bp)| bp.to_dap(*l)).collect()).unwrap_or_default()
+    }
+
     fn send_breakpoints(&self, path: &Path, cx: &mut Context<Self>) {
-        let Some(client) = self.client.clone().filter(|_| self.state != State::Starting) else { return };
-        let lines: Vec<Value> =
-            self.breakpoints.get(path).map(|s| s.iter().map(|l| json!({"line": l})).collect()).unwrap_or_default();
+        // Before `initialized` the adapter gets every breakpoint at once; after
+        // it, each change is sent as it happens (even while still starting).
+        let Some(client) = self.client.clone().filter(|_| self.breakpoints_sent) else { return };
+        let lines = self.dap_breakpoints(path);
         let req = client.request("setBreakpoints", json!({"source": {"path": path}, "breakpoints": lines}));
         cx.background_spawn(async move {
             let _ = req.await;
@@ -282,12 +361,13 @@ impl DebugModel {
                 let Some(client) = self.client.clone() else { return };
                 let requests: Vec<_> = self
                     .breakpoints
-                    .iter()
-                    .map(|(path, lines)| {
-                        let bps: Vec<Value> = lines.iter().map(|l| json!({"line": l})).collect();
+                    .keys()
+                    .map(|path| {
+                        let bps = self.dap_breakpoints(path);
                         client.request("setBreakpoints", json!({"source": {"path": path}, "breakpoints": bps}))
                     })
                     .collect();
+                self.breakpoints_sent = true;
                 let done = client.clone();
                 cx.spawn(async move |this, cx| {
                     for r in requests {
@@ -551,6 +631,7 @@ impl DebugModel {
         }
         self.client = None;
         self.state = State::Idle;
+        self.breakpoints_sent = false;
         self.thread = None;
         self.frames.clear();
         self.scopes.clear();
@@ -623,6 +704,50 @@ pub enum DebugPanelEvent {
     CreateLaunchFile,
 }
 
+/// Which part of a breakpoint the inline editor changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BreakpointField {
+    Condition,
+    HitCount,
+    LogMessage,
+}
+
+impl BreakpointField {
+    const ALL: [BreakpointField; 3] = [Self::Condition, Self::HitCount, Self::LogMessage];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Condition => t("debug.bp_condition"),
+            Self::HitCount => t("debug.bp_hit_count"),
+            Self::LogMessage => t("debug.bp_log_message"),
+        }
+    }
+
+    fn placeholder(self) -> &'static str {
+        match self {
+            Self::Condition => t("debug.bp_condition_placeholder"),
+            Self::HitCount => t("debug.bp_hit_count_placeholder"),
+            Self::LogMessage => t("debug.bp_log_message_placeholder"),
+        }
+    }
+
+    fn of(self, bp: &mut Breakpoint) -> &mut String {
+        match self {
+            Self::Condition => &mut bp.condition,
+            Self::HitCount => &mut bp.hit_condition,
+            Self::LogMessage => &mut bp.log_message,
+        }
+    }
+}
+
+/// A breakpoint being edited in the Breakpoints list.
+struct BreakpointEdit {
+    path: PathBuf,
+    line: usize,
+    field: BreakpointField,
+    draft: Breakpoint,
+}
+
 pub struct DebugPanel {
     model: Entity<DebugModel>,
     /// Configurations to offer when idle.
@@ -630,6 +755,8 @@ pub struct DebugPanel {
     pub config_error: Option<String>,
     console_input: Entity<TextInput>,
     watch_input: Entity<TextInput>,
+    bp_input: Entity<TextInput>,
+    editing: Option<BreakpointEdit>,
     focus_handle: FocusHandle,
     _subs: Vec<Subscription>,
 }
@@ -646,6 +773,7 @@ impl DebugPanel {
     pub fn new(model: Entity<DebugModel>, cx: &mut Context<Self>) -> Self {
         let console_input = cx.new(|cx| TextInput::new(t("debug.console_placeholder"), cx));
         let watch_input = cx.new(|cx| TextInput::new(t("debug.watch_placeholder"), cx));
+        let bp_input = cx.new(|cx| TextInput::new(t("debug.bp_condition_placeholder"), cx));
         let subs = vec![
             cx.observe(&model, |_, _, cx| cx.notify()),
             cx.subscribe(&console_input, |_, _, _: &InputEvent, cx| cx.notify()),
@@ -656,6 +784,8 @@ impl DebugPanel {
             config_error: None,
             console_input,
             watch_input,
+            bp_input,
+            editing: None,
             focus_handle: cx.focus_handle(),
             _subs: subs,
         }
@@ -665,6 +795,115 @@ impl DebugPanel {
         let expr = self.console_input.read(cx).text().to_string();
         self.console_input.update(cx, |i, cx| i.set_text("", cx));
         self.model.update(cx, |m, cx| m.evaluate_in_console(expr, cx));
+    }
+
+    /// Opens the inline editor for the breakpoint at `path`:`line` (1-based).
+    pub fn begin_breakpoint_edit(&mut self, path: PathBuf, line: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let draft = self.model.read(cx).breakpoint(&path, line).cloned().unwrap_or_default();
+        let field = if !draft.log_message.is_empty() {
+            BreakpointField::LogMessage
+        } else if draft.condition.is_empty() && !draft.hit_condition.is_empty() {
+            BreakpointField::HitCount
+        } else {
+            BreakpointField::Condition
+        };
+        self.editing = Some(BreakpointEdit { path, line, field, draft });
+        self.show_field(field, cx);
+        window.focus(&self.bp_input.focus_handle(cx));
+        cx.notify();
+    }
+
+    /// Keeps what was typed for the current field and shows `field` instead.
+    fn switch_breakpoint_field(&mut self, field: BreakpointField, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.bp_input.read(cx).text().to_string();
+        let Some(edit) = self.editing.as_mut() else { return };
+        *edit.field.of(&mut edit.draft) = text;
+        edit.field = field;
+        self.show_field(field, cx);
+        window.focus(&self.bp_input.focus_handle(cx));
+        cx.notify();
+    }
+
+    fn show_field(&mut self, field: BreakpointField, cx: &mut Context<Self>) {
+        let Some(edit) = self.editing.as_mut() else { return };
+        let text = field.of(&mut edit.draft).clone();
+        self.bp_input.update(cx, |i, cx| {
+            i.set_placeholder(field.placeholder());
+            i.set_text(&text, cx);
+        });
+    }
+
+    fn save_breakpoint_edit(&mut self, _: &SaveBreakpointEdit, _: &mut Window, cx: &mut Context<Self>) {
+        let text = self.bp_input.read(cx).text().to_string();
+        let Some(mut edit) = self.editing.take() else { return };
+        *edit.field.of(&mut edit.draft) = text;
+        self.model.update(cx, |m, cx| m.set_breakpoint(edit.path, edit.line, edit.draft, cx));
+        cx.notify();
+    }
+
+    fn cancel_breakpoint_edit(&mut self, _: &CancelBreakpointEdit, _: &mut Window, cx: &mut Context<Self>) {
+        self.editing = None;
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn breakpoint_edit_for_test(&self) -> Option<(PathBuf, usize, BreakpointField)> {
+        self.editing.as_ref().map(|e| (e.path.clone(), e.line, e.field))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn switch_breakpoint_field_for_test(
+        &mut self,
+        field: BreakpointField,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.switch_breakpoint_field(field, window, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn breakpoint_input_for_test(&self) -> Entity<TextInput> {
+        self.bp_input.clone()
+    }
+
+    fn breakpoint_editor(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let edit = self.editing.as_ref()?;
+        let ui = cx.theme().ui.clone();
+        let tabs = BreakpointField::ALL.into_iter().map(|field| {
+            let selected = field == edit.field;
+            div()
+                .id(SharedString::from(format!("bp-field-{field:?}")))
+                .debug_selector(move || format!("bp-field-{field:?}"))
+                .px_2()
+                .py(px(1.))
+                .rounded_md()
+                .text_xs()
+                .cursor_pointer()
+                .when(selected, |d| d.bg(c(ui.accent)).text_color(c(ui.accent_text)))
+                .when(!selected, |d| d.text_color(c(ui.text_muted)).hover(|s| s.bg(c(ui.hover))))
+                .child(field.label())
+                .on_click(cx.listener(move |this, _, window, cx| this.switch_breakpoint_field(field, window, cx)))
+        });
+        Some(
+            div()
+                .key_context("DebugBreakpointInput")
+                .on_action(cx.listener(Self::save_breakpoint_edit))
+                .on_action(cx.listener(Self::cancel_breakpoint_edit))
+                .mx_2()
+                .mb_1()
+                .p_1()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .rounded_md()
+                .border_1()
+                .border_color(c(ui.accent))
+                .bg(c(ui.surface))
+                .child(div().flex().gap_1().children(tabs))
+                .child(self.bp_input.clone())
+                .child(div().text_xs().text_color(c(ui.text_muted)).child(t("debug.bp_edit_hint")))
+                .into_any_element(),
+        )
     }
 
     fn add_watch(&mut self, _: &AddWatch, _: &mut Window, cx: &mut Context<Self>) {
@@ -943,20 +1182,23 @@ impl Render for DebugPanel {
                 .child(self.watch_input.clone()),
         );
         // Breakpoints.
-        let breakpoints: Vec<(PathBuf, usize)> = self
+        let breakpoints: Vec<(PathBuf, usize, Breakpoint)> = self
             .model
             .read(cx)
             .breakpoints
             .iter()
-            .flat_map(|(p, lines)| lines.iter().map(move |l| (p.clone(), *l)))
+            .flat_map(|(p, lines)| lines.iter().map(move |(l, bp)| (p.clone(), *l, bp.clone())))
             .collect();
         body = body.child(section_title(t("debug.breakpoints"), &ui));
         if breakpoints.is_empty() {
             body = body.child(div().px_3().text_xs().text_color(c(ui.text_muted)).child(t("debug.no_breakpoints")));
         }
-        for (i, (path, line)) in breakpoints.into_iter().enumerate() {
+        for (i, (path, line, bp)) in breakpoints.into_iter().enumerate() {
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            let (open_path, remove_path) = (path.clone(), path.clone());
+            let (open_path, remove_path, edit_path) = (path.clone(), path.clone(), path.clone());
+            let is_editing = self.editing.as_ref().is_some_and(|e| e.path == path && e.line == line);
+            let summary = bp.summary();
+            let mark = bp.mark();
             body = body.child(
                 div()
                     .id(("bp", i))
@@ -965,12 +1207,41 @@ impl Render for DebugPanel {
                     .items_center()
                     .gap_2()
                     .px_3()
-                    .h(px(20.))
+                    .min_h(px(20.))
                     .text_sm()
                     .cursor_pointer()
                     .hover(|s| s.bg(c(ui.hover)))
-                    .child(div().size(px(8.)).rounded_full().bg(c(ui.error)))
-                    .child(div().flex_1().child(format!("{name}:{line}")))
+                    .when(is_editing, |d| d.bg(c(ui.hover)))
+                    .child(
+                        div()
+                            .flex_none()
+                            .size(px(8.))
+                            .rounded(if mark == BreakpointMark::Log { px(2.) } else { px(4.) })
+                            .bg(c(ui.error)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(format!("{name}:{line}"))
+                            .when_some(summary, |d, s| {
+                                d.child(div().text_xs().text_color(c(ui.text_muted)).truncate().child(s))
+                            }),
+                    )
+                    .child(
+                        div()
+                            .id(("bp-edit", i))
+                            .debug_selector(move || format!("bp-edit-{i}"))
+                            .invisible()
+                            .group_hover("bp-row", |s| s.visible())
+                            .child(svg().path("icons/edit.svg").size(px(12.)).text_color(c(ui.text_muted)))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.begin_breakpoint_edit(edit_path.clone(), line, window, cx)
+                            })),
+                    )
                     .child(
                         div()
                             .id(("bp-remove", i))
@@ -985,6 +1256,9 @@ impl Render for DebugPanel {
                     )
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(DebugPanelEvent::Open(open_path.clone(), line)))),
             );
+            if is_editing && let Some(editor) = self.breakpoint_editor(cx) {
+                body = body.child(editor);
+            }
         }
         // Debug console.
         let console = self.model.read(cx).console.clone();

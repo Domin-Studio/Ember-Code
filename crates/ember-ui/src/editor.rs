@@ -25,6 +25,16 @@ pub use lsp::{
     TriggerCompletion, TriggerParameterHints, strip_snippet,
 };
 
+/// How a breakpoint is drawn in the gutter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BreakpointMark {
+    Plain,
+    /// Has a condition or hit count.
+    Conditional,
+    /// A logpoint: prints instead of stopping.
+    Log,
+}
+
 pub enum EditorEvent {
     Saved(PathBuf),
     Error(String),
@@ -45,6 +55,8 @@ pub enum EditorEvent {
     CursorMoved(usize),
     /// Add or remove a breakpoint on this (0-based) line.
     ToggleBreakpoint(usize),
+    /// Add a breakpoint on this (0-based) line if needed and edit its condition.
+    EditBreakpoint(usize),
 }
 
 /// A generated inline diff shown in a read-only editor.
@@ -103,7 +115,7 @@ pub struct Editor {
     /// Cursor line and buffer version last reported with `CursorMoved`.
     cursor_reported: (usize, u64),
     /// Breakpoint lines and the line execution is stopped on (0-based).
-    breakpoints: Vec<usize>,
+    breakpoints: Vec<(usize, BreakpointMark)>,
     exec_line: Option<usize>,
     /// Scrollbar drag in progress: how far below the thumb's top it was grabbed.
     scrollbar_grab: Option<f32>,
@@ -628,7 +640,12 @@ impl Editor {
     }
 
     /// Breakpoint lines and the stopped line, from the debugger (0-based).
-    pub fn set_debug_marks(&mut self, breakpoints: Vec<usize>, exec_line: Option<usize>, cx: &mut Context<Self>) {
+    pub fn set_debug_marks(
+        &mut self,
+        breakpoints: Vec<(usize, BreakpointMark)>,
+        exec_line: Option<usize>,
+        cx: &mut Context<Self>,
+    ) {
         if self.breakpoints != breakpoints || self.exec_line != exec_line {
             self.breakpoints = breakpoints;
             self.exec_line = exec_line;
@@ -638,7 +655,12 @@ impl Editor {
 
     #[cfg(test)]
     pub(crate) fn debug_marks_for_test(&self) -> (Vec<usize>, Option<usize>) {
-        (self.breakpoints.clone(), self.exec_line)
+        (self.breakpoints.iter().map(|(l, _)| *l).collect(), self.exec_line)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn breakpoint_marks_for_test(&self) -> Vec<(usize, BreakpointMark)> {
+        self.breakpoints.clone()
     }
 
     fn toggle_breakpoint_action(
@@ -649,6 +671,11 @@ impl Editor {
     ) {
         let line = self.state.buffer.char_to_line(self.state.selections().primary().head);
         cx.emit(EditorEvent::ToggleBreakpoint(line));
+    }
+
+    fn edit_breakpoint_action(&mut self, _: &crate::actions::EditBreakpoint, _: &mut Window, cx: &mut Context<Self>) {
+        let line = self.state.buffer.char_to_line(self.state.selections().primary().head);
+        cx.emit(EditorEvent::EditBreakpoint(line));
     }
 
     /// The file this diff view compares, if it is one.
@@ -1089,6 +1116,7 @@ impl Render for Editor {
             .on_action(cx.listener(Self::trigger_parameter_hints))
             .on_action(cx.listener(Self::signature_dismiss))
             .on_action(cx.listener(Self::toggle_breakpoint_action))
+            .on_action(cx.listener(Self::edit_breakpoint_action))
             .children(popups)
             .track_focus(&self.focus_handle)
             .size_full()
@@ -1675,11 +1703,15 @@ impl Element for EditorElement {
             for d in lines.iter().filter(|d| d.start == 0) {
                 let dot = px(9.);
                 let y = d.y + (line_height - dot) / 2.;
-                if ed.breakpoints.contains(&d.line) {
-                    markers.push(
-                        fill(Bounds::new(point(bounds.left() + px(7.), y), size(dot, dot)), c(theme.ui.error))
-                            .corner_radii(dot / 2.),
-                    );
+                if let Some((_, mark)) = ed.breakpoints.iter().find(|(l, _)| *l == d.line) {
+                    let origin = point(bounds.left() + px(7.), y);
+                    // Plain: a dot. Conditional: a dot with a bar across. Logpoint: a rounded square.
+                    let radius = if *mark == BreakpointMark::Log { px(2.) } else { dot / 2. };
+                    markers.push(fill(Bounds::new(origin, size(dot, dot)), c(theme.ui.error)).corner_radii(radius));
+                    if *mark == BreakpointMark::Conditional {
+                        let bar = Bounds::new(point(origin.x + px(2.), origin.y + px(4.)), size(dot - px(4.), px(1.)));
+                        markers.push(fill(bar, c(theme.editor.background)));
+                    }
                 }
                 if ed.exec_line == Some(d.line) {
                     markers.push(
