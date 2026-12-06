@@ -1,0 +1,21 @@
+[package]
+name = "word-count"
+description = "Example Ember Code plugin: word count of the active file in the status bar"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# Built separately for wasm32-unknown-unknown; not part of the main workspace.
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = "0.64"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true

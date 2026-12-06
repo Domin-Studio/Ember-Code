@@ -49,3 +49,8 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
   messages), Go to Definition (`F12`, `Ctrl+Click`), completion (`Ctrl+Space` and trigger characters,
   fuzzy filtering, snippets inserted as plain text) and Format Document (`Shift+Alt+F`). UTF-8
   positions are negotiated when the server supports them; full-document sync.
+- Plugins (`ember-plugin-host`, plugin API 0.1 in `sdk/wit`): WebAssembly components on Wasmtime
+  with no WASI, permission-checked host functions, a 64 MB memory cap and a CPU budget per call.
+  Ember Code asks before a plugin first runs (and when its permissions change). Plugins can add
+  palette commands, show status-bar text, notify, and read files in the open folder. *Plugins:
+  Install from Folder…*, *Show Running Plugins*, *Open Plugins Folder*. Example: `sdk/examples/word-count`.

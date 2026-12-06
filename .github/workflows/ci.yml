@@ -39,6 +39,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
+          # Tests build the example plugins for this target.
+          targets: wasm32-unknown-unknown
       - name: Install Linux system libraries (GPUI)
         if: runner.os == 'Linux'
         run: |

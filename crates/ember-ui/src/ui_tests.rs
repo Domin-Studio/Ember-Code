@@ -623,3 +623,44 @@ fn language_server_features(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("shift-alt-f");
     wait_until(cx, |cx| text(&editor, cx).starts_with("// formatted\n"));
 }
+
+#[gpui::test]
+fn plugins_ask_for_permission_then_add_commands_and_status(cx: &mut TestAppContext) {
+    // Build the example plugin (cached by cargo across runs).
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let example = manifest_dir.join("../../sdk/examples/word-count");
+    let target = manifest_dir.join("../../target/plugin-fixtures");
+    let status = std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
+        .args(["build", "--release", "-q", "--target", "wasm32-unknown-unknown", "--manifest-path"])
+        .arg(example.join("Cargo.toml"))
+        .arg("--target-dir")
+        .arg(&target)
+        .status()
+        .unwrap();
+    assert!(status.success(), "needs `rustup target add wasm32-unknown-unknown`");
+    let plugins = tempfile::tempdir().unwrap();
+    let installed = plugins.path().join("ember.word-count");
+    std::fs::create_dir(&installed).unwrap();
+    std::fs::copy(example.join("plugin.toml"), installed.join("plugin.toml")).unwrap();
+    std::fs::copy(target.join("wasm32-unknown-unknown/release/word_count.wasm"), installed.join("plugin.wasm"))
+        .unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::write(folder.path().join("notes.txt"), "a b c d e\n").unwrap();
+
+    init(cx);
+    crate::workspace::TEST_PLUGINS_DIR.with(|d| *d.borrow_mut() = Some(plugins.path().to_path_buf()));
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_folder(folder.path().to_path_buf(), window, cx)));
+    wait_until(cx, |cx| cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Allow");
+    let store = ws.read_with(cx, |ws, _| ws.plugins_for_test());
+    wait_until(cx, |cx| !store.read_with(cx, |s, _| s.commands().is_empty()));
+    let labels: Vec<String> = store.read_with(cx, |s, _| s.commands().into_iter().map(|c| c.label).collect());
+    assert_eq!(labels, ["Word Count: Count Words in Active File"]);
+    let approvals = std::fs::read_to_string(plugins.path().join("approvals.toml")).unwrap();
+    assert!(approvals.contains("allowed = true"), "{approvals}");
+
+    // Opening a file updates the plugin's status-bar text.
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(folder.path().join("notes.txt"), window, cx)));
+    wait_until(cx, |cx| store.read_with(cx, |s, _| s.statuses()) == ["5 words"]);
+}

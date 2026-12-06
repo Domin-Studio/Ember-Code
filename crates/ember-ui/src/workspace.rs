@@ -8,6 +8,7 @@ use crate::find::{FindBar, FindEvent};
 use crate::git::{GitEvent, GitModel, SourceControlEvent, SourceControlPanel};
 use crate::lsp::{LspEvent, LspStore};
 use crate::palette::{Palette, PaletteEvent, PaletteMode};
+use crate::plugins::{PluginEvent, PluginStore};
 use crate::search::{SearchEvent, SearchPanel};
 use crate::terminal::{TerminalPanel, TerminalPanelEvent};
 use crate::theme::{ActiveTheme, SettingsState, ThemeState, c};
@@ -28,6 +29,12 @@ struct Notice {
     is_error: bool,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Tests may point the plugin store at a temporary folder.
+    pub(crate) static TEST_PLUGINS_DIR: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SidebarView {
     Explorer,
@@ -42,6 +49,7 @@ pub struct Workspace {
     git: Entity<GitModel>,
     scm: Entity<SourceControlPanel>,
     lsp: Entity<LspStore>,
+    plugins: Entity<PluginStore>,
     /// A language-server location to select once its file has loaded.
     pending_lsp_reveal: Option<(PathBuf, ember_lsp::lsp_types::Range, ember_lsp::Encoding)>,
     /// HEAD commit the open editors' change markers were computed against.
@@ -111,6 +119,36 @@ impl Workspace {
             LspEvent::Open { path, range, encoding } => this.open_file_lsp(path.clone(), *range, *encoding, window, cx),
         });
         let lsp_changed = cx.observe(&lsp, |_, _, cx| cx.notify());
+        // Tests never touch the user's real plugins folder.
+        #[cfg(not(test))]
+        let plugins_dir = ember_settings::data_dir().map(|d| d.join("plugins"));
+        #[cfg(test)]
+        let plugins_dir = TEST_PLUGINS_DIR.with(|d| d.borrow().clone());
+        let plugins = cx.new(|cx| PluginStore::new(plugins_dir, cx));
+        let plugins_sub = cx.subscribe_in(&plugins, window, |this, store, ev: &PluginEvent, window, cx| match ev {
+            PluginEvent::Notice(msg, is_error) => this.notify(msg.clone(), *is_error, cx),
+            PluginEvent::NeedsApproval { id, name, permissions } => {
+                let detail = if permissions.is_empty() {
+                    "It asks for no permissions.".to_string()
+                } else {
+                    format!("It will be able to:\n• {}", permissions.join("\n• "))
+                };
+                let answer = window.prompt(
+                    PromptLevel::Info,
+                    &format!("Allow the plugin \"{name}\" to run?"),
+                    Some(&detail),
+                    &["Allow", "Don't Allow"],
+                    cx,
+                );
+                let (store, id) = (store.clone(), id.clone());
+                cx.spawn(async move |_, cx| {
+                    let allowed = answer.await == Ok(0);
+                    store.update(cx, |s, cx| s.approve(&id, allowed, cx)).ok();
+                })
+                .detach();
+            }
+        });
+        let plugins_changed = cx.observe(&plugins, |_, _, cx| cx.notify());
         let updates = cx.new(Updates::new);
         let updates_notice =
             cx.subscribe(&updates, |this, _, n: &UpdatesNotice, cx| this.notify(n.message.clone(), n.is_error, cx));
@@ -122,6 +160,7 @@ impl Workspace {
             git,
             scm,
             lsp,
+            plugins,
             pending_lsp_reveal: None,
             diff_head: None,
             sidebar_view: SidebarView::Explorer,
@@ -152,6 +191,8 @@ impl Workspace {
                 scm_sub,
                 lsp_sub,
                 lsp_changed,
+                plugins_sub,
+                plugins_changed,
                 updates_notice,
                 updates_changed,
             ],
@@ -201,7 +242,8 @@ impl Workspace {
         self.watch_root(cx);
         let folder = self.root.as_ref().map(|r| r.path.clone());
         self.git.update(cx, |g, cx| g.open(folder.clone(), cx));
-        self.lsp.update(cx, |l, cx| l.set_root(folder, cx));
+        self.lsp.update(cx, |l, cx| l.set_root(folder.clone(), cx));
+        self.plugins.update(cx, |p, cx| p.set_workspace(folder, cx));
         if let Some((panel, _)) = &self.terminal {
             let cwd = self.root.as_ref().map(|r| r.path.clone());
             panel.update(cx, |p, _| p.set_cwd(cwd));
@@ -378,6 +420,11 @@ impl Workspace {
             self.active = ix;
             window.focus(&editor.focus_handle(cx));
             self.update_title(window, cx);
+            let rel = editor.read(cx).path().and_then(|p| {
+                let root = self.root.as_ref()?;
+                p.strip_prefix(&root.path).ok().map(|r| r.to_string_lossy().replace('\\', "/"))
+            });
+            self.plugins.update(cx, |p, cx| p.set_active_file(rel, cx));
             if self.find_visible
                 && let Some((bar, _)) = &self.find
             {
@@ -534,8 +581,45 @@ impl Workspace {
     }
 
     #[cfg(test)]
+    pub(crate) fn plugins_for_test(&self) -> Entity<PluginStore> {
+        self.plugins.clone()
+    }
+
+    #[cfg(test)]
     pub(crate) fn git_for_test(&self) -> Entity<GitModel> {
         self.git.clone()
+    }
+
+    // ------------------------------------------------------------ plugins
+
+    fn on_install_plugin(&mut self, _: &InstallPluginFromFolder, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Install Plugin".into()),
+        });
+        let plugins = self.plugins.clone();
+        cx.spawn_in(window, async move |_, cx| {
+            if let Ok(Ok(Some(mut paths))) = paths.await
+                && let Some(dir) = paths.pop()
+            {
+                plugins.update(cx, |p, cx| p.install_folder(dir, cx)).ok();
+            }
+        })
+        .detach();
+    }
+
+    fn on_show_plugins(&mut self, _: &ShowPlugins, _: &mut Window, cx: &mut Context<Self>) {
+        let summary = self.plugins.read(cx).installed_summary();
+        self.notify(summary, false, cx);
+    }
+
+    fn on_open_plugins_folder(&mut self, _: &OpenPluginsFolder, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(dir) = self.plugins.read(cx).dir().map(Path::to_path_buf) {
+            let _ = std::fs::create_dir_all(&dir);
+            cx.reveal_path(&dir);
+        }
     }
 
     // ------------------------------------------------------------ terminal
@@ -812,7 +896,11 @@ impl Workspace {
 
     fn show_palette(&mut self, mode: PaletteMode, window: &mut Window, cx: &mut Context<Self>) {
         let palette = match mode {
-            PaletteMode::Commands => cx.new(Palette::commands),
+            PaletteMode::Commands => {
+                let extra =
+                    self.plugins.read(cx).commands().into_iter().map(|c| (c.label, c.plugin_id, c.id)).collect();
+                cx.new(|cx| Palette::commands_with(extra, cx))
+            }
             PaletteMode::Themes => {
                 let current = cx.theme().name.clone();
                 self.theme_before_preview = Some(current.clone());
@@ -864,6 +952,11 @@ impl Workspace {
                 this.theme_before_preview = None;
                 this.apply_theme(name.clone(), cx);
                 this.close_palette(window, cx);
+            }
+            PaletteEvent::RunPlugin { plugin_id, command } => {
+                let (plugin_id, command) = (plugin_id.clone(), command.clone());
+                this.close_palette(window, cx);
+                this.plugins.update(cx, |p, cx| p.run_command(plugin_id, command, cx));
             }
             PaletteEvent::ChooseBranch(branch) => {
                 let branch = branch.clone();
@@ -1296,6 +1389,9 @@ impl Workspace {
         let ui = cx.theme().ui.clone();
         let item = |text: String| div().px_2().child(text);
         let mut right: Vec<AnyElement> = Vec::new();
+        for status in self.plugins.read(cx).statuses() {
+            right.push(item(status).into_any_element());
+        }
         if let Some(editor) = self.active_editor() {
             let e = editor.read(cx);
             let sels = e.state.selections();
@@ -1521,6 +1617,9 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_find_in_files))
             .on_action(cx.listener(Self::on_toggle_terminal))
             .on_action(cx.listener(Self::on_show_source_control))
+            .on_action(cx.listener(Self::on_install_plugin))
+            .on_action(cx.listener(Self::on_show_plugins))
+            .on_action(cx.listener(Self::on_open_plugins_folder))
             .on_action(cx.listener(Self::on_git_switch_branch))
             .on_action(cx.listener(Self::on_git_pull))
             .on_action(cx.listener(Self::on_git_push))

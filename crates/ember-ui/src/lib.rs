@@ -10,6 +10,7 @@ mod git;
 mod input;
 mod lsp;
 mod palette;
+mod plugins;
 mod search;
 mod terminal;
 mod theme;

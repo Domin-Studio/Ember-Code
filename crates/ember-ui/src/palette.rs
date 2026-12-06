@@ -27,6 +27,7 @@ pub enum PaletteEvent {
     PreviewTheme(String),
     ChooseTheme(String),
     ChooseBranch(ember_git::Branch),
+    RunPlugin { plugin_id: String, command: String },
 }
 
 impl EventEmitter<PaletteEvent> for Palette {}
@@ -37,6 +38,7 @@ enum Payload {
     File(PathBuf),
     Theme(String),
     Branch(ember_git::Branch),
+    Plugin(String, String),
 }
 
 struct Item {
@@ -60,8 +62,9 @@ pub struct Palette {
 const MAX_RESULTS: usize = 200;
 
 impl Palette {
-    pub fn commands(cx: &mut Context<Self>) -> Self {
-        let items = actions::commands()
+    /// The command list plus plugin commands (`label`, plugin id, command id).
+    pub fn commands_with(plugin_commands: Vec<(String, String, String)>, cx: &mut Context<Self>) -> Self {
+        let mut items: Vec<Item> = actions::commands()
             .into_iter()
             .map(|cmd| Item {
                 label: cmd.label.into(),
@@ -69,6 +72,11 @@ impl Palette {
                 payload: Payload::Command(cmd.action),
             })
             .collect();
+        items.extend(plugin_commands.into_iter().map(|(label, plugin, command)| Item {
+            label,
+            detail: Some("plugin".into()),
+            payload: Payload::Plugin(plugin, command),
+        }));
         Self::with_items(PaletteMode::Commands, items, cx)
     }
 
@@ -198,6 +206,7 @@ impl Palette {
             Payload::File(p) => PaletteEvent::OpenFile(p),
             Payload::Theme(t) => PaletteEvent::ChooseTheme(t),
             Payload::Branch(b) => PaletteEvent::ChooseBranch(b),
+            Payload::Plugin(plugin_id, command) => PaletteEvent::RunPlugin { plugin_id, command },
         };
         cx.emit(event);
     }

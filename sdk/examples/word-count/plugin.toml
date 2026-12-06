@@ -1,0 +1,14 @@
+manifest_version = 1
+id = "ember.word-count"
+name = "Word Count"
+version = "0.1.0"
+description = "Shows the number of words in the active file in the status bar."
+publisher = "ember"
+license = "MIT OR Apache-2.0"
+categories = ["other"]
+entry = "plugin.wasm"
+permissions = ["workspace.read", "ui.statusbar", "ui.commands"]
+
+[engines]
+ember = ">=0.1.0"
+plugin_api = "0.1"

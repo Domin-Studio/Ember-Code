@@ -12,6 +12,7 @@ repository = "https://github.com/Domin-Studio/Ember-Code"
 # which libc 0.2.190 removed from its Linux bindings. Cargo.lock therefore pins
 # libc = 0.2.189 and mio = 1.2.4 (mio 1.2.5 requires libc >= 0.2.190).
 # Do not `cargo update` these until gpui no longer depends on xattr 0.2; the Linux CI job catches a regression.
+# For the same reason wasmtime stays at 50.x (wasmtime 51 requires libc >= 0.2.190).
 [workspace.dependencies]
 ember-text = { path = "crates/ember-text" }
 ember-theme = { path = "crates/ember-theme" }
@@ -25,6 +26,7 @@ ember-search = { path = "crates/ember-search" }
 ember-terminal = { path = "crates/ember-terminal" }
 ember-git = { path = "crates/ember-git" }
 ember-lsp = { path = "crates/ember-lsp" }
+ember-plugin-host = { path = "crates/ember-plugin-host" }
 ropey = "1.6"
 serde = { version = "1", features = ["derive"] }
 toml = "1"
