@@ -6,8 +6,8 @@ use crate::theme::{ActiveTheme, c};
 use ember_i18n::{t, tf};
 use ember_project::{Entry, Root};
 use gpui::{
-    App, ClipboardItem, Context, Corner, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, KeyBinding,
-    MouseButton, MouseDownEvent, Pixels, Point, PromptLevel, Render, SharedString, Subscription,
+    App, ClipboardItem, Context, Corner, Entity, EventEmitter, ExternalPaths, FocusHandle, Focusable, IntoElement,
+    KeyBinding, MouseButton, MouseDownEvent, Pixels, Point, PromptLevel, Render, SharedString, Subscription,
     UniformListScrollHandle, Window, actions, anchored, deferred, div, prelude::*, px, svg, uniform_list,
 };
 use std::collections::{HashMap, HashSet};
@@ -44,6 +44,41 @@ struct Row {
     depth: usize,
     entry: Entry,
     expanded: bool,
+}
+
+/// A file or folder being dragged in the explorer (also its drag preview).
+#[derive(Clone)]
+pub struct DraggedEntry {
+    path: PathBuf,
+    name: String,
+    is_dir: bool,
+}
+
+impl Render for DraggedEntry {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let ui = cx.theme().ui.clone();
+        div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .px_2()
+            .py_0p5()
+            .rounded_md()
+            .bg(c(ui.surface_raised))
+            .border_1()
+            .border_color(c(ui.accent))
+            .shadow_md()
+            .text_sm()
+            .text_color(c(ui.text))
+            .map(|d| {
+                if self.is_dir {
+                    d.child(svg().path("icons/folder.svg").size(px(14.)).text_color(c(ui.accent)))
+                } else {
+                    d.child(crate::ui_kit::file_icon(&self.name, 14.))
+                }
+            })
+            .child(self.name.clone())
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -293,6 +328,22 @@ impl Explorer {
         let target = self.command_target();
         if let Some(dir) = self.target_dir(target.as_deref()) {
             self.start_edit(EditKind::NewFolder, dir, window, cx);
+        }
+    }
+
+    /// Drag & drop: moves `from` into the folder `dir` (tabs follow, like a rename).
+    pub(crate) fn move_entry(&mut self, from: PathBuf, dir: PathBuf, cx: &mut Context<Self>) {
+        match ember_project::move_into(&from, &dir) {
+            Ok(to) if to == from => {}
+            Ok(to) => {
+                let old_parent = from.parent().map(Path::to_path_buf);
+                cx.emit(ExplorerEvent::Renamed { from, to: to.clone() });
+                self.expanded.insert(dir.clone());
+                self.reload_dirs(old_parent.into_iter().chain([dir]), cx);
+                self.selected = Some(to);
+                cx.notify();
+            }
+            Err(e) => cx.emit(ExplorerEvent::Error(e.to_string())),
         }
     }
 
@@ -584,6 +635,18 @@ impl Render for Explorer {
                     .id("explorer-body")
                     .flex_1()
                     .min_h_0()
+                    // Empty space below the tree is the folder itself.
+                    .drag_over::<DraggedEntry>(|style, _, _, cx| style.bg(c(cx.theme().ui.accent.with_alpha(0x14))))
+                    .on_drop(cx.listener(|this, d: &DraggedEntry, _, cx| {
+                        if let Some(root) = this.root.as_ref().map(|r| r.path.clone()) {
+                            this.move_entry(d.path.clone(), root, cx)
+                        }
+                    }))
+                    .on_drop(cx.listener(|_, paths: &ExternalPaths, _, cx| {
+                        for p in paths.paths().iter().filter(|p| p.is_file()) {
+                            cx.emit(ExplorerEvent::OpenFile(p.clone()));
+                        }
+                    }))
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(|this, ev: &MouseDownEvent, _, cx| this.open_menu(None, ev.position, cx)),
@@ -647,6 +710,14 @@ impl Explorer {
             None => ui.text,
         };
         let path = row.entry.path.clone();
+        // Dropping on a folder moves into it; on a file, into the file's folder.
+        let drop_dir = if row.entry.is_dir {
+            row.entry.path.clone()
+        } else {
+            row.entry.path.parent().map(Path::to_path_buf).unwrap_or_default()
+        };
+        let dragged =
+            DraggedEntry { path: row.entry.path.clone(), name: row.entry.name.clone(), is_dir: row.entry.is_dir };
         let name: gpui::AnyElement = match (&self.editing, renaming) {
             (Some(edit), true) => {
                 div().key_context("ExplorerEdit").flex_1().min_w_0().child(edit.input.clone()).into_any_element()
@@ -655,6 +726,16 @@ impl Explorer {
         };
         div()
             .id(("row", ix))
+            .debug_selector({
+                let name = row.entry.name.clone();
+                move || format!("explorer-row-{name}")
+            })
+            .on_drag(dragged, |d, _, _, cx| cx.new(|_| d.clone()))
+            .drag_over::<DraggedEntry>(|style, _, _, cx| style.bg(c(cx.theme().ui.accent.with_alpha(0x33))))
+            .on_drop(cx.listener(move |this, d: &DraggedEntry, _, cx| {
+                cx.stop_propagation();
+                this.move_entry(d.path.clone(), drop_dir.clone(), cx)
+            }))
             .flex()
             .items_center()
             .gap_1()

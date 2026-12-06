@@ -20,7 +20,7 @@ Each milestone ships as reviewed pull requests. Nothing is called "supported" un
 - ✅ `ember-project`: file tree, quick-open index, safe file operations (backend)
 - ✅ Custom title bar, activity bar, explorer, tabs, editor view, status bar, command palette, Go to File
 - ✅ Explorer context menu: new file/folder, rename (F2), delete to Recycle Bin/Trash (Del, confirmed), copy path, reveal in file manager; open tabs follow renames
-- ⏳ Explorer drag & drop
+- ✅ Explorer drag & drop (move within the tree, open files dropped from the OS)
 - ✅ In-file find & replace (literal/regex, case, whole word, capture groups, Replace All as one undo step)
 - ✅ Cursor blink (stops when unfocused, respects `editor.cursor_blink`)
 - ✅ Editor polish: indent guides, bracket match, occurrence highlight, smooth caret, draggable scrollbar with overview ruler
