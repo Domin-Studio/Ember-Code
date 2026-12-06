@@ -1772,6 +1772,13 @@ name = "ember-core"
 version = "0.1.0"
 
 [[package]]
+name = "ember-discord"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "ember-git"
 version = "0.1.0"
 dependencies = [
@@ -1902,6 +1909,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "ember-core",
+ "ember-discord",
  "ember-git",
  "ember-i18n",
  "ember-lsp",
