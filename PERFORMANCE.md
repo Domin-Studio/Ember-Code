@@ -1,6 +1,6 @@
 # Performance
 
-**No VS Code comparison yet.** This file only contains numbers measured with the method below. Numbers from third parties are never copied here.
+This file only contains numbers measured on our own machines with the method stated. Numbers from third parties are never copied here.
 
 ## Targets (release builds, Windows 11, reference machine TBD)
 
@@ -38,6 +38,27 @@ Not yet the full method: 5 runs instead of 10, and a 10 s idle instead of 60 s. 
 | Threads | 28 |
 
 Caveats: "window created" is when Windows reports a main window handle, not the first painted frame (GPUI has no first-frame hook yet). The cold run's working set (107 MB) was higher; the cause (probably first-run shader compilation and font loading) has not been investigated. These numbers say nothing about VS Code until both editors are measured on this machine with the method above.
+
+## Ember Code vs VS Code (2026-12-06)
+
+Measured with [`benches/compare-vscode.ps1`](benches/compare-vscode.ps1) (anyone can rerun it); raw data in [`benches/results/2026-12-06-ember-vs-vscode.csv`](benches/results/2026-12-06-ember-vs-vscode.csv).
+
+- **Machine:** Windows 11 Pro (build 26300), AMD Ryzen 7 5700X, AMD Radeon RX 9070, 32 GB RAM.
+- **Versions:** Ember Code at the merge of #24 plus i18n (release build); **VS Code 1.144.0**.
+- **Setup:** both open the same folder (this repository). VS Code runs as a separate instance with a throwaway profile and `--disable-extensions`; Ember Code has no plugins and no language server running. 5 runs each, 10 s idle, medians of runs 2–5.
+
+| | Ember Code | VS Code | Ratio |
+|---|---|---|---|
+| Launch → OS window created | **195 ms** | 418 ms | 2.1× faster |
+| Processes | **1** | 9 | |
+| Working set, all processes, after 10 s idle | **74.6 MB** | 2004 MB | 27× less (see caveat) |
+| Private memory, all processes, after 10 s idle | **~100 MB** | ~1362 MB | ~13× less |
+
+Caveats, so the numbers aren't oversold:
+- **Summed working sets overstate VS Code.** Its 9 Electron processes share libraries, and each process's working set counts those shared pages again. Private memory, which isn't shared, is the fairer comparison: about **13×**. VS Code's private total comes from one diagnostic run (renderer 381 MB, four Node helper processes 79–224 MB each, main 133 MB, GPU 143 MB, network and crash handler); Ember's from the earlier measurement above.
+- **"Window created" isn't "ready to type".** It's when Windows reports the main window; VS Code keeps loading after that. Measuring time-to-interactive needs instrumentation in both editors.
+- **VS Code was warm.** It was already running on this machine (in another instance), so its files were cached. Run 1 of each editor is the colder number (Ember 505 ms, VS Code 415 ms).
+- **Extensions disabled.** Typical VS Code setups with extensions use more; Ember with language servers and plugins will use more too. Those comparisons come later.
 
 ## Binary size (release `ember.exe`, Windows, from CI)
 
