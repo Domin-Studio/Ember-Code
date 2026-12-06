@@ -59,7 +59,8 @@ Each milestone ships as reviewed pull requests. Nothing is called "supported" un
 - ⏳ Additional providers: OpenAI, Gemini, OpenRouter, Ollama
 
 ## Phase 6 — Performance & compatibility
-- ⏳ Benchmark suite vs VS Code (see `PERFORMANCE.md`)
+- ✅ First comparison with VS Code: start-up and idle memory (`benches/compare-vscode.ps1`, results in `PERFORMANCE.md`)
+- ⏳ Benchmark suite vs VS Code: time-to-interactive, typing latency, large files, project search
 - ⏳ Large-workspace and large-file testing
 - ⏳ VS Code settings/keybinding import
 - ⏳ VS Code extension compatibility study (Open VSX only)

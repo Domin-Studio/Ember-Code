@@ -470,16 +470,22 @@ fn terminal_opens_routes_keys_to_the_shell_and_hides(cx: &mut TestAppContext) {
     let view = panel.read_with(cx, |p, _| p.active_view()).expect("a shell started");
     assert!(cx.update(|window, cx| view.focus_handle(cx).is_focused(window)), "the new terminal has focus");
 
+    // Workbench shortcuts that matter still work from the terminal. Checked
+    // before sending any input: the real shell may exit after Ctrl+C on some
+    // CI runners, which closes the panel by itself.
+    cx.simulate_keystrokes("ctrl-`");
+    assert!(ws.read_with(cx, |ws, _| ws.terminal_for_test()).is_none(), "Ctrl+` hides the panel");
+    cx.simulate_keystrokes("ctrl-`");
+    let shown = ws.read_with(cx, |ws, _| ws.terminal_for_test()).expect("Ctrl+` shows it again");
+    assert_eq!(shown.read_with(cx, |p, _| p.active_view()), Some(view.clone()), "same terminal, not a new one");
+    assert!(cx.update(|window, cx| view.focus_handle(cx).is_focused(window)), "and it has focus again");
+
     // Shell keys reach the shell instead of triggering editor shortcuts.
     cx.simulate_keystrokes("ctrl-w ctrl-b ctrl-k ctrl-c up enter");
     cx.simulate_input("ls");
     let sent: Vec<u8> = view.read_with(cx, |v, _| v.sent.concat());
     // Had the workbench handled Ctrl+W/B/K, they wouldn't have reached the shell.
     assert_eq!(sent, b"\x17\x02\x0b\x03\x1b[A\rls");
-
-    // Workbench shortcuts that matter still work from the terminal.
-    cx.simulate_keystrokes("ctrl-`");
-    assert!(ws.read_with(cx, |ws, _| ws.terminal_for_test()).is_none(), "Ctrl+` hides the panel");
     cx.update(|_, cx| panel.update(cx, |p, cx| p.kill_active(cx)));
 }
 
