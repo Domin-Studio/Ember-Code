@@ -71,6 +71,19 @@ fn dragging_the_scrollbar_scrolls(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn minimap_follows_the_setting(cx: &mut TestAppContext) {
+    let (editor, cx) = editor_window("fn main() {}\n", cx);
+    cx.run_until_parked();
+    let mm = editor.read_with(cx, |e, _| e.minimap_for_test());
+    assert!(mm.is_some(), "on by default in a wide editor");
+
+    cx.update(|_, cx| gpui::BorrowAppContext::update_global::<SettingsState, _>(cx, |s, _| s.0.editor.minimap = false));
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    assert_eq!(editor.read_with(cx, |e, _| e.minimap_for_test()), None);
+}
+
+#[gpui::test]
 fn ctrl_d_renames_all_occurrences(cx: &mut TestAppContext) {
     let (editor, cx) = editor_window("let name = 1;\nprint(name);", cx);
     cx.simulate_keystrokes("right right right right right ctrl-d ctrl-d");
@@ -150,6 +163,27 @@ fn check_for_updates_explains_why_a_dev_build_cannot_update(cx: &mut TestAppCont
             || n.contains("no data folder")),
         "{notices:?}"
     );
+}
+
+#[gpui::test]
+fn ctrl_shift_e_shows_and_focuses_the_explorer(cx: &mut TestAppContext) {
+    init(cx);
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    cx.update(|window, cx| window.focus(&ws.focus_handle(cx)));
+    // No folder, so no repository: Source Control shows a message and no
+    // commit box. Regression: focus went to the hidden box and Ctrl+B died.
+    cx.simulate_keystrokes("ctrl-shift-g");
+    assert_eq!(ws.read_with(cx, |ws, _| ws.sidebar_for_test()), (true, false));
+    cx.simulate_keystrokes("ctrl-b");
+    assert_eq!(ws.read_with(cx, |ws, _| ws.sidebar_for_test()), (false, false));
+    // Without a folder the explorer isn't shown either (regression: focus
+    // went to it anyway), so the next shortcut must still work.
+    cx.simulate_keystrokes("ctrl-shift-e");
+    assert_eq!(ws.read_with(cx, |ws, _| ws.sidebar_for_test()), (true, true));
+    cx.simulate_keystrokes("ctrl-shift-f");
+    assert_eq!(ws.read_with(cx, |ws, _| ws.sidebar_for_test()), (true, false));
+    cx.simulate_keystrokes("ctrl-b");
+    assert_eq!(ws.read_with(cx, |ws, _| ws.sidebar_for_test()), (false, false));
 }
 
 #[gpui::test]
@@ -750,4 +784,60 @@ fn recent_folders_are_newest_first_without_duplicates(cx: &mut TestAppContext) {
     }
     let recent = ws.read_with(cx, |ws, _| ws.recent_for_test());
     assert_eq!(recent, [a.path().to_path_buf(), b.path().to_path_buf()]);
+}
+
+#[gpui::test]
+fn ctrl_shift_e_focuses_the_explorer_of_an_open_folder(cx: &mut TestAppContext) {
+    init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.txt"), "a").unwrap();
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    let root = dir.path().to_path_buf();
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_folder(root, window, cx)));
+    cx.update(|window, cx| window.focus(&ws.focus_handle(cx)));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("ctrl-shift-f");
+    assert_eq!(ws.read_with(cx, |ws, _| ws.sidebar_for_test()), (true, false));
+    cx.simulate_keystrokes("ctrl-shift-e");
+    assert_eq!(ws.read_with(cx, |ws, _| ws.sidebar_for_test()), (true, true));
+    let explorer = ws.read_with(cx, |ws, _| ws.explorer_for_test());
+    assert!(cx.update(|window, cx| explorer.focus_handle(cx).is_focused(window)));
+    // Hiding the sidebar hands focus back to the workbench, so shortcuts work.
+    cx.simulate_keystrokes("ctrl-b ctrl-b");
+    assert_eq!(ws.read_with(cx, |ws, _| ws.sidebar_for_test()), (true, true));
+}
+
+#[gpui::test]
+fn middle_click_closes_a_tab(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton};
+    init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        std::fs::write(dir.path().join(name), name).unwrap();
+    }
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    let root = dir.path().to_path_buf();
+    cx.update(|window, cx| {
+        ws.update(cx, |ws, cx| {
+            ws.open_folder(root.clone(), window, cx);
+            for name in ["a.txt", "b.txt", "c.txt"] {
+                ws.open_file(root.join(name), window, cx);
+            }
+        })
+    });
+    cx.run_until_parked();
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let tab = cx.debug_bounds("tab-1").expect("second tab is drawn");
+    let names = |ws: &Entity<Workspace>, cx: &mut VisualTestContext| -> Vec<String> {
+        ws.read_with(cx, |ws, cx| ws.editor_paths_for_test(cx))
+            .into_iter()
+            .map(|p| p.unwrap().file_name().unwrap().to_string_lossy().into_owned())
+            .collect()
+    };
+    let mut expected = names(&ws, cx);
+    expected.remove(1);
+    cx.simulate_mouse_down(tab.center(), MouseButton::Middle, Modifiers::none());
+    cx.simulate_mouse_up(tab.center(), MouseButton::Middle, Modifiers::none());
+    assert_eq!(names(&ws, cx), expected, "exactly the middle-clicked tab closes");
 }

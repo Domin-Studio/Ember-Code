@@ -7,6 +7,8 @@
 "cmd.close_editor" = "파일: 편집기 닫기"
 "cmd.go_to_file" = "파일로 이동…"
 "cmd.toggle_sidebar" = "보기: 사이드바 표시/숨기기"
+"cmd.toggle_minimap" = "보기: 미니맵 표시/숨기기"
+"cmd.explorer" = "보기: 탐색기"
 "cmd.next_editor" = "보기: 다음 편집기"
 "cmd.prev_editor" = "보기: 이전 편집기"
 "cmd.color_theme" = "기본 설정: 색 테마"
@@ -199,3 +201,9 @@
 "cmd.claude_code" = "Claude: Claude Code 열기"
 "claude.not_installed" = "Claude Code가 설치되어 있지 않습니다. claude.com/claude-code에서 설치한 다음 이 명령을 다시 실행하고 Claude 계정으로 로그인하세요."
 "welcome.recent" = "최근 항목"
+
+"tip.explorer" = "탐색기"
+"tip.search" = "검색"
+"tip.source_control" = "소스 제어"
+"tip.close" = "닫기"
+"tip.refresh" = "새로 고침"

@@ -7,6 +7,8 @@
 "cmd.close_editor" = "ファイル: エディターを閉じる"
 "cmd.go_to_file" = "ファイルに移動…"
 "cmd.toggle_sidebar" = "表示: サイドバーの切り替え"
+"cmd.toggle_minimap" = "表示: ミニマップの切り替え"
+"cmd.explorer" = "表示: エクスプローラー"
 "cmd.next_editor" = "表示: 次のエディター"
 "cmd.prev_editor" = "表示: 前のエディター"
 "cmd.color_theme" = "基本設定: 配色テーマ"
@@ -199,3 +201,9 @@
 "cmd.claude_code" = "Claude: Claude Code を開く"
 "claude.not_installed" = "Claude Code がインストールされていません。claude.com/claude-code からインストールし、このコマンドをもう一度実行して Claude アカウントでサインインしてください。"
 "welcome.recent" = "最近使用した項目"
+
+"tip.explorer" = "エクスプローラー"
+"tip.search" = "検索"
+"tip.source_control" = "ソース管理"
+"tip.close" = "閉じる"
+"tip.refresh" = "最新の情報に更新"

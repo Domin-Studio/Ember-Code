@@ -64,6 +64,8 @@ pub struct Workspace {
     palette: Option<(Entity<Palette>, Subscription)>,
     /// Bumped each time the palette opens, so its entrance animation replays.
     palette_seq: usize,
+    /// Horizontal scroll of the tab bar (keeps the active tab in view).
+    tab_scroll: gpui::ScrollHandle,
     /// Recently opened folders, newest first.
     recent: Vec<PathBuf>,
     theme_before_preview: Option<String>,
@@ -175,6 +177,7 @@ impl Workspace {
             sidebar_visible: cx.settings().workbench.sidebar_visible,
             palette: None,
             palette_seq: 0,
+            tab_scroll: gpui::ScrollHandle::new(),
             recent: load_recent(),
             theme_before_preview: None,
             files: None,
@@ -419,6 +422,7 @@ impl Workspace {
     fn activate(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(editor) = self.editors.get(ix).cloned() {
             self.active = ix;
+            self.tab_scroll.scroll_to_item(ix);
             window.focus(&editor.focus_handle(cx));
             self.update_title(window, cx);
             let rel = editor.read(cx).path().and_then(|p| {
@@ -553,6 +557,18 @@ impl Workspace {
             editor.update(cx, |e, cx| e.set_diff_base(base, cx)).ok();
         })
         .detach();
+    }
+
+    fn on_show_explorer(&mut self, _: &ShowExplorer, window: &mut Window, cx: &mut Context<Self>) {
+        self.sidebar_visible = true;
+        self.sidebar_view = SidebarView::Explorer;
+        // Without a folder the sidebar shows "Open Folder" instead of the tree.
+        if self.root.is_some() {
+            window.focus(&self.explorer.focus_handle(cx));
+        } else {
+            self.focus_main(window, cx);
+        }
+        cx.notify();
     }
 
     fn on_show_source_control(&mut self, _: &ShowSourceControl, window: &mut Window, cx: &mut Context<Self>) {
@@ -820,6 +836,12 @@ impl Workspace {
         self.files.as_ref().map(|f| f.len())
     }
 
+    /// Whether the sidebar is showing, and whether it shows the explorer.
+    #[cfg(test)]
+    pub(crate) fn sidebar_for_test(&self) -> (bool, bool) {
+        (self.sidebar_visible, self.sidebar_view == SidebarView::Explorer)
+    }
+
     #[cfg(test)]
     pub(crate) fn explorer_for_test(&self) -> Entity<Explorer> {
         self.explorer.clone()
@@ -1015,11 +1037,28 @@ impl Workspace {
 
     fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.palette = None;
+        self.focus_main(window, cx);
+        cx.notify();
+    }
+
+    /// Focuses the active editor, or the workbench when there is none.
+    fn focus_main(&self, window: &mut Window, cx: &App) {
         match self.active_editor() {
             Some(e) => window.focus(&e.focus_handle(cx)),
             None => window.focus(&self.focus_handle),
         }
-        cx.notify();
+    }
+
+    /// Hides the sidebar. If the keyboard focus was in it, focus moves to the
+    /// editor — a hidden panel can't receive keys, and shortcuts would stop.
+    fn hide_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sidebar_visible = false;
+        let in_sidebar = self.explorer.focus_handle(cx).contains_focused(window, cx)
+            || self.search.focus_handle(cx).contains_focused(window, cx)
+            || self.scm.focus_handle(cx).contains_focused(window, cx);
+        if in_sidebar {
+            self.focus_main(window, cx);
+        }
     }
 
     fn apply_theme(&mut self, name: String, cx: &mut Context<Self>) {
@@ -1089,9 +1128,23 @@ impl Workspace {
         }
     }
 
-    fn on_toggle_sidebar(&mut self, _: &ToggleSidebar, _: &mut Window, cx: &mut Context<Self>) {
-        self.sidebar_visible = !self.sidebar_visible;
+    fn on_toggle_sidebar(&mut self, _: &ToggleSidebar, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sidebar_visible {
+            self.hide_sidebar(window, cx);
+        } else {
+            self.sidebar_visible = true;
+        }
         cx.notify();
+    }
+
+    /// Shows or hides the minimap in every editor and remembers the choice.
+    fn on_toggle_minimap(&mut self, _: &ToggleMinimap, _: &mut Window, cx: &mut Context<Self>) {
+        let on = !cx.settings().editor.minimap;
+        cx.update_global::<SettingsState, _>(|s, _| s.0.editor.minimap = on);
+        if let Some(path) = crate::user_settings_path() {
+            let _ = ember_settings::set_value(&path, &["editor", "minimap"], on);
+        }
+        cx.refresh_windows();
     }
 
     fn on_command_palette(&mut self, _: &CommandPalette, window: &mut Window, cx: &mut Context<Self>) {
@@ -1234,9 +1287,10 @@ impl Workspace {
     fn activity_bar(&self, cx: &Context<Self>) -> impl IntoElement {
         let ui = cx.theme().ui.clone();
         let sidebar = self.sidebar_visible;
-        let button = |id: &'static str, icon: &'static str, active: bool| {
+        let button = |id: &'static str, icon: &'static str, active: bool, tip: &'static str, keys: &'static str| {
             div()
                 .id(id)
+                .tooltip(crate::ui_kit::tooltip(t(tip), Some(keys)))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -1266,22 +1320,34 @@ impl Workspace {
                             "act-explorer",
                             "icons/files.svg",
                             sidebar && self.sidebar_view == SidebarView::Explorer,
+                            "tip.explorer",
+                            "ctrl-shift-e",
                         )
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.toggle_sidebar_view(SidebarView::Explorer, window, cx)
                         })),
                     )
                     .child(
-                        button("act-search", "icons/search.svg", sidebar && self.sidebar_view == SidebarView::Search)
-                            .on_click(cx.listener(|this, _, window, cx| {
+                        button(
+                            "act-search",
+                            "icons/search.svg",
+                            sidebar && self.sidebar_view == SidebarView::Search,
+                            "tip.search",
+                            "ctrl-shift-f",
+                        )
+                        .on_click(
+                            cx.listener(|this, _, window, cx| {
                                 this.toggle_sidebar_view(SidebarView::Search, window, cx)
-                            })),
+                            }),
+                        ),
                     )
                     .child(
                         button(
                             "act-scm",
                             "icons/git-branch.svg",
                             sidebar && self.sidebar_view == SidebarView::SourceControl,
+                            "tip.source_control",
+                            "ctrl-shift-g",
                         )
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.toggle_sidebar_view(SidebarView::SourceControl, window, cx)
@@ -1293,12 +1359,18 @@ impl Workspace {
                     .flex()
                     .flex_col()
                     .pb_1()
-                    .child(button("act-theme", "icons/palette.svg", false).on_click(
-                        cx.listener(|this, _, window, cx| this.show_palette(PaletteMode::Themes, window, cx)),
-                    ))
-                    .child(button("act-commands", "icons/command.svg", false).on_click(
-                        cx.listener(|this, _, window, cx| this.show_palette(PaletteMode::Commands, window, cx)),
-                    )),
+                    .child(
+                        button("act-theme", "icons/palette.svg", false, "welcome.color_theme", "ctrl-k ctrl-t")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.show_palette(PaletteMode::Themes, window, cx)),
+                            ),
+                    )
+                    .child(
+                        button("act-commands", "icons/command.svg", false, "welcome.command_palette", "ctrl-shift-p")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.show_palette(PaletteMode::Commands, window, cx)),
+                            ),
+                    ),
             )
     }
 
@@ -1306,7 +1378,7 @@ impl Workspace {
     /// clicking another view switches to it.
     fn toggle_sidebar_view(&mut self, view: SidebarView, window: &mut Window, cx: &mut Context<Self>) {
         if self.sidebar_visible && self.sidebar_view == view {
-            self.sidebar_visible = false;
+            self.hide_sidebar(window, cx);
         } else {
             self.sidebar_visible = true;
             self.sidebar_view = view;
@@ -1357,6 +1429,7 @@ impl Workspace {
             .border_b_1()
             .border_color(c(ui.border))
             .overflow_x_scroll()
+            .track_scroll(&self.tab_scroll)
             .children(self.editors.iter().enumerate().map(|(ix, editor)| {
                 let e = editor.read(cx);
                 let active = ix == self.active;
@@ -1365,6 +1438,7 @@ impl Workspace {
                 let group: SharedString = format!("tab-{ix}").into();
                 div()
                     .id(("tab", ix))
+                    .debug_selector(|| format!("tab-{ix}"))
                     .group(group.clone())
                     .relative()
                     .flex()
@@ -1390,6 +1464,7 @@ impl Workspace {
                         // Unsaved tabs show a dot that turns into the close button on hover.
                         div()
                             .id(("tab-close", ix))
+                            .tooltip(crate::ui_kit::tooltip(t("tip.close"), Some("ctrl-w")))
                             .relative()
                             .flex()
                             .items_center()
@@ -1819,6 +1894,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_next_tab))
             .on_action(cx.listener(Self::on_prev_tab))
             .on_action(cx.listener(Self::on_toggle_sidebar))
+            .on_action(cx.listener(Self::on_toggle_minimap))
+            .on_action(cx.listener(Self::on_show_explorer))
             .on_action(cx.listener(Self::on_command_palette))
             .on_action(cx.listener(Self::on_quick_open))
             .on_action(cx.listener(Self::on_select_theme))

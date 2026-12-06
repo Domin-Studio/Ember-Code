@@ -7,6 +7,8 @@
 "cmd.close_editor" = "Arquivo: Fechar editor"
 "cmd.go_to_file" = "Ir para arquivo…"
 "cmd.toggle_sidebar" = "Exibir: Mostrar/ocultar barra lateral"
+"cmd.toggle_minimap" = "Exibir: Mostrar/ocultar minimapa"
+"cmd.explorer" = "Exibir: Explorador"
 "cmd.next_editor" = "Exibir: Próximo editor"
 "cmd.prev_editor" = "Exibir: Editor anterior"
 "cmd.color_theme" = "Preferências: Tema de cores"
@@ -199,3 +201,9 @@
 "cmd.claude_code" = "Claude: Abrir Claude Code"
 "claude.not_installed" = "O Claude Code não está instalado. Instale-o em claude.com/claude-code, execute este comando novamente e entre com sua conta Claude."
 "welcome.recent" = "Recentes"
+
+"tip.explorer" = "Explorador"
+"tip.search" = "Pesquisar"
+"tip.source_control" = "Controle do Código-Fonte"
+"tip.close" = "Fechar"
+"tip.refresh" = "Atualizar"

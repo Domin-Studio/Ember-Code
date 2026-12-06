@@ -7,6 +7,8 @@
 "cmd.close_editor" = "Dosya: Düzenleyiciyi Kapat"
 "cmd.go_to_file" = "Dosyaya Git…"
 "cmd.toggle_sidebar" = "Görünüm: Kenar Çubuğunu Aç/Kapat"
+"cmd.toggle_minimap" = "Görünüm: Mini Haritayı Aç/Kapat"
+"cmd.explorer" = "Görünüm: Gezgin"
 "cmd.next_editor" = "Görünüm: Sonraki Düzenleyici"
 "cmd.prev_editor" = "Görünüm: Önceki Düzenleyici"
 "cmd.color_theme" = "Tercihler: Renk Teması"
@@ -199,3 +201,9 @@
 "cmd.claude_code" = "Claude: Claude Code'u Aç"
 "claude.not_installed" = "Claude Code yüklü değil. claude.com/claude-code adresinden yükleyin, ardından bu komutu yeniden çalıştırıp Claude hesabınızla oturum açın."
 "welcome.recent" = "Son açılanlar"
+
+"tip.explorer" = "Gezgin"
+"tip.search" = "Ara"
+"tip.source_control" = "Kaynak Denetimi"
+"tip.close" = "Kapat"
+"tip.refresh" = "Yenile"

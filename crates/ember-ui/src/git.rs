@@ -223,8 +223,15 @@ impl SourceControlPanel {
         Self { git, message, focus_handle: cx.focus_handle(), _subs: subs }
     }
 
+    /// Focuses the commit message box — or, when there is no repository
+    /// status (so the box isn't shown), the panel itself; focusing a hidden
+    /// box would leave keyboard shortcuts with nowhere to go.
     pub fn focus_message(&self, window: &mut Window, cx: &App) {
-        window.focus(&self.message.focus_handle(cx));
+        if self.git.read(cx).status.is_some() {
+            window.focus(&self.message.focus_handle(cx));
+        } else {
+            window.focus(&self.focus_handle);
+        }
     }
 
     fn commit(&mut self, _: &Commit, _: &mut Window, cx: &mut Context<Self>) {
@@ -401,6 +408,8 @@ impl Render for SourceControlPanel {
         let Some(status) = git.status.clone() else {
             let msg = if git.repo.is_some() { t("common.loading") } else { t("git.not_repo") };
             return div()
+                .key_context("SourceControl")
+                .track_focus(&self.focus_handle)
                 .flex()
                 .flex_col()
                 .size_full()
