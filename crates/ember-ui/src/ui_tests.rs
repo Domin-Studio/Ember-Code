@@ -806,3 +806,38 @@ fn ctrl_shift_e_focuses_the_explorer_of_an_open_folder(cx: &mut TestAppContext) 
     cx.simulate_keystrokes("ctrl-b ctrl-b");
     assert_eq!(ws.read_with(cx, |ws, _| ws.sidebar_for_test()), (true, true));
 }
+
+#[gpui::test]
+fn middle_click_closes_a_tab(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton};
+    init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        std::fs::write(dir.path().join(name), name).unwrap();
+    }
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    let root = dir.path().to_path_buf();
+    cx.update(|window, cx| {
+        ws.update(cx, |ws, cx| {
+            ws.open_folder(root.clone(), window, cx);
+            for name in ["a.txt", "b.txt", "c.txt"] {
+                ws.open_file(root.join(name), window, cx);
+            }
+        })
+    });
+    cx.run_until_parked();
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let tab = cx.debug_bounds("tab-1").expect("second tab is drawn");
+    let names = |ws: &Entity<Workspace>, cx: &mut VisualTestContext| -> Vec<String> {
+        ws.read_with(cx, |ws, cx| ws.editor_paths_for_test(cx))
+            .into_iter()
+            .map(|p| p.unwrap().file_name().unwrap().to_string_lossy().into_owned())
+            .collect()
+    };
+    let mut expected = names(&ws, cx);
+    expected.remove(1);
+    cx.simulate_mouse_down(tab.center(), MouseButton::Middle, Modifiers::none());
+    cx.simulate_mouse_up(tab.center(), MouseButton::Middle, Modifiers::none());
+    assert_eq!(names(&ws, cx), expected, "exactly the middle-clicked tab closes");
+}

@@ -64,6 +64,8 @@ pub struct Workspace {
     palette: Option<(Entity<Palette>, Subscription)>,
     /// Bumped each time the palette opens, so its entrance animation replays.
     palette_seq: usize,
+    /// Horizontal scroll of the tab bar (keeps the active tab in view).
+    tab_scroll: gpui::ScrollHandle,
     /// Recently opened folders, newest first.
     recent: Vec<PathBuf>,
     theme_before_preview: Option<String>,
@@ -175,6 +177,7 @@ impl Workspace {
             sidebar_visible: cx.settings().workbench.sidebar_visible,
             palette: None,
             palette_seq: 0,
+            tab_scroll: gpui::ScrollHandle::new(),
             recent: load_recent(),
             theme_before_preview: None,
             files: None,
@@ -419,6 +422,7 @@ impl Workspace {
     fn activate(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(editor) = self.editors.get(ix).cloned() {
             self.active = ix;
+            self.tab_scroll.scroll_to_item(ix);
             window.focus(&editor.focus_handle(cx));
             self.update_title(window, cx);
             let rel = editor.read(cx).path().and_then(|p| {
@@ -1425,6 +1429,7 @@ impl Workspace {
             .border_b_1()
             .border_color(c(ui.border))
             .overflow_x_scroll()
+            .track_scroll(&self.tab_scroll)
             .children(self.editors.iter().enumerate().map(|(ix, editor)| {
                 let e = editor.read(cx);
                 let active = ix == self.active;
@@ -1433,6 +1438,7 @@ impl Workspace {
                 let group: SharedString = format!("tab-{ix}").into();
                 div()
                     .id(("tab", ix))
+                    .debug_selector(|| format!("tab-{ix}"))
                     .group(group.clone())
                     .relative()
                     .flex()
