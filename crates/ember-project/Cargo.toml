@@ -8,6 +8,7 @@ repository.workspace = true
 
 [dependencies]
 ignore.workspace = true
+notify = "9.0.0"
 thiserror.workspace = true
 trash.workspace = true
 

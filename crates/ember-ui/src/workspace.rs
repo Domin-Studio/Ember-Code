@@ -39,6 +39,8 @@ pub struct Workspace {
     updates: Entity<Updates>,
     find: Option<(Entity<FindBar>, Subscription)>,
     find_visible: bool,
+    /// Watches the open folder; dropping it stops watching.
+    watcher: Option<(ember_project::watch::Watcher, Task<()>)>,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -49,6 +51,7 @@ impl Workspace {
         let sub = cx.subscribe_in(&explorer, window, |this, _, ev: &ExplorerEvent, window, cx| match ev {
             ExplorerEvent::OpenFile(path) => this.open_file(path.clone(), window, cx),
             ExplorerEvent::Error(msg) => this.notify(msg.clone(), true, cx),
+            ExplorerEvent::Renamed { from, to } => this.follow_rename(from, to, window, cx),
         });
         let updates = cx.new(Updates::new);
         let updates_notice =
@@ -69,6 +72,7 @@ impl Workspace {
             updates,
             find: None,
             find_visible: false,
+            watcher: None,
             focus_handle: cx.focus_handle(),
             _subscriptions: vec![sub, updates_notice, updates_changed],
         }
@@ -114,6 +118,7 @@ impl Workspace {
         self.explorer.update(cx, |e, cx| e.set_root(root.clone(), cx));
         self.sidebar_visible = true;
         self.index_files(cx);
+        self.watch_root(cx);
         self.update_title(window, cx);
         cx.notify();
     }
@@ -222,6 +227,91 @@ impl Workspace {
         }
     }
 
+    /// Open editors for a renamed file (or files inside a renamed folder) follow it.
+    fn follow_rename(&mut self, from: &Path, to: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        for editor in &self.editors {
+            let new_path = editor
+                .read(cx)
+                .path()
+                .and_then(|p| p.strip_prefix(from).ok())
+                .map(|rest| if rest.as_os_str().is_empty() { to.to_path_buf() } else { to.join(rest) });
+            if let Some(p) = new_path {
+                editor.update(cx, |e, cx| e.set_path(p, cx));
+            }
+        }
+        self.index_files(cx);
+        self.update_title(window, cx);
+        cx.notify();
+    }
+
+    // ------------------------------------------------------------ file watching
+
+    fn watch_root(&mut self, cx: &mut Context<Self>) {
+        self.watcher = None;
+        let Some(root) = self.root.clone() else { return };
+        let (tx, mut rx) = futures::channel::mpsc::unbounded();
+        let watcher = match ember_project::watch::watch(&root.path, move |changes| {
+            let _ = tx.unbounded_send(changes);
+        }) {
+            Ok(w) => w,
+            Err(e) => {
+                self.notify(format!("Not watching {} for changes: {e}", root.name()), true, cx);
+                return;
+            }
+        };
+        let task = cx.spawn(async move |this, cx| {
+            use futures::StreamExt as _;
+            while let Some(changes) = rx.next().await {
+                if this.update(cx, |this, cx| this.on_disk_changes(changes, cx)).is_err() {
+                    break;
+                }
+            }
+        });
+        self.watcher = Some((watcher, task));
+    }
+
+    pub(crate) fn on_disk_changes(&mut self, changes: ember_project::watch::Changes, cx: &mut Context<Self>) {
+        if !changes.dirs.is_empty() {
+            self.explorer.update(cx, |e, cx| e.reload_dirs(changes.dirs.iter().cloned(), cx));
+            self.index_files(cx);
+        }
+        // Reload open files that changed on disk (read off the UI thread).
+        let open: Vec<(Entity<Editor>, PathBuf)> = self
+            .editors
+            .iter()
+            .filter_map(|e| {
+                let p = e.read(cx).path()?.to_path_buf();
+                changes.files.contains(&p).then(|| (e.clone(), p))
+            })
+            .collect();
+        if open.is_empty() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let texts = cx
+                .background_spawn(async move {
+                    open.into_iter()
+                        .filter_map(|(e, p)| Some((e, std::fs::read_to_string(&p).ok()?, p)))
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                for (editor, text, path) in texts {
+                    if !editor.update(cx, |e, cx| e.apply_disk_text(&text, cx)) {
+                        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                        this.notify(
+                            format!("{name} changed on disk, but you have unsaved changes. Saving will overwrite it."),
+                            true,
+                            cx,
+                        );
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     // ------------------------------------------------------------ find
 
     /// Opens (creating on first use) the find bar for the active editor.
@@ -312,6 +402,16 @@ impl Workspace {
     #[cfg(test)]
     pub(crate) fn files_for_test(&self) -> Option<usize> {
         self.files.as_ref().map(|f| f.len())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn explorer_for_test(&self) -> Entity<Explorer> {
+        self.explorer.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn editor_paths_for_test(&self, cx: &App) -> Vec<Option<PathBuf>> {
+        self.editors.iter().map(|e| e.read(cx).path().map(Path::to_path_buf)).collect()
     }
 
     #[cfg(test)]

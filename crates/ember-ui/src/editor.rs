@@ -9,11 +9,12 @@ use gpui::{
     App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, Element, ElementId, ElementInputHandler, Entity,
     EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, InspectorElementId, IntoElement,
     LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, Render,
-    ScrollWheelEvent, ShapedLine, SharedString, Style, TextRun, UTF16Selection, Window, div, fill, point, prelude::*,
-    px, relative, size,
+    ScrollWheelEvent, ShapedLine, SharedString, Style, Task, TextRun, UTF16Selection, Window, div, fill, point,
+    prelude::*, px, relative, size,
 };
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 pub enum EditorEvent {
     Saved(PathBuf),
@@ -39,7 +40,16 @@ pub struct Editor {
     /// Search results to highlight (sorted char ranges) and the current one.
     search_matches: Vec<Range<usize>>,
     active_match: Option<usize>,
+    /// Cursor blink: visible phase, generation (restarts on input), the
+    /// running timer, and whether the editor had focus at the last paint.
+    blink_visible: bool,
+    blink_epoch: usize,
+    blink_task: Option<Task<()>>,
+    painted_focused: bool,
 }
+
+/// Half-period of the cursor blink.
+const BLINK_INTERVAL: Duration = Duration::from_millis(530);
 
 struct DisplayLine {
     line: usize,
@@ -109,7 +119,40 @@ impl Editor {
             last_version,
             search_matches: Vec::new(),
             active_match: None,
+            blink_visible: true,
+            blink_epoch: 0,
+            blink_task: None,
+            painted_focused: false,
         }
+    }
+
+    /// Shows the cursor solid and (re)starts blinking. Blinking stops by
+    /// itself when the editor loses focus, so an idle window doesn't repaint.
+    fn restart_blink(&mut self, cx: &mut Context<Self>) {
+        self.blink_visible = true;
+        self.blink_epoch = self.blink_epoch.wrapping_add(1);
+        if !cx.settings().editor.cursor_blink {
+            self.blink_task = None;
+            return;
+        }
+        let epoch = self.blink_epoch;
+        self.blink_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(BLINK_INTERVAL).await;
+                let keep_going = this.update(cx, |e, cx| {
+                    if e.blink_epoch != epoch || !e.painted_focused {
+                        e.blink_visible = true;
+                        return false;
+                    }
+                    e.blink_visible = !e.blink_visible;
+                    cx.notify();
+                    true
+                });
+                if !matches!(keep_going, Ok(true)) {
+                    break;
+                }
+            }
+        }));
     }
 
     /// Highlights search results; `active` is drawn stronger.
@@ -144,6 +187,33 @@ impl Editor {
         self.path.as_deref()
     }
 
+    /// The file changed on disk. Unless there are unsaved edits, adopt the new
+    /// text (as one undoable step) and stay clean. Returns false if the editor
+    /// is dirty, so the caller can warn instead.
+    pub fn apply_disk_text(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
+        let normalized = text.replace("\r\n", "\n");
+        if normalized == self.state.buffer.text() {
+            return true;
+        }
+        if self.state.is_dirty() {
+            return false;
+        }
+        let len = self.state.buffer.len_chars();
+        self.state.replace_ranges(vec![(0..len, normalized)]);
+        self.state.mark_saved();
+        self.last_version = self.state.buffer.version();
+        self.marked_range = None;
+        cx.notify();
+        true
+    }
+
+    /// Points the editor at a new location (after a rename in the explorer).
+    pub fn set_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.language = language_for_path(&path);
+        self.path = Some(path);
+        cx.notify();
+    }
+
     pub fn language(&self) -> Language {
         self.language
     }
@@ -158,6 +228,7 @@ impl Editor {
     fn changed(&mut self, cx: &mut Context<Self>) {
         self.autoscroll = true;
         self.marked_range = None;
+        self.restart_blink(cx);
         self.emit_if_edited(cx);
         cx.notify();
     }
@@ -787,7 +858,7 @@ impl Element for EditorElement {
                         }
                     }
                 }
-                if focused {
+                if focused && ed.blink_visible {
                     let (hl, hc) = buffer.line_col(sel.head);
                     if let Some(d) = find(hl) {
                         let x = text_x + d.x_for_col(hc);
@@ -821,6 +892,7 @@ impl Element for EditorElement {
             });
 
             ed.layout = Some(LayoutSnapshot { bounds, text_x, line_height, lines });
+            ed.painted_focused = focused;
 
             Prepaint {
                 background: fill(bounds, c(colors.background)),

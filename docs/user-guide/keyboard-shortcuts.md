@@ -27,6 +27,13 @@ Default shortcuts (Windows and Linux). A keybinding editor is planned; see the r
 | Toggle line comment | `Ctrl+/` |
 | New line (keeps indentation, indents after `{ ( [`) | `Enter` |
 
+## Explorer
+| Action | Keys |
+|---|---|
+| Rename selected file or folder | `F2` |
+| Move selected item to the Recycle Bin / Trash | `Delete` (asks first) |
+| New file / folder, copy path, reveal | right-click menu or the buttons in the explorer header |
+
 ## Find & replace
 | Action | Keys |
 |---|---|

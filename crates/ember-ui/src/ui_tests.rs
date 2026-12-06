@@ -239,3 +239,125 @@ fn find_is_seeded_from_the_selection(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("ctrl-f");
     assert_eq!(find_state(&ws, cx), (4, Some(1), None), "query 'fire' from the selection, current match kept");
 }
+
+/// A workspace on a temp folder (`src/lib.rs`, `README.md`) with the explorer focused.
+fn workspace_with_explorer(
+    cx: &mut TestAppContext,
+) -> (Entity<Workspace>, Entity<crate::explorer::Explorer>, tempfile::TempDir, &mut VisualTestContext) {
+    init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("src")).unwrap();
+    std::fs::write(dir.path().join("src/lib.rs"), "").unwrap();
+    std::fs::write(dir.path().join("README.md"), "").unwrap();
+    let root = dir.path().to_path_buf();
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_folder(root, window, cx)));
+    cx.run_until_parked();
+    let explorer = ws.read_with(cx, |ws, _| ws.explorer_for_test());
+    cx.update(|window, cx| window.focus(&explorer.focus_handle(cx)));
+    (ws, explorer, dir, cx)
+}
+
+fn rows(explorer: &Entity<crate::explorer::Explorer>, cx: &mut VisualTestContext) -> Vec<String> {
+    explorer.read_with(cx, |e, _| e.debug_rows())
+}
+
+#[gpui::test]
+fn explorer_creates_and_renames_files_and_tabs_follow(cx: &mut TestAppContext) {
+    let (ws, explorer, dir, cx) = workspace_with_explorer(cx);
+    assert_eq!(rows(&explorer, cx), ["src", "README.md"]);
+
+    cx.dispatch_action(crate::explorer::NewFile);
+    assert!(explorer.read_with(cx, |e, _| e.is_editing()));
+    cx.simulate_input("notes.md");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(dir.path().join("notes.md").is_file(), "file created on disk");
+    assert_eq!(rows(&explorer, cx), ["src", "notes.md", "README.md"]);
+    let paths = ws.read_with(cx, |ws, cx| ws.editor_paths_for_test(cx));
+    assert_eq!(paths, [Some(dir.path().join("notes.md"))], "new file opens in a tab");
+
+    // F2 renames the selected (new) file; the stem is preselected, so typing replaces it.
+    cx.update(|window, cx| window.focus(&explorer.focus_handle(cx)));
+    cx.simulate_keystrokes("f2");
+    cx.simulate_input("todo");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(dir.path().join("todo.md").is_file() && !dir.path().join("notes.md").exists());
+    let paths = ws.read_with(cx, |ws, cx| ws.editor_paths_for_test(cx));
+    assert_eq!(paths, [Some(dir.path().join("todo.md"))], "open tab follows the rename");
+}
+
+#[gpui::test]
+fn explorer_new_folder_inside_selected_folder_and_escape_cancels(cx: &mut TestAppContext) {
+    let (_ws, explorer, dir, cx) = workspace_with_explorer(cx);
+    // Select "src" (expands it), then create a folder inside it.
+    cx.update(|_, cx| explorer.update(cx, |e, cx| e.reveal(&dir.path().join("src"), cx)));
+    cx.dispatch_action(crate::explorer::NewFolder);
+    cx.simulate_input("util");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(dir.path().join("src/util").is_dir());
+    assert_eq!(rows(&explorer, cx), ["src", "  util", "  lib.rs", "README.md"]);
+
+    cx.update(|window, cx| window.focus(&explorer.focus_handle(cx)));
+    cx.dispatch_action(crate::explorer::NewFile);
+    cx.simulate_input("never.txt");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(!explorer.read_with(cx, |e, _| e.is_editing()));
+    assert!(!dir.path().join("src/util/never.txt").exists(), "Escape creates nothing");
+}
+
+#[gpui::test]
+fn explorer_rejects_invalid_names(cx: &mut TestAppContext) {
+    let (ws, _explorer, dir, cx) = workspace_with_explorer(cx);
+    cx.dispatch_action(crate::explorer::NewFile);
+    cx.simulate_input("a/b.txt");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(!dir.path().join("a").exists());
+    let notices = ws.read_with(cx, |ws, _| ws.notices_for_test());
+    assert!(!notices.is_empty(), "an error is shown");
+}
+
+#[gpui::test]
+fn explorer_delete_asks_first(cx: &mut TestAppContext) {
+    let (_ws, explorer, dir, cx) = workspace_with_explorer(cx);
+    let readme = dir.path().join("README.md");
+    cx.update(|_, cx| explorer.update(cx, |e, cx| e.reveal(&readme, cx)));
+    cx.simulate_keystrokes("delete");
+    assert!(cx.has_pending_prompt(), "Delete asks for confirmation");
+    // Cancel: the test must never move real files to the user's Recycle Bin.
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert!(readme.exists());
+}
+
+#[gpui::test]
+fn files_changed_on_disk_reload_unless_dirty(cx: &mut TestAppContext) {
+    let (ws, editor, _dir, cx) = workspace_with_file("one\n", cx);
+    let path = editor.read_with(cx, |e, _| e.path().unwrap().to_path_buf());
+    let changed = |p: &std::path::Path| ember_project::watch::Changes { dirs: vec![], files: vec![p.to_path_buf()] };
+
+    // Clean editor: adopt the new contents and stay clean.
+    std::fs::write(&path, "two\r\n").unwrap();
+    cx.update(|_, cx| ws.update(cx, |ws, cx| ws.on_disk_changes(changed(&path), cx)));
+    cx.run_until_parked();
+    assert_eq!(text(&editor, cx), "two\n");
+    assert!(!editor.read_with(cx, |e, _| e.state.is_dirty()));
+    // The reload is undoable like any edit.
+    cx.simulate_keystrokes("ctrl-z");
+    assert_eq!(text(&editor, cx), "one\n");
+    cx.simulate_keystrokes("ctrl-y");
+
+    // Dirty editor: keep the user's text and warn.
+    cx.simulate_keystrokes("ctrl-end");
+    cx.simulate_input("mine");
+    std::fs::write(&path, "theirs\n").unwrap();
+    cx.update(|_, cx| ws.update(cx, |ws, cx| ws.on_disk_changes(changed(&path), cx)));
+    cx.run_until_parked();
+    assert_eq!(text(&editor, cx), "two\nmine");
+    let notices = ws.read_with(cx, |ws, _| ws.notices_for_test());
+    assert!(notices.iter().any(|n| n.contains("changed on disk")), "{notices:?}");
+}

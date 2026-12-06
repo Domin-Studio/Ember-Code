@@ -126,6 +126,20 @@ impl TextInput {
         cx.notify();
     }
 
+    /// Selects a byte range (clamped to char boundaries).
+    pub fn select_range(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
+        let clamp = |mut i: usize| {
+            i = i.min(self.text.len());
+            while !self.text.is_char_boundary(i) {
+                i -= 1;
+            }
+            i
+        };
+        self.selection = clamp(range.start)..clamp(range.end);
+        self.reversed = false;
+        cx.notify();
+    }
+
     pub fn select_all_text(&mut self, cx: &mut Context<Self>) {
         self.selection = 0..self.text.len();
         self.reversed = false;

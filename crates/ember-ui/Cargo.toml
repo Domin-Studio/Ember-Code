@@ -15,6 +15,7 @@ ember-settings.workspace = true
 ember-project.workspace = true
 ember-core.workspace = true
 ember-updater.workspace = true
+futures = { version = "0.3", default-features = false, features = ["std"] }
 
 [lints]
 workspace = true

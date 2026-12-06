@@ -200,6 +200,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("backspace", DeleteChar, p),
     ]);
     crate::input::bind_keys(cx);
+    crate::explorer::bind_keys(cx);
     crate::find::bind_keys(cx);
 }
 

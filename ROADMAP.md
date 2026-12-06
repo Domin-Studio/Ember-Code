@@ -19,10 +19,12 @@ Each milestone ships as reviewed pull requests. Nothing is called "supported" un
 - ✅ `ember-settings`: layered TOML settings with error reporting
 - ✅ `ember-project`: file tree, quick-open index, safe file operations (backend)
 - ✅ Custom title bar, activity bar, explorer, tabs, editor view, status bar, command palette, Go to File
-- ⏳ Explorer context menu (new/rename/delete UI; backend done), drag & drop
+- ✅ Explorer context menu: new file/folder, rename (F2), delete to Recycle Bin/Trash (Del, confirmed), copy path, reveal in file manager; open tabs follow renames
+- ⏳ Explorer drag & drop
 - ✅ In-file find & replace (literal/regex, case, whole word, capture groups, Replace All as one undo step)
-- ⏳ Cursor blink, word wrap, minimap
-- ⏳ File watcher (explorer currently has a refresh button)
+- ✅ Cursor blink (stops when unfocused, respects `editor.cursor_blink`)
+- ⏳ Word wrap, minimap
+- ✅ File watcher: explorer and Go to File follow disk changes; open files reload unless they have unsaved edits (then a warning)
 - ⏳ Split editors / editor groups, keybinding editor, settings UI
 - ✅ **In-app updater** (`ember-updater`): GitHub Releases check, signed manifest, SHA-256 verify, resumable download, apply with automatic rollback, draft-release workflow ([releasing](docs/maintainers/releasing.md)). Needs the owner's signing key before the first release. Pulled forward from Phase 7 so early testers never need to re-download.
 

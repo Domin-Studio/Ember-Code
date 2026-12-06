@@ -20,3 +20,9 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
   highlighted matches with a current-match marker, `$1` capture groups in replacements,
   Replace All as a single undo step, invalid regexes reported inline.
 - Reusable single-line text input with selection, word movement, clipboard, mouse selection and IME.
+- Explorer: context menu and header buttons for New File / New Folder (inline name field), Rename (F2),
+  Delete to the Recycle Bin / Trash (Del, with confirmation), Copy Path, Copy Relative Path and
+  Reveal in File Explorer. Open tabs follow renamed files and folders.
+- File watching: the explorer and Go to File update when files change on disk; open files reload
+  automatically unless they have unsaved changes, in which case Ember Code warns instead.
+- Blinking cursor (`editor.cursor_blink`); blinking stops while the editor is unfocused.

@@ -1,6 +1,8 @@
 //! Workspace folders, the explorer's file tree, quick-open file lists and
 //! file operations. Directory contents are read lazily, one level at a time.
 
+pub mod watch;
+
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
