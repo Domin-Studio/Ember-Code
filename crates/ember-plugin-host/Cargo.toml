@@ -12,6 +12,7 @@ serde = { workspace = true, features = ["derive"] }
 toml.workspace = true
 wasmtime = { version = "50.0.4", default-features = false, features = ["anyhow", "component-model", "cranelift", "runtime", "std"] }
 wit-component = "0.264.0"
+base64 = "0.22.1"
 ed25519-dalek = "3.0.0"
 sha2 = "0.10"
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }

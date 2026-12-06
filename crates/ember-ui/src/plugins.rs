@@ -2,7 +2,7 @@
 //! status-bar text. Plugin code runs on background threads.
 
 use ember_i18n::{t, tf};
-use ember_plugin_host::{Effect, Host, Installed, Plugin};
+use ember_plugin_host::{Effect, Host, Installed, Manifest, Plugin};
 use gpui::{AppContext, Context, EventEmitter};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -41,6 +41,8 @@ pub struct PluginStore {
     approvals: BTreeMap<String, Approval>,
     workspace: Option<PathBuf>,
     active_file: Option<String>,
+    /// Every plugin found on disk (running or not), by id.
+    installed: BTreeMap<String, (PathBuf, Manifest)>,
 }
 
 impl EventEmitter<PluginEvent> for PluginStore {}
@@ -61,6 +63,7 @@ impl PluginStore {
             approvals,
             workspace: None,
             active_file: None,
+            installed: BTreeMap::new(),
         };
         store.load_all(cx);
         store
@@ -89,6 +92,8 @@ impl PluginStore {
     }
 
     fn consider(&mut self, installed: Installed, cx: &mut Context<Self>) {
+        self.installed.insert(installed.manifest.id.clone(), (installed.dir.clone(), installed.manifest.clone()));
+        cx.notify();
         let m = &installed.manifest;
         match self.approvals.get(&m.id) {
             Some(a) if a.version == m.version && a.permissions == m.permissions => {
@@ -259,6 +264,56 @@ impl PluginStore {
         self.install(Source::Folder(src), cx);
     }
 
+    /// Installed plugins with whether each is running.
+    pub fn installed_plugins(&self) -> Vec<(Manifest, bool)> {
+        let running = self.plugins.lock().unwrap_or_else(|e| e.into_inner());
+        self.installed.values().map(|(_, m)| (m.clone(), running.iter().any(|p| p.manifest.id == m.id))).collect()
+    }
+
+    /// Stops a plugin, forgets its approval and deletes its folder.
+    pub fn uninstall(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.plugins.lock().unwrap_or_else(|e| e.into_inner()).retain(|p| p.manifest.id != id);
+        self.waiting.retain(|w| w.manifest.id != id);
+        if self.approvals.remove(id).is_some() {
+            self.save_approvals();
+        }
+        if let Some((dir, manifest)) = self.installed.remove(id) {
+            match std::fs::remove_dir_all(&dir) {
+                Ok(()) => cx.emit(PluginEvent::Notice(tf("plugins.uninstalled", &[("name", &manifest.name)]), false)),
+                Err(e) => cx.emit(PluginEvent::Notice(tf("plugins.install_failed", &[("error", &e)]), true)),
+            }
+        }
+        cx.notify();
+    }
+
+    /// Downloads a registry package, checks it against the registry, installs it.
+    pub fn install_from_registry(&mut self, version: crate::marketplace::Version, cx: &mut Context<Self>) {
+        let (Some(dir), Some(host)) = (self.dir.clone(), self.host()) else { return };
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    let (bytes, official) =
+                        test_download(&version).unwrap_or_else(|| crate::marketplace::download(&version))?;
+                    ember_plugin_host::install_package(&host, &bytes, &dir)
+                        .map(|i| (i, official))
+                        .map_err(|e| format!("{e:#}"))
+                })
+                .await;
+            this.update(cx, |this, cx| match result {
+                Ok((installed, official)) => {
+                    let name = installed.manifest.name.clone();
+                    let key = if official { "plugins.installed_official" } else { "plugins.installed" };
+                    cx.emit(PluginEvent::Notice(tf(key, &[("name", &name)]), false));
+                    this.approvals.remove(&installed.manifest.id);
+                    this.consider(installed, cx);
+                }
+                Err(e) => cx.emit(PluginEvent::Notice(tf("plugins.install_failed", &[("error", &e)]), true)),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Installs a plugin (sideloaded: it still asks for permission before it runs).
     pub fn install(&mut self, source: Source, cx: &mut Context<Self>) {
         let (Some(dir), Some(host)) = (self.dir.clone(), self.host()) else { return };
@@ -359,6 +414,26 @@ fn install_from_url(
             }
             ember_plugin_host::install_from_folder(host, &repo, dir)
         }
+    }
+}
+
+/// Tests serve registry downloads from here instead of the network (shared
+/// across threads: downloads run in the background).
+#[cfg(test)]
+pub(crate) static TEST_DOWNLOADS: std::sync::LazyLock<Mutex<std::collections::HashMap<String, Vec<u8>>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// A test's stand-in for a registry download (checked like a real one).
+fn test_download(v: &crate::marketplace::Version) -> Option<Result<(Vec<u8>, bool), String>> {
+    #[cfg(test)]
+    {
+        let bytes = TEST_DOWNLOADS.lock().unwrap_or_else(|e| e.into_inner()).get(&v.download_url).cloned()?;
+        Some(crate::marketplace::verify_package(v, &bytes).map(|signed| (bytes, signed)))
+    }
+    #[cfg(not(test))]
+    {
+        let _ = v;
+        None
     }
 }
 
