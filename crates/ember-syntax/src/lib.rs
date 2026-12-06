@@ -301,7 +301,9 @@ mod tests {
 
     #[test]
     fn new_grammars_highlight_their_keywords() {
-        let first = |spans: &[(String, &'static str)], text: &str| name_of(spans, text).map(|n| n.split('.').next().unwrap().to_string());
+        let first = |spans: &[(String, &'static str)], text: &str| {
+            name_of(spans, text).map(|n| n.split('.').next().unwrap().to_string())
+        };
         let php = spans_of("php", "<?php function greet($name) { return \"hi\"; }");
         assert_eq!(first(&php, "function").as_deref(), Some("keyword"), "{php:?}");
         let lua = spans_of("lua", "local function f() return 1 end");
