@@ -67,6 +67,8 @@ actions!(
         QuickOpen,
         SelectTheme,
         Quit,
+        Find,
+        FindReplace,
         CheckForUpdates,
         RestartToUpdate,
         ShowReleaseNotes,
@@ -101,6 +103,8 @@ pub fn commands() -> Vec<Command> {
         cmd!("View: Next Editor", Some("ctrl-tab"), NextTab),
         cmd!("View: Previous Editor", Some("ctrl-shift-tab"), PrevTab),
         cmd!("Preferences: Color Theme", Some("ctrl-k ctrl-t"), SelectTheme),
+        cmd!("Find", Some("ctrl-f"), Find),
+        cmd!("Replace", Some("ctrl-h"), FindReplace),
         cmd!("Edit: Undo", Some("ctrl-z"), Undo),
         cmd!("Edit: Redo", Some("ctrl-y"), Redo),
         cmd!("Edit: Toggle Line Comment", Some("ctrl-/"), ToggleComment),
@@ -135,6 +139,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-b", ToggleSidebar, None),
         KeyBinding::new("ctrl-k ctrl-t", SelectTheme, None),
         KeyBinding::new("ctrl-q", Quit, None),
+        KeyBinding::new("ctrl-f", Find, None),
+        KeyBinding::new("ctrl-h", FindReplace, None),
         // Editor
         KeyBinding::new("left", MoveLeft, e),
         KeyBinding::new("right", MoveRight, e),
@@ -193,6 +199,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("escape", Dismiss, p),
         KeyBinding::new("backspace", DeleteChar, p),
     ]);
+    crate::input::bind_keys(cx);
+    crate::find::bind_keys(cx);
 }
 
 /// Formats a GPUI keystroke string for display: `ctrl-shift-p` → `Ctrl+Shift+P`.

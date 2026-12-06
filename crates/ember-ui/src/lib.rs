@@ -5,6 +5,8 @@ mod actions;
 mod assets;
 mod editor;
 mod explorer;
+mod find;
+mod input;
 mod palette;
 mod theme;
 mod updates;

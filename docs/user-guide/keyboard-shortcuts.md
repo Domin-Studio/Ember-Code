@@ -27,6 +27,20 @@ Default shortcuts (Windows and Linux). A keybinding editor is planned; see the r
 | Toggle line comment | `Ctrl+/` |
 | New line (keeps indentation, indents after `{ ( [`) | `Enter` |
 
+## Find & replace
+| Action | Keys |
+|---|---|
+| Find (seeded with the selected text) | `Ctrl+F` |
+| Replace | `Ctrl+H` |
+| Next / previous match | `Enter` / `Shift+Enter` in the find field, `F3` / `Shift+F3` anywhere |
+| Match case / whole word / regular expression | `Alt+C` / `Alt+W` / `Alt+R` |
+| Switch between find and replace fields | `Tab` |
+| Replace current match and go to the next | `Enter` in the replace field |
+| Replace all (one undo step) | `Ctrl+Alt+Enter` |
+| Close | `Escape` |
+
+In regular-expression mode the replacement can use `$1`, `${name}`, `$0`, `\n` and `\t`.
+
 ## Selection & cursors
 | Action | Keys |
 |---|---|

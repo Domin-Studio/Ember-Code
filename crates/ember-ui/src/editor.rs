@@ -18,6 +18,8 @@ use std::path::{Path, PathBuf};
 pub enum EditorEvent {
     Saved(PathBuf),
     Error(String),
+    /// The buffer's contents changed (typing, undo, replace…).
+    Edited,
 }
 
 impl EventEmitter<EditorEvent> for Editor {}
@@ -33,6 +35,10 @@ pub struct Editor {
     selecting: bool,
     autoscroll: bool,
     saving: bool,
+    last_version: u64,
+    /// Search results to highlight (sorted char ranges) and the current one.
+    search_matches: Vec<Range<usize>>,
+    active_match: Option<usize>,
 }
 
 struct DisplayLine {
@@ -88,6 +94,7 @@ impl Editor {
         state.tab_size = editor_settings.tab_size;
         state.insert_spaces = editor_settings.insert_spaces;
         let language = path.as_deref().map(language_for_path).unwrap_or(PLAIN_TEXT);
+        let last_version = state.buffer.version();
         Self {
             state,
             path,
@@ -99,6 +106,37 @@ impl Editor {
             selecting: false,
             autoscroll: true,
             saving: false,
+            last_version,
+            search_matches: Vec::new(),
+            active_match: None,
+        }
+    }
+
+    /// Highlights search results; `active` is drawn stronger.
+    pub fn set_search_matches(&mut self, matches: Vec<Range<usize>>, active: Option<usize>, cx: &mut Context<Self>) {
+        self.search_matches = matches;
+        self.active_match = active;
+        cx.notify();
+    }
+
+    /// Selects `range` and scrolls it into view.
+    pub fn reveal_range(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
+        self.state.select_range(range);
+        self.changed(cx);
+    }
+
+    /// Applies replacements as one undo step (Replace / Replace All).
+    pub fn replace_ranges(&mut self, replacements: Vec<(Range<usize>, String)>, cx: &mut Context<Self>) -> usize {
+        let n = self.state.replace_ranges(replacements);
+        self.changed(cx);
+        n
+    }
+
+    fn emit_if_edited(&mut self, cx: &mut Context<Self>) {
+        let v = self.state.buffer.version();
+        if v != self.last_version {
+            self.last_version = v;
+            cx.emit(EditorEvent::Edited);
         }
     }
 
@@ -120,6 +158,7 @@ impl Editor {
     fn changed(&mut self, cx: &mut Context<Self>) {
         self.autoscroll = true;
         self.marked_range = None;
+        self.emit_if_edited(cx);
         cx.notify();
     }
 
@@ -501,6 +540,7 @@ impl EntityInputHandler for Editor {
             .unwrap_or_else(|| self.state.selections().primary().range());
         self.state.set_selections(SelectionSet::single(Selection::new(range.start, range.end)));
         self.state.insert_text(text);
+        self.emit_if_edited(cx);
         let len = text.chars().count();
         self.autoscroll = true;
         self.marked_range = (len > 0).then(|| range.start..range.start + len);
@@ -543,6 +583,7 @@ struct EditorElement {
 pub struct Prepaint {
     background: PaintQuad,
     current_line: Option<PaintQuad>,
+    matches: Vec<PaintQuad>,
     selections: Vec<PaintQuad>,
     marked: Option<PaintQuad>,
     text: Vec<(ShapedLine, Point<Pixels>)>,
@@ -693,6 +734,39 @@ impl Element for EditorElement {
                 )
             });
 
+            // Search highlights on visible lines (matches are sorted by start).
+            let mut matches = Vec::new();
+            if !ed.search_matches.is_empty() && !lines.is_empty() {
+                let view_start = buffer.line_to_char(first);
+                let view_end = if first + visible < line_count {
+                    buffer.line_to_char(first + visible)
+                } else {
+                    buffer.len_chars()
+                };
+                let from = ed.search_matches.partition_point(|m| m.end < view_start);
+                for (ix, m) in ed.search_matches.iter().enumerate().skip(from) {
+                    if m.start > view_end {
+                        break;
+                    }
+                    let color = if ed.active_match == Some(ix) { colors.find_match_active } else { colors.find_match };
+                    let (sl, sc) = buffer.line_col(m.start);
+                    let (el, ec) = buffer.line_col(m.end);
+                    for d in lines.iter().filter(|d| d.line >= sl && d.line <= el) {
+                        let x1 = if d.line == sl { d.x_for_col(sc) } else { px(0.) };
+                        let x2 = if d.line == el { d.x_for_col(ec) } else { d.shaped.width + char_w * 0.6 };
+                        if x2 > x1 {
+                            matches.push(fill(
+                                Bounds::from_corners(
+                                    point(text_x + x1, row_y(d.line)),
+                                    point(text_x + x2, row_y(d.line) + line_height),
+                                ),
+                                c(color),
+                            ));
+                        }
+                    }
+                }
+            }
+
             let mut selections = Vec::new();
             let mut cursors = Vec::new();
             for sel in ed.state.selections().iter() {
@@ -751,6 +825,7 @@ impl Element for EditorElement {
             Prepaint {
                 background: fill(bounds, c(colors.background)),
                 current_line,
+                matches,
                 selections,
                 marked,
                 text,
@@ -781,6 +856,9 @@ impl Element for EditorElement {
         }
         let lh = p.line_height;
         window.with_content_mask(Some(ContentMask { bounds: p.text_area }), |window| {
+            for q in p.matches.drain(..) {
+                window.paint_quad(q);
+            }
             for q in p.selections.drain(..) {
                 window.paint_quad(q);
             }

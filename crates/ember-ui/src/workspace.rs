@@ -4,6 +4,7 @@
 use crate::actions::*;
 use crate::editor::{Editor, EditorEvent};
 use crate::explorer::{Explorer, ExplorerEvent};
+use crate::find::{FindBar, FindEvent};
 use crate::palette::{Palette, PaletteEvent, PaletteMode};
 use crate::theme::{ActiveTheme, SettingsState, ThemeState, c};
 use crate::updates::{UpdateStatus, Updates, UpdatesNotice};
@@ -36,6 +37,8 @@ pub struct Workspace {
     notices: Vec<Notice>,
     next_notice: usize,
     updates: Entity<Updates>,
+    find: Option<(Entity<FindBar>, Subscription)>,
+    find_visible: bool,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -64,6 +67,8 @@ impl Workspace {
             notices: Vec::new(),
             next_notice: 0,
             updates,
+            find: None,
+            find_visible: false,
             focus_handle: cx.focus_handle(),
             _subscriptions: vec![sub, updates_notice, updates_changed],
         }
@@ -196,6 +201,7 @@ impl Workspace {
                 }
             }
             EditorEvent::Error(msg) => this.notify(msg.clone(), true, cx),
+            EditorEvent::Edited => {}
         }));
         self.editors.push(editor);
         let ix = self.editors.len() - 1;
@@ -203,12 +209,95 @@ impl Workspace {
     }
 
     fn activate(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(editor) = self.editors.get(ix) {
+        if let Some(editor) = self.editors.get(ix).cloned() {
             self.active = ix;
             window.focus(&editor.focus_handle(cx));
             self.update_title(window, cx);
+            if self.find_visible
+                && let Some((bar, _)) = &self.find
+            {
+                bar.update(cx, |b, cx| b.set_editor(Some(editor), cx));
+            }
             cx.notify();
         }
+    }
+
+    // ------------------------------------------------------------ find
+
+    /// Opens (creating on first use) the find bar for the active editor.
+    fn show_find_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<FindBar>> {
+        let editor = self.active_editor()?.clone();
+        let bar = match &self.find {
+            Some((bar, _)) => bar.clone(),
+            None => {
+                let bar = cx.new(FindBar::new);
+                let sub = cx.subscribe_in(&bar, window, |this, _, ev: &FindEvent, window, cx| match ev {
+                    FindEvent::Closed => {
+                        this.find_visible = false;
+                        if let Some(editor) = this.active_editor() {
+                            window.focus(&editor.focus_handle(cx));
+                        }
+                        cx.notify();
+                    }
+                });
+                self.find = Some((bar.clone(), sub));
+                bar
+            }
+        };
+        self.find_visible = true;
+        bar.update(cx, |b, cx| b.set_editor(Some(editor), cx));
+        cx.notify();
+        Some(bar)
+    }
+
+    /// The editor's selection, if it's a short single line (used to seed Find).
+    fn find_seed(&self, cx: &App) -> Option<String> {
+        let e = self.active_editor()?.read(cx);
+        let range = e.state.selections().primary().range();
+        let text = e.state.buffer.slice(range).to_string();
+        (!text.is_empty() && !text.contains('\n') && text.chars().count() <= 200).then_some(text)
+    }
+
+    fn on_find(&mut self, _: &Find, window: &mut Window, cx: &mut Context<Self>) {
+        let seed = self.find_seed(cx);
+        if let Some(bar) = self.show_find_bar(window, cx) {
+            bar.update(cx, |b, cx| b.focus_query(seed, window, cx));
+        }
+    }
+
+    fn on_find_replace(&mut self, _: &FindReplace, window: &mut Window, cx: &mut Context<Self>) {
+        let seed = self.find_seed(cx);
+        if let Some(bar) = self.show_find_bar(window, cx) {
+            bar.update(cx, |b, cx| {
+                b.show_replace = true;
+                b.focus_query(seed.clone(), window, cx);
+                if seed.is_some() {
+                    b.focus_replace(window, cx);
+                }
+            });
+        }
+    }
+
+    /// F3 / Shift+F3 while the editor (not the bar) has focus.
+    fn on_find_next(&mut self, _: &crate::find::FindNext, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(bar) = self.visible_find_bar() {
+            bar.update(cx, |b, cx| b.find_next(&crate::find::FindNext, window, cx));
+        }
+    }
+
+    fn on_find_prev(&mut self, _: &crate::find::FindPrev, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(bar) = self.visible_find_bar() {
+            bar.update(cx, |b, cx| b.find_prev(&crate::find::FindPrev, window, cx));
+        }
+    }
+
+    fn visible_find_bar(&self) -> Option<Entity<FindBar>> {
+        self.find.as_ref().filter(|_| self.find_visible).map(|(b, _)| b.clone())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn find_bar_for_test(&self) -> Option<Entity<FindBar>> {
+        self.visible_find_bar()
     }
 
     fn active_editor(&self) -> Option<&Entity<Editor>> {
@@ -295,6 +384,10 @@ impl Workspace {
         self.editors.remove(ix);
         if self.editors.is_empty() {
             self.active = 0;
+            self.find_visible = false;
+            if let Some((bar, _)) = &self.find {
+                bar.update(cx, |b, cx| b.set_editor(None, cx));
+            }
             window.focus(&self.focus_handle);
             self.update_title(window, cx);
         } else {
@@ -894,7 +987,16 @@ impl Render for Workspace {
                 .flex_col()
                 .size_full()
                 .child(self.tabs(cx))
-                .child(div().flex_1().min_h_0().child(editor.clone()))
+                .child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_h_0()
+                        .child(editor.clone())
+                        .when_some(self.visible_find_bar(), |d, bar| {
+                            d.child(div().absolute().top(px(6.)).right(px(18.)).child(bar))
+                        }),
+                )
                 .into_any_element(),
             None => self.welcome(cx).into_any_element(),
         };
@@ -913,6 +1015,10 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_quick_open))
             .on_action(cx.listener(Self::on_select_theme))
             .on_action(cx.listener(Self::on_quit))
+            .on_action(cx.listener(Self::on_find))
+            .on_action(cx.listener(Self::on_find_replace))
+            .on_action(cx.listener(Self::on_find_next))
+            .on_action(cx.listener(Self::on_find_prev))
             .on_action(cx.listener(Self::on_check_for_updates))
             .on_action(cx.listener(Self::on_restart_to_update))
             .on_action(cx.listener(Self::on_show_release_notes))

@@ -16,3 +16,7 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
   downloads, installs on *Restart to Update*, and rolls back automatically if the new version
   fails to start. Commands: *Check for Updates*, *Restart to Update*, *Release Notes*.
 - `ember-release` tool and a release workflow that builds signed **draft** releases.
+- Find & replace in the editor (`Ctrl+F` / `Ctrl+H`): literal or regex, match case, whole word,
+  highlighted matches with a current-match marker, `$1` capture groups in replacements,
+  Replace All as a single undo step, invalid regexes reported inline.
+- Reusable single-line text input with selection, word movement, clipboard, mouse selection and IME.

@@ -99,6 +99,30 @@ impl EditorState {
         self.history.break_group();
     }
 
+    /// Selects `range` as the only selection (e.g. a search match).
+    pub fn select_range(&mut self, range: Range<usize>) {
+        self.set_selections(SelectionSet::single(Selection::new(range.start, range.end)));
+    }
+
+    /// Replaces each range with its text as **one** undo step (Replace All).
+    /// Selections are mapped through the change. Returns how many ranges were replaced.
+    pub fn replace_ranges(&mut self, replacements: Vec<(Range<usize>, String)>) -> usize {
+        let count = replacements.len();
+        let edits = replacements.into_iter().map(|(r, t)| Edit::replace(r, t)).collect();
+        let Ok(tx) = Transaction::new(edits) else { return 0 };
+        if tx.is_empty() {
+            return 0;
+        }
+        self.history.break_group();
+        let before = self.selections.clone();
+        let inverse = self.buffer.apply(&tx);
+        self.selections =
+            before.transform(|s| Selection::new(tx.map_pos(s.anchor, Assoc::After), tx.map_pos(s.head, Assoc::After)));
+        self.history.record(tx, inverse, before, self.selections.clone(), EditKind::Other);
+        self.history.break_group();
+        count
+    }
+
     pub fn is_dirty(&self) -> bool {
         self.buffer.version() != self.saved_version
     }
@@ -870,5 +894,31 @@ mod tests {
         let mut e = ed("let value|");
         e.delete_word_left();
         assert_eq!(show(&e), "let |");
+    }
+}
+
+#[cfg(test)]
+mod replace_tests {
+    use super::*;
+    use crate::search::SearchQuery;
+
+    #[test]
+    fn replace_all_is_one_undo_step() {
+        let mut ed = EditorState::from_text("fire, fire and more fire");
+        let search = SearchQuery { pattern: "fire".into(), ..Default::default() }.compile().unwrap().unwrap();
+        let n = ed.replace_ranges(search.replacements(&ed.buffer, "ember"));
+        assert_eq!(n, 3);
+        assert_eq!(ed.buffer.text(), "ember, ember and more ember");
+        assert!(ed.undo());
+        assert_eq!(ed.buffer.text(), "fire, fire and more fire");
+        assert!(ed.redo());
+        assert_eq!(ed.buffer.text(), "ember, ember and more ember");
+    }
+
+    #[test]
+    fn select_range_clamps() {
+        let mut ed = EditorState::from_text("abc");
+        ed.select_range(1..99);
+        assert_eq!(ed.selections().primary().range(), 1..3);
     }
 }

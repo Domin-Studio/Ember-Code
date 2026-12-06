@@ -139,3 +139,103 @@ fn check_for_updates_respects_channel_none(cx: &mut TestAppContext) {
     let notices = ws.read_with(cx, |ws, _| ws.notices_for_test());
     assert!(notices.iter().any(|n| n.contains("turned off")), "{notices:?}");
 }
+
+/// A workspace with one file open and focused in the editor.
+fn workspace_with_file<'a>(
+    content: &str,
+    cx: &'a mut TestAppContext,
+) -> (Entity<Workspace>, Entity<Editor>, tempfile::TempDir, &'a mut VisualTestContext) {
+    init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("notes.txt");
+    std::fs::write(&file, content).unwrap();
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    cx.update(|window, cx| window.focus(&ws.focus_handle(cx)));
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(file.clone(), window, cx)));
+    cx.run_until_parked();
+    let editor = ws.read_with(cx, |ws, _| ws.active_editor_for_test().expect("file opened"));
+    (ws, editor, dir, cx)
+}
+
+const FIRE: &str = "fire one\nfire two\nFIRE three\nfirefly\n";
+
+fn find_state(ws: &Entity<Workspace>, cx: &mut VisualTestContext) -> (usize, Option<usize>, Option<String>) {
+    let bar = ws.read_with(cx, |ws, _| ws.find_bar_for_test()).expect("find bar is open");
+    bar.read_with(cx, |b, _| b.debug_state())
+}
+
+fn selection(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> std::ops::Range<usize> {
+    editor.read_with(cx, |e, _| e.state.selections().primary().range())
+}
+
+#[gpui::test]
+fn find_steps_through_matches_and_toggles_options(cx: &mut TestAppContext) {
+    let (ws, editor, _dir, cx) = workspace_with_file(FIRE, cx);
+    cx.simulate_keystrokes("ctrl-f");
+    cx.simulate_input("fire");
+    assert_eq!(find_state(&ws, cx), (4, Some(0), None), "case-insensitive, includes 'firefly'");
+    assert_eq!(selection(&editor, cx), 0..4);
+
+    cx.simulate_keystrokes("enter");
+    assert_eq!(find_state(&ws, cx).1, Some(1));
+    assert_eq!(selection(&editor, cx), 9..13);
+    cx.simulate_keystrokes("shift-enter shift-enter");
+    assert_eq!(find_state(&ws, cx).1, Some(3), "wraps backwards to the last match");
+
+    cx.simulate_keystrokes("alt-c");
+    assert_eq!(find_state(&ws, cx).0, 3, "Match Case drops FIRE");
+    cx.simulate_keystrokes("alt-w");
+    assert_eq!(find_state(&ws, cx).0, 2, "Whole Word drops firefly");
+
+    cx.simulate_keystrokes("escape");
+    assert!(ws.read_with(cx, |ws, _| ws.find_bar_for_test()).is_none(), "Escape closes the bar");
+    assert!(cx.update(|window, cx| editor.focus_handle(cx).is_focused(window)), "focus returns to the editor");
+}
+
+#[gpui::test]
+fn replace_all_is_one_undo_step_from_the_editor(cx: &mut TestAppContext) {
+    let (ws, editor, _dir, cx) = workspace_with_file(FIRE, cx);
+    cx.simulate_keystrokes("ctrl-h");
+    cx.simulate_input("fire");
+    cx.simulate_keystrokes("tab");
+    cx.simulate_input("ember");
+    cx.simulate_keystrokes("ctrl-alt-enter");
+    assert_eq!(text(&editor, cx), "ember one\nember two\nember three\nemberfly\n");
+    assert_eq!(find_state(&ws, cx).0, 0, "matches are recomputed after the edit");
+
+    cx.simulate_keystrokes("escape ctrl-z");
+    assert_eq!(text(&editor, cx), FIRE);
+}
+
+#[gpui::test]
+fn replace_next_with_regex_groups(cx: &mut TestAppContext) {
+    let (ws, editor, _dir, cx) = workspace_with_file(FIRE, cx);
+    cx.simulate_keystrokes("ctrl-h alt-r alt-c");
+    cx.simulate_input(r"fire (\w+)");
+    assert_eq!(find_state(&ws, cx), (2, Some(0), None));
+    cx.simulate_keystrokes("tab");
+    cx.simulate_input("$1 fire");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(text(&editor, cx), "one fire\nfire two\nFIRE three\nfirefly\n");
+    assert_eq!(selection(&editor, cx), 9..17, "moved to the next match");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(text(&editor, cx), "one fire\ntwo fire\nFIRE three\nfirefly\n");
+}
+
+#[gpui::test]
+fn invalid_regex_is_reported_not_fatal(cx: &mut TestAppContext) {
+    let (ws, _editor, _dir, cx) = workspace_with_file(FIRE, cx);
+    cx.simulate_keystrokes("ctrl-f alt-r");
+    cx.simulate_input("fire(");
+    let (n, active, error) = find_state(&ws, cx);
+    assert_eq!((n, active), (0, None));
+    assert!(error.is_some_and(|e| e.contains("unclosed")));
+}
+
+#[gpui::test]
+fn find_is_seeded_from_the_selection(cx: &mut TestAppContext) {
+    let (ws, editor, _dir, cx) = workspace_with_file(FIRE, cx);
+    cx.update(|_, cx| editor.update(cx, |e, cx| e.reveal_range(9..13, cx)));
+    cx.simulate_keystrokes("ctrl-f");
+    assert_eq!(find_state(&ws, cx), (4, Some(1), None), "query 'fire' from the selection, current match kept");
+}

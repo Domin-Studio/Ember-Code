@@ -104,6 +104,8 @@ pub struct EditorColors {
     pub line_number: Color,
     pub line_number_active: Color,
     pub find_match: Color,
+    /// The current match (the one Enter / F3 moved to).
+    pub find_match_active: Color,
     pub indent_guide: Color,
     pub bracket_match: Color,
 }
@@ -199,6 +201,7 @@ pub fn ember_dark() -> Theme {
             line_number: Color::rgb(0x5E504A),
             line_number_active: Color::rgb(0xD8CBC3),
             find_match: Color::rgba(0xF9AC1440),
+            find_match_active: Color::rgba(0xF9AC1499),
             indent_guide: Color::rgba(0xFFFFFF10),
             bracket_match: Color::rgba(0xF9AC1455),
         },
@@ -260,6 +263,7 @@ pub fn ember_light() -> Theme {
             line_number: Color::rgb(0xB3A59D),
             line_number_active: Color::rgb(0x2B201C),
             find_match: Color::rgba(0xF9AC1466),
+            find_match_active: Color::rgba(0xE8641E80),
             indent_guide: Color::rgba(0x00000014),
             bracket_match: Color::rgba(0xF9AC1466),
         },
@@ -321,6 +325,7 @@ pub fn ember_midnight() -> Theme {
             line_number: Color::rgb(0x454D61),
             line_number_active: Color::rgb(0xC4CADB),
             find_match: Color::rgba(0xF9AC1438),
+            find_match_active: Color::rgba(0xFF9A3C8C),
             indent_guide: Color::rgba(0xFFFFFF0E),
             bracket_match: Color::rgba(0xFF9A3C4D),
         },
