@@ -1135,6 +1135,78 @@ rs = \"icons/rust.svg\"
 }
 
 #[gpui::test]
+fn plugins_answer_hover_and_go_to_definition(cx: &mut TestAppContext) {
+    // The host's language fixture: definitions are `def <word>` lines in .txt files.
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let fixture = manifest_dir.join("../ember-plugin-host/tests/fixtures/language");
+    let target = manifest_dir.join("../../target/plugin-fixtures");
+    let status = std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
+        .args(["build", "--release", "-q", "--target", "wasm32-unknown-unknown", "--manifest-path"])
+        .arg(fixture.join("Cargo.toml"))
+        .arg("--target-dir")
+        .arg(&target)
+        .status()
+        .unwrap();
+    assert!(status.success(), "needs `rustup target add wasm32-unknown-unknown`");
+    let plugins = tempfile::tempdir().unwrap();
+    data_plugin(
+        plugins.path(),
+        "acme.words",
+        "entry = \"plugin.wasm\"
+permissions = [\"workspace.read\"]
+",
+    );
+    std::fs::copy(
+        target.join("wasm32-unknown-unknown/release/language_plugin.wasm"),
+        plugins.path().join("acme.words/plugin.wasm"),
+    )
+    .unwrap();
+    crate::workspace::TEST_PLUGINS_DIR.with(|d| *d.borrow_mut() = Some(plugins.path().to_path_buf()));
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    std::fs::create_dir(root.join("lib")).unwrap();
+    std::fs::write(
+        root.join("lib/words.txt"),
+        "intro
+  def apple here
+",
+    )
+    .unwrap();
+    let file = root.join("a.txt");
+    std::fs::write(
+        &file,
+        "eat an apple
+",
+    )
+    .unwrap();
+
+    init(cx);
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    wait_until(cx, |cx| cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Allow");
+    let store = ws.read_with(cx, |ws, _| ws.plugins_for_test());
+    wait_until(cx, |cx| store.read_with(cx, |s, _| s.installed_plugins().iter().any(|(_, on)| *on)));
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_folder(root.clone(), window, cx)));
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(file.clone(), window, cx)));
+    cx.run_until_parked();
+    let editor = ws.read_with(cx, |ws, _| ws.active_editor_for_test().unwrap());
+
+    // Hover over "apple" (plain text has no language server: only the plugin answers).
+    cx.update(|_, cx| editor.update(cx, |_, cx| cx.emit(crate::editor::EditorEvent::Hover(9))));
+    wait_until(cx, |cx| editor.read_with(cx, |e, _| e.hover_text_for_test()).as_deref() == Some("the word apple"));
+
+    // F12 opens where the plugin says "apple" is defined, with the word selected.
+    cx.update(|window, cx| window.focus(&editor.focus_handle(cx)));
+    cx.simulate_keystrokes("ctrl-home right right right right right right right right right f12");
+    wait_until(cx, |cx| {
+        ws.read_with(cx, |ws, cx| ws.active_editor_for_test().and_then(|e| e.read(cx).path().map(|p| p.to_path_buf())))
+            == Some(root.join("lib/words.txt"))
+    });
+    let target_editor = ws.read_with(cx, |ws, _| ws.active_editor_for_test().unwrap());
+    wait_until(cx, |cx| selection(&target_editor, cx) == (12..17));
+}
+
+#[gpui::test]
 fn a_plugin_formatter_formats_on_save(cx: &mut TestAppContext) {
     init(cx);
     let plugins = tempfile::tempdir().unwrap();

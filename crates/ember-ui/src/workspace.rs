@@ -228,6 +228,7 @@ impl Workspace {
         #[cfg(test)]
         let plugins_dir = TEST_PLUGINS_DIR.with(|d| d.borrow().clone());
         let plugins = cx.new(|cx| PluginStore::new(plugins_dir, cx));
+        lsp.update(cx, |l, _| l.set_plugins(&plugins));
         let plugins_sub = cx.subscribe_in(&plugins, window, |this, store, ev: &PluginEvent, window, cx| match ev {
             PluginEvent::Notice(msg, is_error) => this.notify(msg.clone(), *is_error, cx),
             PluginEvent::ContributionsChanged => {

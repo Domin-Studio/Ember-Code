@@ -1,9 +1,10 @@
-// The Ember Code plugin API, version 0.2. Plugins are WebAssembly components
-// that import `host` (and, since 0.2, `integrations`) and export `plugin`.
+// The Ember Code plugin API, version 0.3. Plugins are WebAssembly components
+// that import `host` (and, since 0.2, `integrations`) and export `plugin`;
+// since 0.3 they may also export `language` (the `language-extension` world).
 // They get no WASI: no files, network, clock or environment except what the
 // host provides, and the host checks the permissions the user granted.
 // The package version stays 0.1.0 so plugins built for API 0.1 keep linking;
-// 0.2 only adds the `integrations` interface.
+// 0.2 added the `integrations` interface, 0.3 `find-files` and `language`.
 package ember:plugin@0.1.0;
 
 interface host {
@@ -63,10 +64,45 @@ interface integrations {
 
     /// The open folder's name. Needs `workspace.read`.
     workspace-name: func() -> option<string>;
+
+    /// Files in the open folder matching a glob such as `**/*.{css,scss}`
+    /// (relative paths, at most `limit`, skipping what .gitignore ignores).
+    /// Needs `workspace.read`. Added in 0.3.
+    find-files: func(pattern: string, limit: u32) -> list<string>;
+}
+
+/// Added in plugin API 0.3: answers for the editor's language features.
+/// Positions are 0-based lines and columns counted in characters.
+interface language {
+    record location {
+        /// Relative to the open folder.
+        path: string,
+        line: u32,
+        column: u32,
+        end-line: u32,
+        end-column: u32,
+    }
+
+    /// The language ids this plugin answers for, e.g. ["html", "vue"].
+    languages: func() -> list<string>;
+
+    /// Where the symbol at the position is defined (empty: nothing found).
+    definition: func(path: string, text: string, line: u32, column: u32) -> list<location>;
+
+    /// Text to show when hovering the position (plain text or Markdown).
+    hover: func(path: string, text: string, line: u32, column: u32) -> option<string>;
 }
 
 world extension {
     import host;
     import integrations;
     export plugin;
+}
+
+/// A plugin that also answers language features.
+world language-extension {
+    import host;
+    import integrations;
+    export plugin;
+    export language;
 }

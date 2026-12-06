@@ -360,6 +360,50 @@ impl PluginStore {
             || self.plugins.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|p| p.manifest.id == id)
     }
 
+    /// Asks every plugin that answers language features for `language`, on a
+    /// background thread. None when no plugin does.
+    pub fn language_request<R: Send + 'static>(
+        &mut self,
+        language: &str,
+        f: impl Fn(&mut Plugin) -> anyhow::Result<(R, Vec<Effect>)> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Task<Vec<R>>> {
+        let answers = self
+            .plugins
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .any(|p| p.languages.iter().any(|l| l == language));
+        if !answers {
+            return None;
+        }
+        let plugins = self.plugins.clone();
+        let language = language.to_string();
+        Some(cx.spawn(async move |this, cx| {
+            let (results, effects) = cx
+                .background_spawn(async move {
+                    let mut results = Vec::new();
+                    let mut effects = Vec::new();
+                    for p in plugins.lock().unwrap_or_else(|e| e.into_inner()).iter_mut() {
+                        if !p.languages.contains(&language) {
+                            continue;
+                        }
+                        match f(p) {
+                            Ok((r, e)) => {
+                                results.push(r);
+                                effects.extend(e);
+                            }
+                            Err(e) => effects.push(Effect::Notice { message: e.to_string(), is_error: true }),
+                        }
+                    }
+                    (results, effects)
+                })
+                .await;
+            this.update(cx, |this, cx| this.apply(effects, cx)).ok();
+            results
+        }))
+    }
+
     /// Icon themes of enabled plugins: (plugin id, theme name).
     pub fn icon_themes(&self) -> Vec<(String, String)> {
         self.installed

@@ -4,6 +4,9 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 ### Added
+- Plugin API 0.3: plugins can answer **hover** and **Go to Definition** (the `language-extension` world)
+  and search the folder with `find-files`. Plugin hovers are shown together with the language server's,
+  and plugin definitions are used when the server has none. This also works in files no server handles.
 - File icon themes from plugins (`[icon_theme]`): full-colour icons by extension, file name and folder
   name (open and closed), chosen in **Settings → Workbench → File icon theme**. Used in the explorer,
   tabs, search, Source Control and breadcrumbs. Installing a plugin from a folder now packs it like a
