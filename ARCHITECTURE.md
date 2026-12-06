@@ -78,7 +78,7 @@ Dependency rule: lower crates never depend on higher ones; nothing below `ember-
 - `Buffer`: rope + line-ending mode + encoding + version counter.
 - `Selection`/`SelectionSet`: anchor/head pairs; multi-cursor is the default representation (one cursor = a set of one).
 - `Transaction`: a list of `(range, replacement)` edits applied atomically; returns the inverse transaction → undo/redo stack with time-based grouping.
-- All positions are byte offsets internally, with conversions to (line, UTF-16 column) for LSP and (line, grapheme column) for the UI.
+- All positions are char offsets internally (what `ropey` indexes natively), with conversions to (line, UTF-16 column) for LSP and to byte offsets for text shaping in the UI.
 
 ## Plugin system
 

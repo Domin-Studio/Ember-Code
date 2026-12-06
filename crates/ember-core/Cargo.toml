@@ -1,0 +1,12 @@
+[package]
+name = "ember-core"
+description = "Shared primitives: fuzzy matching and command metadata for Ember Code"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true
