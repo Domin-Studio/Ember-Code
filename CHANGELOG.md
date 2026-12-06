@@ -8,6 +8,9 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
   translations bundled for 15 languages: English, Polish, German, French, Spanish, Italian, Portuguese
   (Brazil), Dutch, Czech, Ukrainian, Russian, Turkish, Japanese, Korean and Simplified Chinese.
   *Preferences: Display Language* switches it at runtime. Missing strings fall back to English.
+- *Claude: Open Claude Code* runs the user's installed Claude Code (Anthropic's app) in a terminal tab
+  in the open folder; signing in with a Claude account happens inside Claude Code, so Ember Code
+  never handles Claude credentials.
 - Research: VS Code pain points, UI framework and plugin runtime evaluations.
 - Architecture, roadmap and ADR-0001 (GPUI) / ADR-0002 (WASM plugins).
 - First runnable editor (`ember`): open folders/files, explorer, tabs, multi-cursor editing,

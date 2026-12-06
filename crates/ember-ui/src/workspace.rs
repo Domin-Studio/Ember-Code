@@ -655,6 +655,20 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Runs the user's installed Claude Code (Anthropic's own app) in a
+    /// terminal tab. Sign-in with a Claude account happens inside it, so
+    /// Ember Code never handles Claude credentials.
+    fn on_open_claude_code(&mut self, _: &OpenClaudeCode, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(profile) = claude_code_profile() else {
+            self.notify(t("claude.not_installed"), false, cx);
+            return;
+        };
+        let panel = self.terminal_panel(window, cx);
+        self.terminal_visible = true;
+        panel.update(cx, |p, cx| p.new_terminal(Some(profile), window, cx));
+        cx.notify();
+    }
+
     fn on_new_terminal(&mut self, _: &NewTerminal, window: &mut Window, cx: &mut Context<Self>) {
         let panel = self.terminal_panel(window, cx);
         self.terminal_visible = true;
@@ -1555,6 +1569,19 @@ impl Workspace {
     }
 }
 
+/// How to start Claude Code, if it's installed. npm installs a `.cmd`
+/// script on Windows, which has to run through `cmd.exe`.
+fn claude_code_profile() -> Option<ember_terminal::Profile> {
+    let exe = ember_lsp::find_executable("claude")?;
+    let path = exe.to_string_lossy().into_owned();
+    let is_script = exe.extension().is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
+    Some(if is_script {
+        ember_terminal::Profile::new("Claude Code", "cmd.exe", &["/d", "/c", &path])
+    } else {
+        ember_terminal::Profile::new("Claude Code", &path, &[])
+    })
+}
+
 fn primary_button(id: &'static str, label: &'static str, ui: &ember_theme::UiColors) -> gpui::Stateful<gpui::Div> {
     let (bg, fg) = (ui.accent, ui.accent_text);
     div()
@@ -1639,6 +1666,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_git_fetch))
             .on_action(cx.listener(Self::on_git_refresh))
             .on_action(cx.listener(Self::on_new_terminal))
+            .on_action(cx.listener(Self::on_open_claude_code))
             .on_action(cx.listener(Self::on_kill_terminal))
             .on_action(cx.listener(Self::on_find_next))
             .on_action(cx.listener(Self::on_find_prev))

@@ -195,3 +195,6 @@
 "plugins.installed" = "{name} instalado."
 "plugins.install_failed" = "Não foi possível instalar o plugin: {error}"
 "plugins.install_title" = "Instalar plugin"
+
+"cmd.claude_code" = "Claude: Abrir Claude Code"
+"claude.not_installed" = "O Claude Code não está instalado. Instale-o em claude.com/claude-code, execute este comando novamente e entre com sua conta Claude."

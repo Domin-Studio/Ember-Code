@@ -690,3 +690,17 @@ fn display_language_switches_the_ui(cx: &mut TestAppContext) {
     // Back to English so other tests in this thread see English text.
     ember_i18n::set_language("en");
 }
+
+#[gpui::test]
+fn open_claude_code_explains_how_to_install_when_missing(cx: &mut TestAppContext) {
+    init(cx);
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    cx.update(|window, cx| window.focus(&ws.focus_handle(cx)));
+    if ember_lsp::find_executable("claude").is_some() {
+        return; // installed on this machine: the command opens it instead
+    }
+    cx.dispatch_action(actions::OpenClaudeCode);
+    let notices = ws.read_with(cx, |ws, _| ws.notices_for_test());
+    assert!(notices.iter().any(|n| n.contains("claude.com/claude-code")), "{notices:?}");
+    assert!(ws.read_with(cx, |ws, _| ws.terminal_for_test()).is_none(), "no terminal without Claude Code");
+}

@@ -195,3 +195,6 @@
 "plugins.installed" = "Zainstalowano {name}."
 "plugins.install_failed" = "Nie można zainstalować wtyczki: {error}"
 "plugins.install_title" = "Zainstaluj wtyczkę"
+
+"cmd.claude_code" = "Claude: Otwórz Claude Code"
+"claude.not_installed" = "Claude Code nie jest zainstalowany. Zainstaluj go ze strony claude.com/claude-code, a potem uruchom to polecenie ponownie i zaloguj się kontem Claude."

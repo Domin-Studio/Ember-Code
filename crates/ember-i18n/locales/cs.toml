@@ -195,3 +195,6 @@
 "plugins.installed" = "Nainstalováno: {name}."
 "plugins.install_failed" = "Modul nelze nainstalovat: {error}"
 "plugins.install_title" = "Nainstalovat modul"
+
+"cmd.claude_code" = "Claude: Otevřít Claude Code"
+"claude.not_installed" = "Claude Code není nainstalovaný. Nainstalujte ho ze stránky claude.com/claude-code, pak tento příkaz spusťte znovu a přihlaste se účtem Claude."

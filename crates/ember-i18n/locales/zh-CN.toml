@@ -195,3 +195,6 @@
 "plugins.installed" = "已安装 {name}。"
 "plugins.install_failed" = "无法安装插件：{error}"
 "plugins.install_title" = "安装插件"
+
+"cmd.claude_code" = "Claude：打开 Claude Code"
+"claude.not_installed" = "未安装 Claude Code。请从 claude.com/claude-code 安装，然后重新运行此命令并使用你的 Claude 帐户登录。"
