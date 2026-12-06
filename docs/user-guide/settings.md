@@ -1,0 +1,40 @@
+# Settings
+
+Settings are TOML files, layered (later layers override individual keys):
+
+1. Built-in defaults
+2. **User:** `%APPDATA%\Ember Code\settings.toml` (Windows) · `~/Library/Application Support/Ember Code/settings.toml` (macOS) · `~/.config/ember-code/settings.toml` (Linux)
+3. **Workspace:** `<project>/.ember/settings.toml`
+
+If a file has an error, Ember Code shows a notification and ignores that file instead of failing to start. Changes are read on startup and when a folder is opened. A settings editor UI is planned.
+
+## Example
+```toml
+[editor]
+font_family = "Cascadia Code"
+font_size = 14
+line_height = 1.5          # multiple of the font size
+tab_size = 4
+insert_spaces = true
+line_numbers = true
+highlight_current_line = true
+
+[workbench]
+theme = "Ember Dark"       # "Ember Light", "Ember Midnight"
+ui_font_size = 13
+sidebar_visible = true
+sidebar_width = 260
+
+[files]
+exclude = ["**/.git", "**/.DS_Store", "**/Thumbs.db"]   # gitignore syntax; hidden everywhere
+
+[update]
+channel = "stable"         # "preview", "none" (the updater itself is not built yet)
+auto_download = true
+
+[telemetry]
+crash_reports = false      # off by default; nothing is collected today
+usage_data = false
+```
+
+Unknown keys are rejected (and reported), so a typo can't silently do nothing.

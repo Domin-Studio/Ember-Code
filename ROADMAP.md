@@ -4,22 +4,25 @@ Status legend: ✅ done · 🔨 in progress · ⏳ planned · ⛔ blocked
 
 Each milestone ships as reviewed pull requests. Nothing is called "supported" until it has tests and has been run on the platform.
 
-## Phase 1 — Research & architecture 🔨
+## Phase 1 — Research & architecture ✅
 - ✅ VS Code pain-point research → [`docs/research/VSCODE_PAIN_POINTS.md`](docs/research/VSCODE_PAIN_POINTS.md)
 - ✅ UI framework evaluation → GPUI ([ADR-0001](docs/adr/0001-ui-framework-gpui.md)), verified building and rendering on Windows 11
 - ✅ Plugin runtime decision → Wasmtime + WIT ([ADR-0002](docs/adr/0002-plugin-runtime-wasm.md))
 - ✅ Architecture → [`ARCHITECTURE.md`](ARCHITECTURE.md)
-- ✅ Repositories created under Domin-Studio
+- ✅ Repositories created under Domin-Studio. GitHub-only: `Ember-Code` (IDE, SDK, docs) + `Ember-Code-Plugins`
 - ⏳ Quantify VS Code issues via GitHub API (reaction counts)
 
-## Phase 2 — Core application
-- 🔨 Cargo workspace, CI (fmt, clippy, test, audit, release build)
-- 🔨 `ember-text`: rope buffer, multi-cursor selections, transactions, undo/redo
-- 🔨 `ember-theme`: Ember Dark / Light / Midnight
-- 🔨 `ember-settings`: layered TOML settings
-- 🔨 `ember-project`: workspace folders, file tree
-- 🔨 Window, activity bar, explorer, tabs, editor view, status bar, command palette
-- ⏳ Split editors / editor groups, keybinding editor, custom title bar
+## Phase 2 — Core application 🔨
+- ✅ Cargo workspace, CI (fmt, clippy, test on Windows + Linux, audit, release build)
+- ✅ `ember-text`: rope buffer, multi-cursor selections, transactions, undo/redo, editing commands
+- ✅ `ember-theme`: Ember Dark / Light / Midnight (live preview, persisted)
+- ✅ `ember-settings`: layered TOML settings with error reporting
+- ✅ `ember-project`: file tree, quick-open index, safe file operations (backend)
+- ✅ Custom title bar, activity bar, explorer, tabs, editor view, status bar, command palette, Go to File
+- ⏳ Explorer context menu (new/rename/delete UI; backend done), drag & drop
+- ⏳ In-file find & replace (UI), cursor blink, word wrap, minimap
+- ⏳ File watcher (explorer currently has a refresh button)
+- ⏳ Split editors / editor groups, keybinding editor, settings UI
 - ⏳ **In-app updater** (`ember-updater`): GitHub Releases check, signed manifest, SHA-256 verify, staged apply with rollback. Pulled forward from Phase 7 so early testers never need to re-download.
 
 ## Phase 3 — Essential developer tools

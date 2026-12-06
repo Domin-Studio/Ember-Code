@@ -26,7 +26,7 @@ cargo test --workspace            # run the tests
 
 ## Documentation
 
-[Architecture](ARCHITECTURE.md) · [Roadmap](ROADMAP.md) · [Plugin SDK](PLUGIN_SDK.md) · [Marketplace](MARKETPLACE.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
+Start at [docs/](docs/README.md): [Getting started](docs/user-guide/getting-started.md) · [Keyboard shortcuts](docs/user-guide/keyboard-shortcuts.md) · [Architecture](ARCHITECTURE.md) · [Roadmap](ROADMAP.md) · [Plugin SDK](PLUGIN_SDK.md) · [Marketplace](MARKETPLACE.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
 ## License
 
