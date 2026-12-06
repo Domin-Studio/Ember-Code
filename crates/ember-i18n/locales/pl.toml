@@ -8,6 +8,7 @@
 "cmd.go_to_file" = "Przejdź do pliku…"
 "cmd.toggle_sidebar" = "Widok: Przełącz pasek boczny"
 "cmd.toggle_minimap" = "Widok: Przełącz minimapę"
+"cmd.toggle_word_wrap" = "Widok: Przełącz zawijanie wierszy"
 "cmd.explorer" = "Widok: Eksplorator"
 "cmd.next_editor" = "Widok: Następny edytor"
 "cmd.prev_editor" = "Widok: Poprzedni edytor"

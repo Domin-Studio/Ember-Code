@@ -8,6 +8,7 @@
 "cmd.go_to_file" = "파일로 이동…"
 "cmd.toggle_sidebar" = "보기: 사이드바 표시/숨기기"
 "cmd.toggle_minimap" = "보기: 미니맵 표시/숨기기"
+"cmd.toggle_word_wrap" = "보기: 자동 줄 바꿈 설정/해제"
 "cmd.explorer" = "보기: 탐색기"
 "cmd.next_editor" = "보기: 다음 편집기"
 "cmd.prev_editor" = "보기: 이전 편집기"

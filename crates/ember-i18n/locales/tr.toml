@@ -8,6 +8,7 @@
 "cmd.go_to_file" = "Dosyaya Git…"
 "cmd.toggle_sidebar" = "Görünüm: Kenar Çubuğunu Aç/Kapat"
 "cmd.toggle_minimap" = "Görünüm: Mini Haritayı Aç/Kapat"
+"cmd.toggle_word_wrap" = "Görünüm: Sözcük Kaydırmayı Aç/Kapat"
 "cmd.explorer" = "Görünüm: Gezgin"
 "cmd.next_editor" = "Görünüm: Sonraki Düzenleyici"
 "cmd.prev_editor" = "Görünüm: Önceki Düzenleyici"

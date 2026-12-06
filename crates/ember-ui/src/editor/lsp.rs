@@ -187,8 +187,8 @@ impl Editor {
     pub(super) fn point_for_offset(&self, offset: usize) -> Option<Point<Pixels>> {
         let (line, col) = self.state.buffer.line_col(offset);
         let l = self.layout.as_ref()?;
-        let d = l.lines.iter().find(|d| d.line == line)?;
-        let y = l.bounds.top() + px((line + 1) as f32 * f32::from(l.line_height) - self.scroll.y);
+        let d = l.lines.iter().filter(|d| d.line == line).find(|d| d.contains(col))?;
+        let y = l.bounds.top() + px((d.row + 1) as f32 * f32::from(l.line_height) - self.scroll.y);
         Some(point(l.text_x + d.x_for_col(col), y))
     }
 

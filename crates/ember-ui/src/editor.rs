@@ -213,10 +213,22 @@ struct ScrollbarGeometry {
     max_scroll: f32,
 }
 
+/// One visual row: a whole line, or one piece of a soft-wrapped line.
 struct DisplayLine {
     line: usize,
+    /// Visual row index in the document, and its top on screen.
+    row: usize,
+    y: Pixels,
+    /// Char columns of the line this row shows: `start..end`.
+    start: usize,
+    end: usize,
+    /// The line's last row (it may extend past `end` with the newline).
+    last: bool,
+    /// Rows after the first of a wrapped line are shifted right by this.
+    indent: Pixels,
     shaped: ShapedLine,
-    /// Byte offset in the display text for each char column (len = chars + 1).
+    /// Byte offset in the row's display text for each char column from
+    /// `start` (len = end - start + 1).
     char_to_byte: Vec<usize>,
 }
 
@@ -251,14 +263,79 @@ fn display_text(line: &str, tab: usize) -> (String, Vec<usize>) {
 }
 
 impl DisplayLine {
+    /// A row showing a whole line.
+    fn whole(line: usize, shaped: ShapedLine, char_to_byte: Vec<usize>) -> Self {
+        let end = char_to_byte.len().saturating_sub(1);
+        Self { line, row: line, y: px(0.), start: 0, end, last: true, indent: px(0.), shaped, char_to_byte }
+    }
+
     fn x_for_col(&self, col: usize) -> Pixels {
-        let byte = self.char_to_byte.get(col).copied().unwrap_or_else(|| *self.char_to_byte.last().unwrap_or(&0));
-        self.shaped.x_for_index(byte)
+        let local = col.saturating_sub(self.start);
+        let byte = self.char_to_byte.get(local).copied().unwrap_or_else(|| *self.char_to_byte.last().unwrap_or(&0));
+        self.indent + self.shaped.x_for_index(byte)
     }
+
     fn col_for_x(&self, x: Pixels) -> usize {
-        let byte = self.shaped.closest_index_for_x(x);
-        self.char_to_byte.partition_point(|&b| b < byte).min(self.char_to_byte.len() - 1)
+        let byte = self.shaped.closest_index_for_x(x - self.indent);
+        self.start + self.char_to_byte.partition_point(|&b| b < byte).min(self.char_to_byte.len() - 1)
     }
+
+    /// Whether the cursor at `col` is drawn on this row (a column at a wrap
+    /// point belongs to the row below).
+    fn contains(&self, col: usize) -> bool {
+        col >= self.start && (col < self.end || (self.last && col == self.end))
+    }
+
+    /// Horizontal extent on this row of the columns `from..to` of its line
+    /// (None: from the row start / to the row end). `eol` widens a range
+    /// that runs on past the end of the line.
+    fn span(&self, from: Option<usize>, to: Option<usize>, eol: Pixels) -> Option<(Pixels, Pixels)> {
+        let a = from.map_or(self.start, |c| c.max(self.start));
+        if a > self.end || (a == self.end && !self.last && from.is_some()) || to.is_some_and(|c| c < self.start) {
+            return None;
+        }
+        let b = to.map_or(self.end, |c| c.min(self.end));
+        let x1 = self.x_for_col(a);
+        let mut x2 = self.x_for_col(b);
+        if to.is_none() && self.last {
+            x2 += eol;
+        }
+        (x2 > x1).then_some((x1, x2))
+    }
+}
+
+/// A line being split into visual rows: its display text, char → byte map,
+/// highlight runs and the indent of its continuation rows.
+struct RowSource {
+    line: usize,
+    txt: String,
+    map: Vec<usize>,
+    runs: Vec<TextRun>,
+    indent: Pixels,
+}
+
+/// Text runs for the display bytes `start..end` of a line.
+fn slice_runs(runs: &[TextRun], start: usize, end: usize) -> Vec<TextRun> {
+    let mut out = Vec::new();
+    let mut pos = 0;
+    for r in runs {
+        let (a, b) = (pos, pos + r.len);
+        pos = b;
+        let (s, e) = (a.max(start), b.min(end));
+        if s < e {
+            let mut r = r.clone();
+            r.len = e - s;
+            out.push(r);
+        }
+    }
+    if out.is_empty()
+        && let Some(r) = runs.first()
+    {
+        let mut r = r.clone();
+        r.len = 0;
+        out.push(r);
+    }
+    out
 }
 
 impl Editor {
@@ -328,6 +405,21 @@ impl Editor {
                 self.hunks = Some((version, hunks));
             }
         }
+    }
+
+    /// (line, start col, end col) of each visual row drawn in the last frame.
+    #[cfg(test)]
+    pub(crate) fn rows_for_test(&self) -> Vec<(usize, usize, usize)> {
+        self.layout.as_ref().map(|l| l.lines.iter().map(|d| (d.line, d.start, d.end)).collect()).unwrap_or_default()
+    }
+
+    /// Screen point of the char at `pos` in the last frame (its row's middle).
+    #[cfg(test)]
+    pub(crate) fn point_for_test(&self, pos: usize) -> Option<Point<Pixels>> {
+        let (line, col) = self.state.buffer.line_col(pos);
+        let l = self.layout.as_ref()?;
+        let d = l.lines.iter().filter(|d| d.line == line).find(|d| d.contains(col))?;
+        Some(point(l.text_x + d.x_for_col(col) + px(1.), d.y + l.line_height / 2.))
     }
 
     /// Minimap bounds and the text area's right edge from the last frame.
@@ -510,12 +602,22 @@ impl Editor {
         let l = self.layout.as_ref()?;
         let lh = f32::from(l.line_height);
         let y = f32::from(p.y - l.bounds.top()) + self.scroll.y;
-        let last = self.state.buffer.len_lines().saturating_sub(1);
-        let line = if y < 0. { 0 } else { ((y / lh).floor() as usize).min(last) };
-        let col = match l.lines.iter().find(|d| d.line == line) {
+        let last = self.state.visual_rows().saturating_sub(1);
+        let row = if y < 0. { 0 } else { ((y / lh).floor() as usize).min(last) };
+        let (line, seg) = self.state.row_to_line(row);
+        let col = match l.lines.iter().find(|d| d.row == row) {
+            // Past the end of a row that continues below: its last char.
+            Some(d) if !d.last => d.col_for_x(p.x - l.text_x).min(d.end.saturating_sub(1).max(d.start)),
             Some(d) => d.col_for_x(p.x - l.text_x),
-            None if p.x < l.text_x => 0,
-            None => self.state.buffer.line_len(line),
+            None => {
+                let breaks = self.state.row_breaks(line);
+                let start = if seg == 0 { 0 } else { breaks[seg - 1] };
+                match breaks.get(seg) {
+                    _ if p.x < l.text_x => start,
+                    Some(&end) => end.saturating_sub(1),
+                    None => self.state.buffer.line_len(line),
+                }
+            }
         };
         Some(self.state.buffer.pos_at(line, col))
     }
@@ -607,7 +709,12 @@ impl Editor {
             let top = f32::from(y - mm.bounds.top()) - grab;
             self.scroll.y = match mm.room {
                 Some(room) if room > 0. => (top / room).clamp(0., 1.) * mm.max_scroll,
-                _ => (top / MINIMAP_LINE_H * mm.line_height).clamp(0., mm.max_scroll),
+                _ => {
+                    let f = (top / MINIMAP_LINE_H).max(0.);
+                    let line = f as usize;
+                    let row = self.state.first_row_of_line(line) as f32 + (f - line as f32);
+                    (row * mm.line_height).clamp(0., mm.max_scroll)
+                }
             };
             cx.notify();
             return;
@@ -983,8 +1090,8 @@ impl EntityInputHandler for Editor {
         let start = self.utf16_to_char(range_utf16.start);
         let (line, col) = self.state.buffer.line_col(start);
         let l = self.layout.as_ref()?;
-        let d = l.lines.iter().find(|d| d.line == line)?;
-        let y = l.bounds.top() + px(line as f32 * f32::from(l.line_height) - self.scroll.y);
+        let d = l.lines.iter().filter(|d| d.line == line).find(|d| d.contains(col))?;
+        let y = l.bounds.top() + px(d.row as f32 * f32::from(l.line_height) - self.scroll.y);
         Some(Bounds::new(point(l.text_x + d.x_for_col(col), y), size(px(2.), l.line_height)))
     }
 
@@ -1188,8 +1295,7 @@ impl Element for EditorElement {
         self.editor.update(cx, |ed, _| {
             ed.sync_syntax();
             ed.sync_hunks();
-            let buffer = &ed.state.buffer;
-            let line_count = buffer.len_lines();
+            let line_count = ed.state.buffer.len_lines();
             let lh = f32::from(line_height);
             let height = f32::from(bounds.size.height);
 
@@ -1205,59 +1311,104 @@ impl Element for EditorElement {
                 Bounds::from_corners(point(bounds.left() + gutter_w, bounds.top()), point(text_right, bounds.bottom()));
             let text_w = f32::from(text_area.size.width);
 
+            // Soft wrap at the width of the text area (never for files over 4 MB).
+            let wrap_cols = (es.word_wrap && ed.state.buffer.len_chars() <= 4 << 20).then(|| {
+                let scrollbar = if minimap_rect.is_some() { 0. } else { SCROLLBAR_W };
+                let usable = text_w - 12. - scrollbar - f32::from(char_w);
+                (usable / f32::from(char_w)).floor().max(8.) as usize
+            });
+            ed.state.set_wrap_width(wrap_cols);
+            ed.state.sync_wrap();
+            let wrapping = wrap_cols.is_some();
+            if wrapping {
+                ed.scroll.x = 0.;
+            }
+            let state = &ed.state;
+            let buffer = &state.buffer;
+            let rows_total = state.visual_rows();
+
             // Keep the primary cursor in view after edits and movement.
-            let head = ed.state.selections().primary().head;
+            let head = state.selections().primary().head;
             let (head_line, head_col) = buffer.line_col(head);
             if ed.autoscroll {
-                let y = head_line as f32 * lh;
+                let y = state.visual_row_of(head) as f32 * lh;
                 if y < ed.scroll.y {
                     ed.scroll.y = y;
                 } else if y + lh > ed.scroll.y + height {
                     ed.scroll.y = y + lh - height;
                 }
-                let (txt, map) = display_text(&buffer.line(head_line).to_string(), ed.state.tab_size);
-                let line = DisplayLine { line: head_line, shaped: shape(txt, colors.text), char_to_byte: map };
-                let x = f32::from(line.x_for_col(head_col));
-                let margin = f32::from(char_w) * 4.;
-                if x < ed.scroll.x + margin {
-                    ed.scroll.x = (x - margin).max(0.);
-                } else if x > ed.scroll.x + text_w - margin {
-                    ed.scroll.x = x - text_w + margin;
+                if !wrapping {
+                    let (txt, map) = display_text(&buffer.line(head_line).to_string(), state.tab_size);
+                    let line = DisplayLine::whole(head_line, shape(txt, colors.text), map);
+                    let x = f32::from(line.x_for_col(head_col));
+                    let margin = f32::from(char_w) * 4.;
+                    if x < ed.scroll.x + margin {
+                        ed.scroll.x = (x - margin).max(0.);
+                    } else if x > ed.scroll.x + text_w - margin {
+                        ed.scroll.x = x - text_w + margin;
+                    }
                 }
                 ed.autoscroll = false;
             }
-            ed.scroll.y = ed.scroll.y.clamp(0., (line_count.saturating_sub(1)) as f32 * lh);
+            ed.scroll.y = ed.scroll.y.clamp(0., (rows_total.saturating_sub(1)) as f32 * lh);
 
             let first = (ed.scroll.y / lh).floor() as usize;
             let y0 = bounds.top() + px(first as f32 * lh - ed.scroll.y);
-            let visible = ((height / lh).ceil() as usize + 1).min(line_count.saturating_sub(first));
+            let visible = ((height / lh).ceil() as usize + 1).min(rows_total.saturating_sub(first));
             let text_x = text_area.left() + px(12. - ed.scroll.x);
 
-            let cursor_lines: Vec<usize> = ed.state.selections().iter().map(|s| buffer.char_to_line(s.head)).collect();
+            let cursor_lines: Vec<usize> = state.selections().iter().map(|s| buffer.char_to_line(s.head)).collect();
             let rope = buffer.rope();
-            let view_bytes = rope.line_to_byte(first)..rope.line_to_byte((first + visible).min(line_count));
+            let first_line = state.row_to_line(first).0;
+            let end_line = if visible > 0 { state.row_to_line(first + visible - 1).0 + 1 } else { first_line };
+            let view_bytes = rope.line_to_byte(first_line)..rope.line_to_byte(end_line.min(line_count));
             let spans = ed.syntax.as_ref().map(|s| s.highlights(rope, view_bytes)).unwrap_or_default();
             let mut span_ix = 0;
             let mut style_cache = HashMap::new();
-            let mut lines = Vec::with_capacity(visible);
+            let mut lines: Vec<DisplayLine> = Vec::with_capacity(visible);
             let mut text = Vec::with_capacity(visible);
             let mut gutter = Vec::with_capacity(visible);
+            // The line being split into rows: its display text, char→byte map and runs.
+            let mut current: Option<RowSource> = None;
             for i in 0..visible {
-                let line = first + i;
+                let row = first + i;
+                let (line, seg) = state.row_to_line(row);
                 let y = y0 + px(i as f32 * lh);
-                let src = buffer.line(line).to_string();
-                let (txt, map) = display_text(&src, ed.state.tab_size);
-                let mut highlight = Highlight {
-                    spans: &spans,
-                    next: &mut span_ix,
-                    theme: &theme,
-                    cache: &mut style_cache,
-                    font: &font,
-                };
-                let runs = highlight.runs(&src, &map, rope.line_to_byte(line), colors.text);
-                let shaped = text_system.shape_line(SharedString::from(txt), font_size, &runs, None);
-                text.push((shaped.clone(), point(text_x, y)));
-                if es.line_numbers {
+                if current.as_ref().is_none_or(|c| c.line != line) {
+                    let src = buffer.line(line).to_string();
+                    let (txt, map) = display_text(&src, state.tab_size);
+                    let mut highlight = Highlight {
+                        spans: &spans,
+                        next: &mut span_ix,
+                        theme: &theme,
+                        cache: &mut style_cache,
+                        font: &font,
+                    };
+                    let runs = highlight.runs(&src, &map, rope.line_to_byte(line), colors.text);
+                    let indent = match wrap_cols {
+                        Some(cols) => {
+                            let n = ember_text::wrap::continuation_indent(src.chars(), cols, state.tab_size);
+                            char_w * n as f32
+                        }
+                        None => px(0.),
+                    };
+                    current = Some(RowSource { line, txt, map, runs, indent });
+                }
+                let Some(RowSource { txt, map, runs, indent: line_indent, .. }) = current.as_ref() else { continue };
+                let indent = if seg == 0 { px(0.) } else { *line_indent };
+                let breaks = state.row_breaks(line);
+                let start = if seg == 0 { 0 } else { breaks[seg - 1] };
+                let last = seg >= breaks.len();
+                let end = if last { map.len() - 1 } else { breaks[seg] };
+                let (b0, b1) = (map[start], map[end]);
+                let shaped = text_system.shape_line(
+                    SharedString::from(txt[b0..b1].to_string()),
+                    font_size,
+                    &slice_runs(runs, b0, b1),
+                    None,
+                );
+                text.push((shaped.clone(), point(text_x + indent, y)));
+                if es.line_numbers && seg == 0 {
                     let active = cursor_lines.contains(&line);
                     let num = shape(
                         (line + 1).to_string(),
@@ -1266,55 +1417,59 @@ impl Element for EditorElement {
                     let x = bounds.left() + gutter_w - px(18.) - num.width;
                     gutter.push((num, point(x, y)));
                 }
-                lines.push(DisplayLine { line, shaped, char_to_byte: map });
+                let char_to_byte = map[start..=end].iter().map(|b| b - b0).collect();
+                lines.push(DisplayLine { line, row, y, start, end, last, indent, shaped, char_to_byte });
             }
 
-            let row_y = |line: usize| y0 + px((line - first) as f32 * lh);
-            let find = |line: usize| lines.iter().find(|d| d.line == line);
+            let row_top = |row: usize| y0 + px(row as f32 * lh - first as f32 * lh);
+            let find = |line: usize, col: usize| lines.iter().filter(|d| d.line == line).find(|d| d.contains(col));
+            let rows_in = |sl: usize, el: usize| lines.iter().filter(move |d| d.line >= sl && d.line <= el);
+            let band = |d: &DisplayLine, x1: Pixels, x2: Pixels| {
+                Bounds::from_corners(point(text_x + x1, d.y), point(text_x + x2, d.y + line_height))
+            };
 
             // Indent guides: one line per indentation level; blank lines carry
             // the level of the line above so guides don't break.
             let mut guides = Vec::new();
-            let tab = ed.state.tab_size.max(1);
+            let tab = state.tab_size.max(1);
             let mut carry = 0usize;
+            let mut indent_of: Option<(usize, usize)> = None;
             for d in &lines {
-                let mut cols = 0usize;
-                let mut blank = true;
-                for ch in buffer.line(d.line).chars() {
-                    match ch {
-                        ' ' => cols += 1,
-                        '\t' => cols += tab - cols % tab,
-                        _ => {
-                            blank = false;
-                            break;
+                let indent = match indent_of {
+                    Some((l, n)) if l == d.line => n,
+                    _ => {
+                        let mut cols = 0usize;
+                        let mut blank = true;
+                        for ch in buffer.line(d.line).chars() {
+                            match ch {
+                                ' ' => cols += 1,
+                                '\t' => cols += tab - cols % tab,
+                                _ => {
+                                    blank = false;
+                                    break;
+                                }
+                            }
                         }
+                        let n = if blank { carry } else { cols };
+                        if !blank {
+                            carry = cols;
+                        }
+                        indent_of = Some((d.line, n));
+                        n
                     }
-                }
-                let indent = if blank { carry } else { cols };
-                if !blank {
-                    carry = cols;
-                }
+                };
                 for level in 0..indent / tab {
                     let x = text_x + char_w * (level * tab) as f32;
-                    guides.push(fill(
-                        Bounds::new(point(x, row_y(d.line)), size(px(1.), line_height)),
-                        c(colors.indent_guide),
-                    ));
+                    guides.push(fill(Bounds::new(point(x, d.y), size(px(1.), line_height)), c(colors.indent_guide)));
                 }
             }
             // The bracket at the cursor and its partner.
-            if focused && let Some((a, b)) = ed.state.matching_bracket() {
+            if focused && let Some((a, b)) = state.matching_bracket() {
                 for pos in [a, b] {
                     let (l, col) = buffer.line_col(pos);
-                    if let Some(d) = find(l) {
+                    if let Some(d) = find(l, col) {
                         let (x1, x2) = (d.x_for_col(col), d.x_for_col(col + 1));
-                        guides.push(fill(
-                            Bounds::from_corners(
-                                point(text_x + x1, row_y(l)),
-                                point(text_x + x2, row_y(l) + line_height),
-                            ),
-                            c(colors.bracket_match),
-                        ));
+                        guides.push(fill(band(d, x1, x2), c(colors.bracket_match)));
                     }
                 }
             }
@@ -1325,21 +1480,21 @@ impl Element for EditorElement {
                 let last_visible = first + visible;
                 for h in hunks {
                     let x = bounds.left() + px(2.);
+                    let s_row = state.first_row_of_line(h.lines.start);
                     match h.kind {
                         ember_git::HunkKind::Deleted => {
-                            let at = h.lines.start;
-                            if at >= first && at <= last_visible {
-                                let y = y0 + px((at - first) as f32 * lh) - px(2.);
+                            if s_row >= first && s_row <= last_visible {
+                                let y = row_top(s_row) - px(2.);
                                 markers.push(fill(Bounds::new(point(x, y), size(px(6.), px(4.))), c(deleted)));
                             }
                         }
                         kind => {
-                            let s = h.lines.start.max(first);
-                            let e = h.lines.end.min(last_visible);
+                            let s = s_row.max(first);
+                            let e = state.first_row_of_line(h.lines.end).min(last_visible);
                             if s < e {
                                 let color = if kind == ember_git::HunkKind::Added { added } else { modified };
                                 markers.push(fill(
-                                    Bounds::new(point(x, row_y(s)), size(px(3.), line_height * (e - s) as f32)),
+                                    Bounds::new(point(x, row_top(s)), size(px(3.), line_height * (e - s) as f32)),
                                     c(color),
                                 ));
                             }
@@ -1348,12 +1503,20 @@ impl Element for EditorElement {
                 }
             }
 
-            let current_line = (es.highlight_current_line && focused && find(head_line).is_some()).then(|| {
-                fill(
-                    Bounds::new(point(bounds.left(), row_y(head_line)), size(bounds.size.width, line_height)),
-                    c(colors.current_line),
-                )
-            });
+            // Current line: every row of it that is on screen.
+            let current_line = {
+                let s = state.first_row_of_line(head_line).max(first);
+                let e = state.first_row_of_line(head_line + 1).min(first + visible);
+                (es.highlight_current_line && focused && s < e).then(|| {
+                    fill(
+                        Bounds::new(
+                            point(bounds.left(), row_top(s)),
+                            size(bounds.size.width, line_height * (e - s) as f32),
+                        ),
+                        c(colors.current_line),
+                    )
+                })
+            };
 
             // Other occurrences of the word / selection under the cursor
             // (not while a search is showing its own highlights).
@@ -1361,33 +1524,26 @@ impl Element for EditorElement {
             if es.occurrence_highlight
                 && focused
                 && ed.search_matches.is_empty()
-                && let Some((needle, whole)) = ed.state.occurrence_target()
+                && let Some((needle, whole)) = state.occurrence_target()
             {
+                let mut found: Option<(usize, Vec<Range<usize>>)> = None;
                 for d in &lines {
-                    let src = buffer.line(d.line).to_string();
-                    for r in ember_text::editor::occurrences_in_line(&src, &needle, whole) {
-                        matches.push(
-                            fill(
-                                Bounds::from_corners(
-                                    point(text_x + d.x_for_col(r.start), row_y(d.line)),
-                                    point(text_x + d.x_for_col(r.end), row_y(d.line) + line_height),
-                                ),
-                                c(colors.word_highlight),
-                            )
-                            .corner_radii(px(3.)),
-                        );
+                    if found.as_ref().is_none_or(|f| f.0 != d.line) {
+                        let src = buffer.line(d.line).to_string();
+                        found = Some((d.line, ember_text::editor::occurrences_in_line(&src, &needle, whole)));
+                    }
+                    for r in found.as_ref().map(|f| f.1.as_slice()).unwrap_or_default() {
+                        if let Some((x1, x2)) = d.span(Some(r.start), Some(r.end), px(0.)) {
+                            matches.push(fill(band(d, x1, x2), c(colors.word_highlight)).corner_radii(px(3.)));
+                        }
                     }
                 }
             }
 
             // Search highlights on visible lines (matches are sorted by start).
             if !ed.search_matches.is_empty() && !lines.is_empty() {
-                let view_start = buffer.line_to_char(first);
-                let view_end = if first + visible < line_count {
-                    buffer.line_to_char(first + visible)
-                } else {
-                    buffer.len_chars()
-                };
+                let view_start = buffer.line_to_char(first_line);
+                let view_end = if end_line < line_count { buffer.line_to_char(end_line) } else { buffer.len_chars() };
                 let from = ed.search_matches.partition_point(|m| m.end < view_start);
                 for (ix, m) in ed.search_matches.iter().enumerate().skip(from) {
                     if m.start > view_end {
@@ -1396,17 +1552,10 @@ impl Element for EditorElement {
                     let color = if ed.active_match == Some(ix) { colors.find_match_active } else { colors.find_match };
                     let (sl, sc) = buffer.line_col(m.start);
                     let (el, ec) = buffer.line_col(m.end);
-                    for d in lines.iter().filter(|d| d.line >= sl && d.line <= el) {
-                        let x1 = if d.line == sl { d.x_for_col(sc) } else { px(0.) };
-                        let x2 = if d.line == el { d.x_for_col(ec) } else { d.shaped.width + char_w * 0.6 };
-                        if x2 > x1 {
-                            matches.push(fill(
-                                Bounds::from_corners(
-                                    point(text_x + x1, row_y(d.line)),
-                                    point(text_x + x2, row_y(d.line) + line_height),
-                                ),
-                                c(color),
-                            ));
+                    for d in rows_in(sl, el) {
+                        let span = d.span((d.line == sl).then_some(sc), (d.line == el).then_some(ec), char_w * 0.6);
+                        if let Some((x1, x2)) = span {
+                            matches.push(fill(band(d, x1, x2), c(color)));
                         }
                     }
                 }
@@ -1414,22 +1563,23 @@ impl Element for EditorElement {
 
             // Diagnostics: a thick underline under the affected text.
             let mut squiggles = Vec::new();
-            for d in &ed.diagnostics {
-                let color = match d.severity {
+            for diag in &ed.diagnostics {
+                let color = match diag.severity {
                     Severity::Error => diag_error,
                     Severity::Warning => diag_warning,
                     Severity::Info => diag_info,
                 };
-                let end = d.range.end.max(d.range.start + 1).min(buffer.len_chars().max(d.range.start));
-                let (sl, sc) = buffer.line_col(d.range.start);
+                let end = diag.range.end.max(diag.range.start + 1).min(buffer.len_chars().max(diag.range.start));
+                let (sl, sc) = buffer.line_col(diag.range.start);
                 let (el, ec) = buffer.line_col(end);
-                for dl in lines.iter().filter(|dl| dl.line >= sl && dl.line <= el) {
-                    let x1 = if dl.line == sl { dl.x_for_col(sc) } else { px(0.) };
-                    let mut x2 = if dl.line == el { dl.x_for_col(ec) } else { dl.shaped.width };
-                    if x2 <= x1 {
-                        x2 = x1 + char_w; // zero-width (e.g. at end of line): mark one cell
-                    }
-                    let y = row_y(dl.line) + line_height - px(2.);
+                for d in rows_in(sl, el) {
+                    let (x1, x2) = match d.span((d.line == sl).then_some(sc), (d.line == el).then_some(ec), px(0.)) {
+                        Some(x) => x,
+                        // Zero-width (e.g. at the end of a line): mark one cell.
+                        None if d.line == sl && d.contains(sc) => (d.x_for_col(sc), d.x_for_col(sc) + char_w),
+                        None => continue,
+                    };
+                    let y = d.y + line_height - px(2.);
                     squiggles.push(fill(
                         Bounds::from_corners(point(text_x + x1, y), point(text_x + x2, y + px(1.5))),
                         c(color),
@@ -1439,35 +1589,25 @@ impl Element for EditorElement {
 
             let mut selections = Vec::new();
             let mut cursors = Vec::new();
-            let single = ed.state.selections().len() == 1;
+            let single = state.selections().len() == 1;
             if !single || !es.smooth_caret {
                 ed.caret.reset();
             }
-            for sel in ed.state.selections().iter() {
+            for sel in state.selections().iter() {
                 if !sel.is_empty() {
                     let (sl, sc) = buffer.line_col(sel.start());
                     let (el, ec) = buffer.line_col(sel.end());
-                    for d in lines.iter().filter(|d| d.line >= sl && d.line <= el) {
-                        let x1 = if d.line == sl { d.x_for_col(sc) } else { px(0.) };
-                        let x2 = if d.line == el { d.x_for_col(ec) } else { d.shaped.width + char_w * 0.6 };
-                        if x2 > x1 {
-                            selections.push(
-                                fill(
-                                    Bounds::from_corners(
-                                        point(text_x + x1, row_y(d.line)),
-                                        point(text_x + x2, row_y(d.line) + line_height),
-                                    ),
-                                    c(colors.selection),
-                                )
-                                .corner_radii(px(3.)),
-                            );
+                    for d in rows_in(sl, el) {
+                        let span = d.span((d.line == sl).then_some(sc), (d.line == el).then_some(ec), char_w * 0.6);
+                        if let Some((x1, x2)) = span {
+                            selections.push(fill(band(d, x1, x2), c(colors.selection)).corner_radii(px(3.)));
                         }
                     }
                 }
                 let (hl, hc) = buffer.line_col(sel.head);
                 if single && es.smooth_caret {
                     // Glide in document coordinates, then map to the screen.
-                    let target = find(hl).map(|d| point(f32::from(d.x_for_col(hc)), hl as f32 * lh));
+                    let target = find(hl, hc).map(|d| point(f32::from(d.x_for_col(hc)), d.row as f32 * lh));
                     if let Some(target) = target {
                         let (at, moving) = ed.caret.step(target, buffer.version(), height, now);
                         caret_moving = moving;
@@ -1478,33 +1618,33 @@ impl Element for EditorElement {
                     }
                 } else if focused
                     && ed.blink_visible
-                    && let Some(d) = find(hl)
+                    && let Some(d) = find(hl, hc)
                 {
                     let x = text_x + d.x_for_col(hc);
-                    cursors.push(fill(Bounds::new(point(x, row_y(hl)), size(px(2.), line_height)), c(colors.cursor)));
+                    cursors.push(fill(Bounds::new(point(x, d.y), size(px(2.), line_height)), c(colors.cursor)));
                 }
             }
 
             let marked = ed.marked_range.clone().and_then(|r| {
                 let (l, sc) = buffer.line_col(r.start);
                 let ec = if buffer.char_to_line(r.end) == l { buffer.line_col(r.end).1 } else { buffer.line_len(l) };
-                let d = find(l)?;
-                let y = row_y(l) + line_height - px(2.);
+                let d = find(l, sc)?;
+                let y = d.y + line_height - px(2.);
                 Some(fill(
                     Bounds::from_corners(
                         point(text_x + d.x_for_col(sc), y),
-                        point(text_x + d.x_for_col(ec), y + px(1.5)),
+                        point(text_x + d.x_for_col(ec.min(d.end)), y + px(1.5)),
                     ),
                     c(colors.cursor),
                 ))
             });
 
-            let content_h = line_count as f32 * lh + height - lh;
+            let content_h = rows_total as f32 * lh + height - lh;
             let mut scrollbar = Vec::new();
             let mut geometry = None;
             if content_h > height + 1. {
                 let thumb_h = (height * height / content_h).max(24.);
-                let max_scroll = (line_count.saturating_sub(1)) as f32 * lh;
+                let max_scroll = (rows_total.saturating_sub(1)) as f32 * lh;
                 let t = if max_scroll > 0. { ed.scroll.y / max_scroll } else { 0. };
                 let y = bounds.top() + px(t * (height - thumb_h));
                 if scrollbar_hot {
@@ -1526,8 +1666,8 @@ impl Element for EditorElement {
             let mut ruler = Vec::new();
             {
                 let span = content_h.max(height);
-                let y_of = |line: usize| bounds.top() + px(line as f32 * lh / span * height);
-                let h_of = |lines: usize| px((lines as f32 * lh / span * height).max(2.));
+                let y_of = |row: usize| bounds.top() + px(row as f32 * lh / span * height);
+                let h_of = |rows: usize| px((rows as f32 * lh / span * height).max(2.));
                 let right = bounds.right();
                 if let Some((_, hunks)) = &ed.hunks {
                     for h in hunks {
@@ -1536,16 +1676,17 @@ impl Element for EditorElement {
                             ember_git::HunkKind::Modified => modified,
                             ember_git::HunkKind::Deleted => deleted,
                         };
-                        let n = h.lines.end.saturating_sub(h.lines.start).max(1);
+                        let s_row = state.first_row_of_line(h.lines.start);
+                        let n = state.first_row_of_line(h.lines.end).saturating_sub(s_row).max(1);
                         ruler.push(fill(
-                            Bounds::new(point(right - px(SCROLLBAR_W), y_of(h.lines.start)), size(px(3.), h_of(n))),
+                            Bounds::new(point(right - px(SCROLLBAR_W), y_of(s_row)), size(px(3.), h_of(n))),
                             c(color),
                         ));
                     }
                 }
                 let mut last_y = None;
                 for m in ed.search_matches.iter().take(20_000) {
-                    let y = y_of(buffer.char_to_line(m.start));
+                    let y = y_of(state.visual_row_of(m.start));
                     if last_y == Some(y) {
                         continue;
                     }
@@ -1561,11 +1702,14 @@ impl Element for EditorElement {
                         Severity::Warning => diag_warning,
                         Severity::Info => continue,
                     };
-                    let line = buffer.char_to_line(d.range.start.min(buffer.len_chars()));
-                    ruler.push(fill(Bounds::new(point(right - px(4.), y_of(line)), size(px(4.), px(3.))), c(color)));
+                    let row = state.visual_row_of(d.range.start.min(buffer.len_chars()));
+                    ruler.push(fill(Bounds::new(point(right - px(4.), y_of(row)), size(px(4.), px(3.))), c(color)));
                 }
                 ruler.push(fill(
-                    Bounds::new(point(right - px(SCROLLBAR_W), y_of(head_line)), size(px(SCROLLBAR_W), px(2.))),
+                    Bounds::new(
+                        point(right - px(SCROLLBAR_W), y_of(state.visual_row_of(head))),
+                        size(px(SCROLLBAR_W), px(2.)),
+                    ),
                     c(colors.cursor.with_alpha(0x99)),
                 ));
             }
@@ -1576,7 +1720,7 @@ impl Element for EditorElement {
             if let Some(mb) = minimap_rect {
                 let mh = MINIMAP_LINE_H;
                 let cap = ((height / mh).floor() as usize).max(2);
-                let max_scroll = (line_count.saturating_sub(1)) as f32 * lh;
+                let max_scroll = (rows_total.saturating_sub(1)) as f32 * lh;
                 let ratio = if max_scroll > 0. { (ed.scroll.y / max_scroll).clamp(0., 1.) } else { 0. };
                 let (mm_first, room) = if line_count > cap {
                     (((line_count - cap) as f32 * ratio).round() as usize, Some((cap - 1) as f32 * mh))
@@ -1592,7 +1736,7 @@ impl Element for EditorElement {
                         ed.syntax.as_ref(),
                         mm_first,
                         count,
-                        ed.state.tab_size,
+                        state.tab_size,
                         max_cols,
                         &theme,
                         &font,
@@ -1611,7 +1755,9 @@ impl Element for EditorElement {
                         minimap.push(fill(Bounds::new(origin, size(px(w), px(mh - 1.))), color));
                     }
                 }
-                let slider_y = mb.top() + px((ed.scroll.y / lh - mm_first as f32) * mh);
+                // The minimap shows lines; with wrapping, the line at the top of the view.
+                let top_line = if wrapping { first_line as f32 } else { ed.scroll.y / lh };
+                let slider_y = mb.top() + px((top_line - mm_first as f32) * mh);
                 let slider = Bounds::new(point(mb.left(), slider_y), size(mb.size.width, px(height / lh * mh)));
                 let alpha = if minimap_hot { 0x30 } else { 0x16 };
                 minimap.push(fill(slider, c(scrollbar_color.with_alpha(alpha))));

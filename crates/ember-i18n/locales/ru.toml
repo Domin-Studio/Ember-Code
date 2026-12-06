@@ -8,6 +8,7 @@
 "cmd.go_to_file" = "Перейти к файлу…"
 "cmd.toggle_sidebar" = "Вид: Показать/скрыть боковую панель"
 "cmd.toggle_minimap" = "Вид: Показать/скрыть миникарту"
+"cmd.toggle_word_wrap" = "Вид: Переключить перенос строк"
 "cmd.explorer" = "Вид: Проводник"
 "cmd.next_editor" = "Вид: Следующий редактор"
 "cmd.prev_editor" = "Вид: Предыдущий редактор"

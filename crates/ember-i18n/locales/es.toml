@@ -8,6 +8,7 @@
 "cmd.go_to_file" = "Ir al archivo…"
 "cmd.toggle_sidebar" = "Ver: Mostrar u ocultar la barra lateral"
 "cmd.toggle_minimap" = "Ver: Mostrar u ocultar el minimapa"
+"cmd.toggle_word_wrap" = "Ver: Alternar ajuste de línea"
 "cmd.explorer" = "Ver: Explorador"
 "cmd.next_editor" = "Ver: Editor siguiente"
 "cmd.prev_editor" = "Ver: Editor anterior"

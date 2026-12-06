@@ -26,7 +26,7 @@ Each milestone ships as reviewed pull requests. Nothing is called "supported" un
 - ✅ Editor polish: indent guides, bracket match, occurrence highlight, smooth caret, draggable scrollbar with overview ruler
 - ✅ Workbench polish: file-type icons, tab redesign, breadcrumbs, entrance animations, recent folders
 - ✅ Minimap (syntax-coloured, draggable slider, toggle command)
-- ⏳ Word wrap
+- ✅ Word wrap (incremental, keeps indentation, visual-row cursor movement, Alt+Z)
 - ✅ File watcher: explorer and Go to File follow disk changes; open files reload unless they have unsaved edits (then a warning)
 - ⏳ Split editors / editor groups, keybinding editor, settings UI
 - ✅ **In-app updater** (`ember-updater`): GitHub Releases check, signed manifest, SHA-256 verify, resumable download, apply with automatic rollback, draft-release workflow ([releasing](docs/maintainers/releasing.md)). Needs the owner's signing key before the first release. Pulled forward from Phase 7 so early testers never need to re-download.
