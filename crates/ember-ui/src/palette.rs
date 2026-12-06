@@ -24,6 +24,7 @@ pub enum PaletteMode {
     CodeActions,
     Rename,
     Tasks,
+    InstallUrl,
 }
 
 pub enum PaletteEvent {
@@ -38,6 +39,7 @@ pub enum PaletteEvent {
     OpenLocation { path: PathBuf, range: ember_lsp::lsp_types::Range, encoding: ember_lsp::Encoding },
     ChooseIndex(usize),
     Rename(String),
+    InstallUrl(String),
 }
 
 impl EventEmitter<PaletteEvent> for Palette {}
@@ -53,6 +55,7 @@ enum Payload {
     Location(PathBuf, ember_lsp::lsp_types::Range, ember_lsp::Encoding),
     Index(usize),
     Rename,
+    InstallUrl,
 }
 
 struct Item {
@@ -180,6 +183,11 @@ impl Palette {
         Self::with_items(PaletteMode::CodeActions, items, cx)
     }
 
+    /// Asks for the address of a plugin to install.
+    pub fn install_url(cx: &mut Context<Self>) -> Self {
+        Self::with_items(PaletteMode::InstallUrl, Vec::new(), cx)
+    }
+
     /// Asks for a new name, starting from the current one.
     pub fn rename(current: &str, cx: &mut Context<Self>) -> Self {
         let mut p = Self::with_items(PaletteMode::Rename, Vec::new(), cx);
@@ -238,14 +246,15 @@ impl Palette {
     }
 
     fn refilter(&mut self) {
-        if self.mode == PaletteMode::Rename {
+        if matches!(self.mode, PaletteMode::Rename | PaletteMode::InstallUrl) {
             // One entry that follows what is typed.
             let name = self.query.trim().to_string();
-            self.items = vec![Item {
-                label: ember_i18n::tf("palette.rename_to", &[("name", &name)]),
-                detail: None,
-                payload: Payload::Rename,
-            }];
+            let (label, payload) = if self.mode == PaletteMode::Rename {
+                (ember_i18n::tf("palette.rename_to", &[("name", &name)]), Payload::Rename)
+            } else {
+                (ember_i18n::tf("palette.install_from", &[("url", &name)]), Payload::InstallUrl)
+            };
+            self.items = vec![Item { label, detail: None, payload }];
             self.matches = if name.is_empty() { Vec::new() } else { vec![(0, Vec::new())] };
             self.selected = 0;
             return;
@@ -296,6 +305,7 @@ impl Palette {
             Payload::Location(path, range, encoding) => PaletteEvent::OpenLocation { path, range, encoding },
             Payload::Index(i) => PaletteEvent::ChooseIndex(i),
             Payload::Rename => PaletteEvent::Rename(self.query.trim().to_string()),
+            Payload::InstallUrl => PaletteEvent::InstallUrl(self.query.trim().to_string()),
         };
         cx.emit(event);
     }
@@ -341,6 +351,7 @@ impl Palette {
             PaletteMode::CodeActions => t("palette.code_actions"),
             PaletteMode::Rename => t("palette.rename"),
             PaletteMode::Tasks => t("palette.tasks"),
+            PaletteMode::InstallUrl => t("palette.install_url"),
         }
     }
 }

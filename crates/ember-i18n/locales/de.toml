@@ -335,3 +335,11 @@
 "discord.editing_file" = "Bearbeitet {name}"
 "discord.in_project" = "in {name}"
 "discord.idle" = "Untätig"
+
+"cmd.plugin_install_package" = "Plugins: Aus Paketdatei installieren…"
+"cmd.plugin_install_url" = "Plugins: Von URL installieren…"
+"palette.install_url" = "https://-Adresse einer .ember-plugin-Datei oder eines Git-Repositorys"
+"palette.install_from" = "Von {url} installieren"
+"plugins.https_only" = "Nur https://-Adressen werden akzeptiert."
+"plugins.no_manifest_in_repo" = "Das Repository hat keine plugin.toml auf oberster Ebene."
+"plugins.install_package_title" = "Plugin-Paket installieren (.ember-plugin)"

@@ -1,6 +1,6 @@
 # Plugin SDK
 
-> **Status: plugin API 0.1 works; tooling is minimal.** Plugins load, ask for permission, add palette commands and status-bar text, and read files in the open folder. Panels, settings, HTTP, secrets, packaging (`.ember-plugin`) and the marketplace come next (see the roadmap).
+> **Status: plugin API 0.1, the `ember-plugin` tool and `.ember-plugin` packages work.** Plugins load, ask for permission, add palette commands and status-bar text, and read files in the open folder. Panels, settings, HTTP, secrets and the marketplace UI come next (see the roadmap).
 
 Plugins are **WebAssembly components** implementing the `ember:plugin` WIT world in [`sdk/wit/ember-plugin.wit`](sdk/wit/ember-plugin.wit) ([ADR-0002](docs/adr/0002-plugin-runtime-wasm.md)).
 
@@ -26,14 +26,32 @@ Plugins are **WebAssembly components** implementing the `ember:plugin` WIT world
 | `active-file-changed(path)` | when the active editor changes |
 
 ## Write a plugin (Rust)
-See the complete example in [`sdk/examples/word-count`](sdk/examples/word-count): it shows the active file's word count in the status bar.
+The `ember-plugin` tool (in this repository: `cargo install --path crates/ember-plugin-cli`) does the steps:
 
 ```sh
 rustup target add wasm32-unknown-unknown
-cd sdk/examples/word-count
-cargo build --release --target wasm32-unknown-unknown
+ember-plugin new acme.hello      # a project with plugin.toml, src/lib.rs and the WIT file
+cd hello
+ember-plugin build               # cargo build for wasm32, copied to plugin.wasm
+ember-plugin package             # checks that it loads, writes acme.hello-0.1.0.ember-plugin
 ```
 
-Then make a folder with `plugin.toml` and the built `word_count.wasm` renamed to `plugin.wasm`, and run **Plugins: Install from Folder…** in the command palette. Ember Code turns the module into a component itself, so no extra tools are needed.
+Install it with **Plugins: Install from Package File…** (or **Install from Folder…** for the project folder
+while developing). A complete example: [`sdk/examples/word-count`](sdk/examples/word-count) — the active
+file's word count in the status bar. Ember Code turns the module into a component itself, so no extra tools
+are needed.
+
+## Packages and signatures
+- A **`.ember-plugin`** file is a zip of `plugin.toml`, the entry `.wasm` and optional `README.md`,
+  `LICENSE*`, `CHANGELOG.md` and `icon.png`. Ember Code refuses packages with unsafe paths, more than 64
+  files or more than 64 MB.
+- **Signing** (for the registry): `ember-plugin keygen signing.key` once (keep the key private, out of
+  Git), then `ember-plugin sign <package> signing.key` prints the `sha256`, `size`, `signature` and
+  `signing_key` fields for `registry/index.json` — an ed25519 signature over the package's SHA-256 (hex).
+  `ember-plugin verify <package> <signature> <public-key>` checks one.
+- **Sideloading:** a package file, a folder, or **Plugins: Install from URL…** with an `https://` address of
+  a `.ember-plugin` file or of a Git repository whose top level holds `plugin.toml` and the built `.wasm`.
+  Sideloaded plugins are not signature-checked, and like every plugin they show their permissions and wait
+  for your approval before they first run.
 
 The manifest format is specified in [Ember-Code-Plugins/schemas](https://github.com/Domin-Studio/Ember-Code-Plugins/tree/main/schemas).

@@ -1407,3 +1407,42 @@ fn discord_presence_is_off_by_default_and_private(cx: &mut TestAppContext) {
     set(cx, &|d| d.enabled = false);
     assert!(!state(cx).0, "switching it off stops it");
 }
+
+#[gpui::test]
+fn installing_a_plugin_package_asks_then_adds_its_commands(cx: &mut TestAppContext) {
+    // The example plugin, built for wasm32 (cached by cargo), packed into a .ember-plugin.
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let example = manifest_dir.join("../../sdk/examples/word-count");
+    let target = manifest_dir.join("../../target/plugin-fixtures");
+    let status = std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
+        .args(["build", "--release", "-q", "--target", "wasm32-unknown-unknown", "--manifest-path"])
+        .arg(example.join("Cargo.toml"))
+        .arg("--target-dir")
+        .arg(&target)
+        .status()
+        .unwrap();
+    assert!(status.success(), "needs `rustup target add wasm32-unknown-unknown`");
+    let staging = tempfile::tempdir().unwrap();
+    std::fs::copy(example.join("plugin.toml"), staging.path().join("plugin.toml")).unwrap();
+    std::fs::copy(target.join("wasm32-unknown-unknown/release/word_count.wasm"), staging.path().join("plugin.wasm"))
+        .unwrap();
+    let (_, bytes) = ember_plugin_host::package::pack(staging.path()).unwrap();
+    let package = staging.path().join("word-count.ember-plugin");
+    std::fs::write(&package, bytes).unwrap();
+
+    init(cx);
+    let plugins = tempfile::tempdir().unwrap();
+    crate::workspace::TEST_PLUGINS_DIR.with(|d| *d.borrow_mut() = Some(plugins.path().to_path_buf()));
+    let folder = tempfile::tempdir().unwrap();
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_folder(folder.path().to_path_buf(), window, cx)));
+    cx.run_until_parked();
+    let store = ws.read_with(cx, |ws, _| ws.plugins_for_test());
+    cx.update(|_, cx| store.update(cx, |s, cx| s.install(crate::plugins::Source::Package(package.clone()), cx)));
+    wait_until(cx, |cx| cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Allow");
+    wait_until(cx, |cx| !store.read_with(cx, |s, _| s.commands().is_empty()));
+    assert!(plugins.path().join("ember.word-count/plugin.wasm").is_file(), "unpacked into the plugins folder");
+    let labels: Vec<String> = store.read_with(cx, |s, _| s.commands().into_iter().map(|c| c.label).collect());
+    assert_eq!(labels, ["Word Count: Count Words in Active File"]);
+}

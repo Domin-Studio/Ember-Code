@@ -335,3 +335,11 @@
 "discord.editing_file" = "Upravuje {name}"
 "discord.in_project" = "v {name}"
 "discord.idle" = "Nečinný"
+
+"cmd.plugin_install_package" = "Pluginy: Nainstalovat ze souboru balíčku…"
+"cmd.plugin_install_url" = "Pluginy: Nainstalovat z adresy URL…"
+"palette.install_url" = "Adresa https:// souboru .ember-plugin nebo repozitáře Git"
+"palette.install_from" = "Nainstalovat z {url}"
+"plugins.https_only" = "Přijímají se pouze adresy https://."
+"plugins.no_manifest_in_repo" = "Repozitář nemá v kořeni soubor plugin.toml."
+"plugins.install_package_title" = "Nainstalovat balíček pluginu (.ember-plugin)"

@@ -335,3 +335,11 @@
 "discord.editing_file" = "{name} を編集中"
 "discord.in_project" = "{name} 内"
 "discord.idle" = "アイドル"
+
+"cmd.plugin_install_package" = "プラグイン: パッケージ ファイルからインストール…"
+"cmd.plugin_install_url" = "プラグイン: URL からインストール…"
+"palette.install_url" = ".ember-plugin ファイルまたは Git リポジトリの https:// アドレス"
+"palette.install_from" = "{url} からインストール"
+"plugins.https_only" = "https:// のアドレスのみ使用できます。"
+"plugins.no_manifest_in_repo" = "リポジトリの最上位に plugin.toml がありません。"
+"plugins.install_package_title" = "プラグイン パッケージ (.ember-plugin) をインストール"

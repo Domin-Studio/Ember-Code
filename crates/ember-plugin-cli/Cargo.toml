@@ -1,0 +1,25 @@
+[package]
+name = "ember-plugin-cli"
+description = "ember-plugin: create, build, package and sign Ember Code plugins"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "ember-plugin"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+base64 = "0.22.1"
+ed25519-dalek = "3.0.0"
+ember-plugin-host.workspace = true
+getrandom = "0.3"
+serde_json = "1.0.155"
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

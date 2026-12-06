@@ -11,6 +11,10 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 - Editor: indent guides, matching-bracket highlight, occurrence highlight for the word or selection
   under the cursor (`editor.occurrence_highlight`), rounded selections, and a smooth caret that
   glides on cursor moves but never while typing (`editor.smooth_caret`).
+- Plugin packages: the `ember-plugin` tool (`new`, `build`, `package`, `keygen`, `sign`, `verify`) and the
+  `.ember-plugin` format (a zip checked for unsafe paths and size; ed25519 signatures over its SHA-256 for
+  the registry). *Plugins: Install from Package File…* and *Install from URL…* (`https://` package or Git
+  repository); sideloaded plugins still ask for permission first.
 - Discord Rich Presence (`ember-discord`), off by default: Settings → Discord. Shows "Editing" and the session
   time through the local Discord app; the file and folder names only if you turn them on. Needs an
   application ID from the Discord Developer Portal (see `docs/user-guide/discord.md`).

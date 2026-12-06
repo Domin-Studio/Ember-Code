@@ -335,3 +335,11 @@
 "discord.editing_file" = "正在编辑 {name}"
 "discord.in_project" = "位于 {name}"
 "discord.idle" = "空闲"
+
+"cmd.plugin_install_package" = "插件：从包文件安装…"
+"cmd.plugin_install_url" = "插件：从 URL 安装…"
+"palette.install_url" = ".ember-plugin 文件或 Git 仓库的 https:// 地址"
+"palette.install_from" = "从 {url} 安装"
+"plugins.https_only" = "仅接受 https:// 地址。"
+"plugins.no_manifest_in_repo" = "仓库的顶层没有 plugin.toml。"
+"plugins.install_package_title" = "安装插件包 (.ember-plugin)"

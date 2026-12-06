@@ -927,6 +927,29 @@ impl Workspace {
 
     // ------------------------------------------------------------ plugins
 
+    fn on_install_plugin_package(&mut self, _: &InstallPluginFromPackage, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(t("plugins.install_package_title").into()),
+        });
+        let plugins = self.plugins.clone();
+        cx.spawn_in(window, async move |_, cx| {
+            if let Ok(Ok(Some(mut paths))) = paths.await
+                && let Some(file) = paths.pop()
+            {
+                plugins.update(cx, |p, cx| p.install(crate::plugins::Source::Package(file), cx)).ok();
+            }
+        })
+        .detach();
+    }
+
+    fn on_install_plugin_url(&mut self, _: &InstallPluginFromUrl, window: &mut Window, cx: &mut Context<Self>) {
+        let palette = cx.new(Palette::install_url);
+        self.attach_palette(palette, window, cx);
+    }
+
     fn on_install_plugin(&mut self, _: &InstallPluginFromFolder, window: &mut Window, cx: &mut Context<Self>) {
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: false,
@@ -1444,7 +1467,11 @@ impl Workspace {
             PaletteMode::Branches => return self.on_git_switch_branch(&GitSwitchBranch, window, cx),
             PaletteMode::Languages => cx.new(Palette::languages),
             // These need data from a language server; see the LSP events.
-            PaletteMode::References | PaletteMode::CodeActions | PaletteMode::Rename | PaletteMode::Tasks => return,
+            PaletteMode::References
+            | PaletteMode::CodeActions
+            | PaletteMode::Rename
+            | PaletteMode::Tasks
+            | PaletteMode::InstallUrl => return,
         };
         self.attach_palette(palette, window, cx);
     }
@@ -1503,6 +1530,11 @@ impl Workspace {
                 } else {
                     this.lsp.update(cx, |l, cx| l.choose_code_action(ix, cx));
                 }
+            }
+            PaletteEvent::InstallUrl(url) => {
+                let url = url.clone();
+                this.close_palette(window, cx);
+                this.plugins.update(cx, |p, cx| p.install(crate::plugins::Source::Url(url), cx));
             }
             PaletteEvent::Rename(name) => {
                 let name = name.clone();
@@ -2483,6 +2515,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_toggle_minimap))
             .on_action(cx.listener(Self::on_open_settings))
             .on_action(cx.listener(Self::on_run_task))
+            .on_action(cx.listener(Self::on_install_plugin_package))
+            .on_action(cx.listener(Self::on_install_plugin_url))
             .on_action(cx.listener(Self::on_rerun_task))
             .on_action(cx.listener(Self::on_open_settings_file))
             .on_action(cx.listener(Self::on_toggle_word_wrap))
