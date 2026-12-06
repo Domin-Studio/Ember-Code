@@ -103,9 +103,12 @@ impl Client {
         let stderr = child.stderr.take().expect("piped");
         // Keep the tail of stderr to explain a server that fails to start.
         let tail = Arc::new(Mutex::new(String::new()));
+        // Signalled when stderr is fully read, so an exit report includes it.
+        let (stderr_done, stderr_done_rx) = std::sync::mpsc::channel::<()>();
         {
             let tail = tail.clone();
             std::thread::Builder::new().name("lsp-stderr".into()).spawn(move || {
+                let _done = stderr_done; // dropped (= signalled) when this thread ends
                 let mut buf = [0u8; 4096];
                 let mut stderr = stderr;
                 while let Ok(n) = stderr.read(&mut buf) {
@@ -122,7 +125,7 @@ impl Client {
                 }
             })?;
         }
-        let mut client = Self::connect(stdout, stdin, tail, on_notification);
+        let mut client = Self::connect_with(stdout, stdin, tail, Some(stderr_done_rx), on_notification);
         client.child = Some(child);
         Ok(client)
     }
@@ -134,6 +137,16 @@ impl Client {
         stderr_tail: Arc<Mutex<String>>,
         on_notification: impl Fn(ServerNotification) + Send + Sync + 'static,
     ) -> Client {
+        Self::connect_with(reader, writer, stderr_tail, None, on_notification)
+    }
+
+    fn connect_with(
+        reader: impl Read + Send + 'static,
+        writer: impl Write + Send + 'static,
+        stderr_tail: Arc<Mutex<String>>,
+        stderr_done: Option<std::sync::mpsc::Receiver<()>>,
+        on_notification: impl Fn(ServerNotification) + Send + Sync + 'static,
+    ) -> Client {
         let writer: Writer = Arc::new(Mutex::new(Box::new(writer)));
         let pending: Pending = Arc::default();
         {
@@ -142,11 +155,7 @@ impl Client {
                 .name("lsp-reader".into())
                 .spawn(move || {
                     let mut reader = BufReader::new(reader);
-                    loop {
-                        let msg = match read_message(&mut reader) {
-                            Ok(Some(m)) => m,
-                            Ok(None) | Err(_) => break,
-                        };
+                    while let Ok(Some(msg)) = read_message(&mut reader) {
                         let id = msg.get("id").cloned();
                         let method = msg.get("method").and_then(Value::as_str).map(str::to_string);
                         match (id, method) {
@@ -178,6 +187,10 @@ impl Client {
                             }),
                             (None, None) => {}
                         }
+                    }
+                    // Let the stderr reader catch up (bounded), so the report says why.
+                    if let Some(done) = stderr_done {
+                        let _ = done.recv_timeout(std::time::Duration::from_secs(2));
                     }
                     // Fail every waiting request, then report the exit.
                     let stderr = stderr_tail.lock().map(|s| s.clone()).unwrap_or_default();
