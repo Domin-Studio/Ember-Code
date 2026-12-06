@@ -10,6 +10,7 @@ use crate::lsp::{LspEvent, LspStore};
 use crate::palette::{Palette, PaletteEvent, PaletteMode};
 use crate::plugins::{PluginEvent, PluginStore};
 use crate::search::{SearchEvent, SearchPanel};
+use crate::settings_page::{SettingsPage, SettingsPageEvent};
 use crate::terminal::{TerminalPanel, TerminalPanelEvent};
 use crate::theme::{ActiveTheme, SettingsState, ThemeState, c};
 use crate::updates::{UpdateStatus, Updates, UpdatesNotice};
@@ -75,6 +76,9 @@ pub struct Workspace {
     rename_target: Option<(Entity<Editor>, usize)>,
     /// Pending inline-blame lookup (replaced on every cursor move).
     blame_task: Option<Task<()>>,
+    /// The Settings page tab, and whether it is the one shown.
+    settings_page: Option<(Entity<SettingsPage>, Subscription)>,
+    page_active: bool,
     theme_before_preview: Option<String>,
     files: Option<Arc<Vec<PathBuf>>>,
     files_task: Option<Task<()>>,
@@ -214,6 +218,8 @@ impl Workspace {
             recent: load_recent(),
             rename_target: None,
             blame_task: None,
+            settings_page: None,
+            page_active: false,
             theme_before_preview: None,
             files: None,
             files_task: None,
@@ -700,6 +706,7 @@ impl Workspace {
 
     fn activate(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(editor) = self.editors.get(ix).cloned() {
+            self.page_active = false;
             self.active = ix;
             self.tab_scroll.scroll_to_item(ix);
             window.focus(&editor.focus_handle(cx));
@@ -1107,7 +1114,65 @@ impl Workspace {
     }
 
     fn active_editor(&self) -> Option<&Entity<Editor>> {
+        if self.page_active {
+            return None;
+        }
         self.editors.get(self.active)
+    }
+
+    /// Opens (or shows) the Settings tab and focuses its search box.
+    fn on_open_settings(&mut self, _: &OpenSettings, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_page.is_none() {
+            let page = cx.new(SettingsPage::new);
+            let sub = cx.subscribe(&page, |this, _, ev: &SettingsPageEvent, cx| match ev {
+                SettingsPageEvent::Changed("workbench", "theme") => {
+                    let name = cx.settings().workbench.theme.clone();
+                    cx.set_global(ThemeState(ember_theme::builtin_theme(&name)));
+                }
+                SettingsPageEvent::Changed("workbench", "language") => {
+                    let code = cx.settings().workbench.language.clone();
+                    ember_i18n::set_language(&code);
+                    let _ = this;
+                    cx.refresh_windows(); // labels are looked up while rendering
+                }
+                SettingsPageEvent::Changed(..) => {}
+            });
+            self.settings_page = Some((page, sub));
+        }
+        self.page_active = true;
+        if let Some((page, _)) = &self.settings_page {
+            page.read(cx).focus_search(window, cx);
+        }
+        self.update_title(window, cx);
+        cx.notify();
+    }
+
+    fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings_page = None;
+        self.page_active = false;
+        self.focus_main(window, cx);
+        self.update_title(window, cx);
+        cx.notify();
+    }
+
+    /// Opens the user settings file (created with a comment if missing).
+    fn on_open_settings_file(&mut self, _: &OpenSettingsFile, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = crate::user_settings_path() else {
+            self.notify(t("notice.theme_session"), false, cx);
+            return;
+        };
+        if !path.exists() {
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let _ = std::fs::write(&path, "# Ember Code settings. See docs/user-guide/settings.md\n");
+        }
+        self.open_file(path, window, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn settings_page_for_test(&self) -> Option<Entity<SettingsPage>> {
+        self.page_active.then(|| self.settings_page.as_ref().map(|(p, _)| p.clone())).flatten()
     }
 
     #[cfg(test)]
@@ -1148,7 +1213,9 @@ impl Workspace {
 
     fn update_title(&self, window: &mut Window, cx: &App) {
         let mut parts = Vec::new();
-        if let Some(e) = self.active_editor() {
+        if self.page_active {
+            parts.push(t("settings.title").to_string());
+        } else if let Some(e) = self.active_editor() {
             parts.push(e.read(cx).title());
         }
         if let Some(r) = &self.root {
@@ -1416,6 +1483,10 @@ impl Workspace {
     }
 
     fn on_close_tab(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page_active {
+            self.close_settings(window, cx);
+            return;
+        }
         self.close_tab_at(self.active, window, cx);
     }
 
@@ -1546,12 +1617,14 @@ impl Workspace {
 
     fn titlebar(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
         let ui = cx.theme().ui.clone();
-        let title: SharedString = match (&self.root, self.active_editor()) {
-            (Some(r), Some(e)) => format!("{} — {}", e.read(cx).title(), r.name()).into(),
-            (Some(r), None) => r.name().into(),
-            (None, Some(e)) => e.read(cx).title().into(),
-            (None, None) => "".into(),
-        };
+        let page_title = self.page_active.then(|| t("settings.title").to_string());
+        let title: SharedString =
+            match (&self.root, page_title.or_else(|| self.active_editor().map(|e| e.read(cx).title()))) {
+                (Some(r), Some(name)) => format!("{name} — {}", r.name()).into(),
+                (Some(r), None) => r.name().into(),
+                (None, Some(name)) => name.into(),
+                (None, None) => "".into(),
+            };
         let control = |id: &'static str, icon: &'static str, area: WindowControlArea, danger: bool| {
             div()
                 .id(id)
@@ -1672,6 +1745,12 @@ impl Workspace {
                     .flex()
                     .flex_col()
                     .pb_1()
+                    .child(
+                        button("act-settings", "icons/settings.svg", self.page_active, "settings.title", "ctrl-,")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.on_open_settings(&OpenSettings, window, cx)),
+                            ),
+                    )
                     .child(
                         button("act-theme", "icons/palette.svg", false, "welcome.color_theme", "ctrl-k ctrl-t")
                             .on_click(
@@ -1817,6 +1896,56 @@ impl Workspace {
                     )
                     .on_click(cx.listener(move |this, _, window, cx| this.activate(ix, window, cx)))
             }))
+            .when(self.settings_page.is_some(), |d| {
+                let active = self.page_active;
+                d.child(
+                    div()
+                        .id("tab-settings")
+                        .group("tab-settings")
+                        .relative()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .pl_3()
+                        .pr_1()
+                        .h_full()
+                        .flex_none()
+                        .cursor_pointer()
+                        .border_r_1()
+                        .border_color(c(ui.border))
+                        .text_sm()
+                        .when(active, |d| d.bg(c(ui.tab_active)))
+                        .when(!active, |d| d.hover(|s| s.bg(c(ui.hover))))
+                        .text_color(c(if active { ui.text } else { ui.text_muted }))
+                        .when(active, |d| {
+                            d.child(div().absolute().top_0().left_0().right_0().h(px(2.)).bg(c(ui.accent)))
+                        })
+                        .child(svg().path("icons/settings.svg").size(px(14.)).text_color(c(ui.accent)))
+                        .child(t("settings.title"))
+                        .child(
+                            div()
+                                .id("tab-settings-close")
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .size(px(20.))
+                                .rounded_sm()
+                                .hover(|s| s.bg(c(ui.active)))
+                                .child(
+                                    svg()
+                                        .path("icons/close.svg")
+                                        .size(px(14.))
+                                        .text_color(c(ui.text_muted))
+                                        .when(!active, |s| s.invisible().group_hover("tab-settings", |s| s.visible())),
+                                )
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.close_settings(window, cx)
+                                })),
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| this.on_open_settings(&OpenSettings, window, cx))),
+                )
+            })
     }
 
     /// "folder › sub › file" for the active editor.
@@ -2176,8 +2305,16 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ui = cx.theme().ui.clone();
         let ui_font = cx.settings().workbench.ui_font_size;
-        let main: AnyElement = match self.active_editor() {
-            Some(editor) => div()
+        let page = self.page_active.then(|| self.settings_page.as_ref().map(|(p, _)| p.clone())).flatten();
+        let main: AnyElement = match (page, self.active_editor()) {
+            (Some(page), _) => div()
+                .flex()
+                .flex_col()
+                .size_full()
+                .child(self.tabs(cx))
+                .child(div().flex_1().min_h_0().child(page))
+                .into_any_element(),
+            (None, Some(editor)) => div()
                 .flex()
                 .flex_col()
                 .size_full()
@@ -2194,7 +2331,10 @@ impl Render for Workspace {
                         }),
                 )
                 .into_any_element(),
-            None => self.welcome(cx).into_any_element(),
+            (None, None) if self.settings_page.is_some() && self.editors.is_empty() => {
+                div().flex().flex_col().size_full().child(self.tabs(cx)).into_any_element()
+            }
+            (None, None) => self.welcome(cx).into_any_element(),
         };
         div()
             .id("workspace")
@@ -2208,6 +2348,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_prev_tab))
             .on_action(cx.listener(Self::on_toggle_sidebar))
             .on_action(cx.listener(Self::on_toggle_minimap))
+            .on_action(cx.listener(Self::on_open_settings))
+            .on_action(cx.listener(Self::on_open_settings_file))
             .on_action(cx.listener(Self::on_toggle_word_wrap))
             .on_action(cx.listener(Self::on_show_explorer))
             .on_action(cx.listener(Self::on_command_palette))

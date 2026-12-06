@@ -95,6 +95,27 @@ impl EditorState {
         }
     }
 
+    /// Edits that tidy the text before saving: trailing blanks removed from
+    /// every line and/or a final line break added.
+    pub fn save_fixups(&self, trim_trailing: bool, final_newline: bool) -> Vec<(Range<usize>, String)> {
+        let mut edits = Vec::new();
+        if trim_trailing {
+            for line in 0..self.buffer.len_lines() {
+                let text: Vec<char> = self.buffer.line(line).chars().collect();
+                let keep = text.iter().rposition(|c| *c != ' ' && *c != '\t').map_or(0, |i| i + 1);
+                if keep < text.len() {
+                    let start = self.buffer.line_to_char(line);
+                    edits.push((start + keep..start + text.len(), String::new()));
+                }
+            }
+        }
+        let len = self.buffer.len_chars();
+        if final_newline && len > 0 && self.buffer.char_at(len - 1) != Some('\n') {
+            edits.push((len..len, "\n".into()));
+        }
+        edits
+    }
+
     // ------------------------------------------------------------ soft wrap
 
     /// Turns soft wrapping on at `cols` columns, or off with None.
@@ -1289,5 +1310,21 @@ mod read_only_tests {
         assert!(!ed.is_dirty());
         ed.select_all();
         assert_eq!(ed.copy(), vec!["fixed\ntext".to_string()], "copying still works");
+    }
+}
+
+#[cfg(test)]
+mod save_fixup_tests {
+    use super::EditorState;
+
+    #[test]
+    fn trims_and_adds_the_final_newline() {
+        let mut ed = EditorState::from_text("a  \n\tb\t\n   \nc");
+        let edits = ed.save_fixups(true, true);
+        ed.replace_ranges(edits);
+        assert_eq!(ed.buffer.text(), "a\n\tb\n\nc\n", "leading indentation stays");
+        assert!(ed.save_fixups(true, true).is_empty(), "nothing left to do");
+        assert!(EditorState::from_text("").save_fixups(true, true).is_empty(), "empty files stay empty");
+        assert!(EditorState::from_text("x ").save_fixups(false, false).is_empty(), "both off");
     }
 }

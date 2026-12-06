@@ -12,6 +12,7 @@ mod lsp;
 mod palette;
 mod plugins;
 mod search;
+mod settings_page;
 mod terminal;
 mod theme;
 mod ui_kit;
@@ -101,7 +102,7 @@ pub fn run(paths: Vec<PathBuf>) {
                 });
             })
             .ok();
-        // Debug builds only: `EMBER_DEV_OPEN=terminal,replace,diff` opens panels at startup, so
+        // Debug builds only: `EMBER_DEV_OPEN=terminal,replace,diff,settings` opens panels at startup, so
         // the UI can be checked with screenshots without sending keystrokes.
         #[cfg(debug_assertions)]
         if let Ok(what) = std::env::var("EMBER_DEV_OPEN") {
@@ -111,6 +112,7 @@ pub fn run(paths: Vec<PathBuf>) {
                         match w {
                             "terminal" => window.dispatch_action(Box::new(actions::ToggleTerminal), cx),
                             "replace" => window.dispatch_action(Box::new(actions::ReplaceInFiles), cx),
+                            "settings" => window.dispatch_action(Box::new(actions::OpenSettings), cx),
                             // After the folder and file have loaded.
                             "diff" => window
                                 .spawn(cx, async move |cx| {

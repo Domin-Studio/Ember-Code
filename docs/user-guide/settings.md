@@ -6,7 +6,7 @@ Settings are TOML files, layered (later layers override individual keys):
 2. **User:** `%APPDATA%\Ember Code\settings.toml` (Windows) · `~/Library/Application Support/Ember Code/settings.toml` (macOS) · `~/.config/ember-code/settings.toml` (Linux)
 3. **Workspace:** `<project>/.ember/settings.toml`
 
-If a file has an error, Ember Code shows a notification and ignores that file instead of failing to start. Changes are read on startup and when a folder is opened. A settings editor UI is planned.
+If a file has an error, Ember Code shows a notification and ignores that file instead of failing to start. Changes are read on startup and when a folder is opened. **Settings page:** `Ctrl+,` (or the gear in the activity bar) lists every setting with a description and a control; changes apply immediately and are saved to the user file (workspace files still override them). *Preferences: Open Settings File (TOML)* opens the file itself.
 
 ## Example
 ```toml
@@ -33,6 +33,8 @@ sidebar_visible = true
 sidebar_width = 260
 
 [files]
+trim_trailing_whitespace = false   # remove blanks at line ends when saving
+insert_final_newline = false       # end files with a line break when saving
 exclude = ["**/.git", "**/.DS_Store", "**/Thumbs.db"]   # gitignore syntax; hidden everywhere
 
 [update]

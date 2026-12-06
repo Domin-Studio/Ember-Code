@@ -1193,3 +1193,70 @@ fn language_server_references_rename_code_actions_and_signatures(cx: &mut TestAp
     cx.simulate_input(")");
     assert!(editor.read_with(cx, |e, _| e.signature_for_test()).is_none());
 }
+
+#[gpui::test]
+fn settings_page_changes_apply_at_once(cx: &mut TestAppContext) {
+    use gpui::Modifiers;
+    init(cx);
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    cx.update(|window, cx| window.focus(&ws.focus_handle(cx)));
+    cx.simulate_keystrokes("ctrl-,");
+    let page = ws.read_with(cx, |ws, _| ws.settings_page_for_test()).expect("settings tab is shown");
+    assert_eq!(page.read_with(cx, |p, cx| p.visible_for_test(cx)), 25);
+
+    // Search narrows the list (labels, descriptions and keys).
+    cx.update(|_, cx| page.update(cx, |p, cx| p.set_search_for_test("minimap", cx)));
+    assert_eq!(page.read_with(cx, |p, cx| p.visible_for_test(cx)), 1);
+
+    // Clicking the switch turns the minimap off right away.
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let switch = cx.debug_bounds("switch-editor-minimap").expect("switch drawn");
+    cx.simulate_click(switch.center(), Modifiers::none());
+    assert!(!cx.update(|_, cx| crate::theme::ActiveTheme::settings(&*cx).editor.minimap));
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let switch = cx.debug_bounds("switch-editor-minimap").unwrap();
+    cx.simulate_click(switch.center(), Modifiers::none());
+    assert!(cx.update(|_, cx| crate::theme::ActiveTheme::settings(&*cx).editor.minimap));
+
+    // Ctrl+W closes the Settings tab.
+    cx.simulate_keystrokes("ctrl-w");
+    assert!(ws.read_with(cx, |ws, _| ws.settings_page_for_test()).is_none());
+}
+
+#[gpui::test]
+fn saving_can_trim_whitespace_and_add_a_final_newline(cx: &mut TestAppContext) {
+    init(cx);
+    cx.update(|cx| {
+        let mut settings = ember_settings::Settings::default();
+        settings.files.trim_trailing_whitespace = true;
+        settings.files.insert_final_newline = true;
+        cx.set_global(SettingsState(settings));
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("a.txt");
+    std::fs::write(
+        &file, "x  
+y",
+    )
+    .unwrap();
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(file.clone(), window, cx)));
+    cx.run_until_parked();
+    let editor = ws.read_with(cx, |ws, _| ws.active_editor_for_test().unwrap());
+    cx.update(|window, cx| window.focus(&editor.focus_handle(cx)));
+    cx.simulate_keystrokes("ctrl-s");
+    wait_until(cx, |_| {
+        std::fs::read_to_string(&file).unwrap()
+            == "x
+y
+"
+    });
+    assert_eq!(
+        text(&editor, cx),
+        "x
+y
+"
+    );
+}
