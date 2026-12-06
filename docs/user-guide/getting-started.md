@@ -42,3 +42,17 @@ In a Git repository the status bar shows the branch, the explorer marks changed 
 
 ## Terminal
 ``Ctrl+` `` opens a terminal in the open folder. On Windows it uses PowerShell 7 if installed, otherwise Windows PowerShell; Command Prompt, Git Bash and WSL are offered when present. On Linux and macOS it uses your `$SHELL`. See the `[terminal]` section in [Settings](settings.md). See the [roadmap](../../ROADMAP.md).
+
+## Tasks
+*Tasks: Run Task…* (`Ctrl+Shift+B`) lists commands for the open folder and runs the one you pick in a new
+terminal tab, with your usual shell and `PATH`. *Tasks: Rerun Last Task* repeats it.
+
+- **Detected:** `cargo build / run / test / check / clippy` when there's a `Cargo.toml`; every script in
+  `package.json` (run with `pnpm` or `yarn` when their lockfile is present, otherwise `npm run`).
+- **Your own**, listed first — `.ember/tasks.toml` in the folder:
+
+```toml
+[[task]]
+name = "Serve docs"
+command = "mdbook serve docs"
+```

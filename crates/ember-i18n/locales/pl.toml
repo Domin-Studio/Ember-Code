@@ -316,3 +316,8 @@
 "settings.update.channel.desc" = "Wersje stabilne, także podglądowe, albo bez sprawdzania aktualizacji."
 "settings.update.auto_download" = "Automatycznie pobieraj aktualizacje"
 "settings.update.auto_download.desc" = "Pobieranie w tle; instalacja zawsze czeka na „Uruchom ponownie, aby zaktualizować”."
+
+"cmd.run_task" = "Zadania: Uruchom zadanie…"
+"cmd.rerun_task" = "Zadania: Uruchom ponownie ostatnie zadanie"
+"palette.tasks" = "Wybierz zadanie do uruchomienia"
+"tasks.none" = "Nie znaleziono zadań. Dodaj własne w .ember/tasks.toml."

@@ -316,3 +316,8 @@
 "settings.update.channel.desc" = "稳定版、也包括预览版，或不检查更新。"
 "settings.update.auto_download" = "自动下载更新"
 "settings.update.auto_download.desc" = "在后台下载；安装始终等待“重启以更新”。"
+
+"cmd.run_task" = "任务：运行任务…"
+"cmd.rerun_task" = "任务：重新运行上一个任务"
+"palette.tasks" = "选择要运行的任务"
+"tasks.none" = "未找到任务。请在 .ember/tasks.toml 中添加你自己的任务。"

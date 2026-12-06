@@ -316,3 +316,8 @@
 "settings.update.channel.desc" = "Versiones estables, también previas, o sin comprobar actualizaciones."
 "settings.update.auto_download" = "Descargar actualizaciones automáticamente"
 "settings.update.auto_download.desc" = "Descarga en segundo plano; la instalación siempre espera a «Reiniciar para actualizar»."
+
+"cmd.run_task" = "Tareas: Ejecutar tarea…"
+"cmd.rerun_task" = "Tareas: Volver a ejecutar la última tarea"
+"palette.tasks" = "Selecciona una tarea para ejecutar"
+"tasks.none" = "No se encontraron tareas. Añade las tuyas en .ember/tasks.toml."

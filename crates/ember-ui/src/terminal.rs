@@ -159,7 +159,8 @@ impl TerminalView {
         self.terminal.press(key, ctrl, alt, shift)
     }
 
-    fn send_text(&mut self, text: &str) {
+    /// Types `text` into the shell as if the user had.
+    pub fn send_text(&mut self, text: &str) {
         #[cfg(test)]
         self.sent.push(text.as_bytes().to_vec());
         self.terminal.clear_selection();
@@ -769,6 +770,15 @@ impl TerminalPanel {
 
     pub fn active_view(&self) -> Option<Entity<TerminalView>> {
         self.terminals.get(self.active).map(|(t, _)| t.clone())
+    }
+
+    /// Opens a new terminal with the default shell and runs `command` in it.
+    pub fn run_command(&mut self, command: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.new_terminal(None, window, cx);
+        if let Some(view) = self.active_view() {
+            let line = format!("{command}\r");
+            view.update(cx, |v, _| v.send_text(&line));
+        }
     }
 
     /// Opens a terminal with `profile` (or the `terminal.shell` setting) and focuses it.

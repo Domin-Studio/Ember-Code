@@ -57,6 +57,7 @@ In regular-expression mode the replacement can use `$1`, `${name}`, `$0`, `\n` a
 | Action | Keys |
 |---|---|
 | Show / hide the terminal | ``Ctrl+` `` |
+| Run a task | `Ctrl+Shift+B` (see *Tasks* in getting-started) |
 | New terminal (default shell) | ``Ctrl+Shift+` ``; pick another shell from the ⌄ menu in the panel |
 | Copy / paste | `Ctrl+Shift+C` / `Ctrl+Shift+V` or `Ctrl+V`; `Ctrl+C` copies if text is selected, otherwise interrupts |
 | Right-click | copy the selection, or paste if nothing is selected |

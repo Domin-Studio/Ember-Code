@@ -316,3 +316,8 @@
 "settings.update.channel.desc" = "Versioni stabili, anche anteprime, o nessun controllo."
 "settings.update.auto_download" = "Scarica aggiornamenti automaticamente"
 "settings.update.auto_download.desc" = "Scarica in background; l'installazione attende sempre «Riavvia per aggiornare»."
+
+"cmd.run_task" = "Attività: Esegui attività…"
+"cmd.rerun_task" = "Attività: Riesegui l'ultima attività"
+"palette.tasks" = "Seleziona un'attività da eseguire"
+"tasks.none" = "Nessuna attività trovata. Aggiungi le tue in .ember/tasks.toml."

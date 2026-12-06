@@ -316,3 +316,8 @@
 "settings.update.channel.desc" = "Stabile Versionen, auch Vorschauen, oder keine Update-Prüfung."
 "settings.update.auto_download" = "Updates automatisch herunterladen"
 "settings.update.auto_download.desc" = "Im Hintergrund laden; die Installation wartet immer auf „Neu starten zum Aktualisieren“."
+
+"cmd.run_task" = "Aufgaben: Aufgabe ausführen…"
+"cmd.rerun_task" = "Aufgaben: Letzte Aufgabe erneut ausführen"
+"palette.tasks" = "Auszuführende Aufgabe wählen"
+"tasks.none" = "Keine Aufgaben gefunden. Eigene in .ember/tasks.toml hinzufügen."

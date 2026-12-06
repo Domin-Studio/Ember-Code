@@ -316,3 +316,8 @@
 "settings.update.channel.desc" = "Stabilní verze, také náhledové, nebo bez kontroly aktualizací."
 "settings.update.auto_download" = "Stahovat aktualizace automaticky"
 "settings.update.auto_download.desc" = "Stahovat na pozadí; instalace vždy čeká na „Restartovat a aktualizovat“."
+
+"cmd.run_task" = "Úlohy: Spustit úlohu…"
+"cmd.rerun_task" = "Úlohy: Znovu spustit poslední úlohu"
+"palette.tasks" = "Vyberte úlohu ke spuštění"
+"tasks.none" = "Nebyly nalezeny žádné úlohy. Přidejte vlastní do .ember/tasks.toml."

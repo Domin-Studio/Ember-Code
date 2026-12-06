@@ -23,6 +23,7 @@ pub enum PaletteMode {
     References,
     CodeActions,
     Rename,
+    Tasks,
 }
 
 pub enum PaletteEvent {
@@ -160,6 +161,16 @@ impl Palette {
     }
 
     /// A list of titles; choosing one reports its index.
+    /// Tasks to run: (name, command); choosing one reports its index.
+    pub fn tasks(tasks: Vec<(String, String)>, cx: &mut Context<Self>) -> Self {
+        let items = tasks
+            .into_iter()
+            .enumerate()
+            .map(|(i, (label, command))| Item { label, detail: Some(command), payload: Payload::Index(i) })
+            .collect();
+        Self::with_items(PaletteMode::Tasks, items, cx)
+    }
+
     pub fn code_actions(titles: Vec<String>, cx: &mut Context<Self>) -> Self {
         let items = titles
             .into_iter()
@@ -329,6 +340,7 @@ impl Palette {
             PaletteMode::References => t("palette.references"),
             PaletteMode::CodeActions => t("palette.code_actions"),
             PaletteMode::Rename => t("palette.rename"),
+            PaletteMode::Tasks => t("palette.tasks"),
         }
     }
 }

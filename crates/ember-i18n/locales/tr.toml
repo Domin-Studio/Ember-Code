@@ -316,3 +316,8 @@
 "settings.update.channel.desc" = "Kararlı sürümler, önizlemeler de veya güncelleme denetimi yok."
 "settings.update.auto_download" = "Güncellemeleri otomatik indir"
 "settings.update.auto_download.desc" = "Arka planda indir; kurulum her zaman “Güncellemek için Yeniden Başlat”ı bekler."
+
+"cmd.run_task" = "Görevler: Görev Çalıştır…"
+"cmd.rerun_task" = "Görevler: Son Görevi Yeniden Çalıştır"
+"palette.tasks" = "Çalıştırılacak görevi seçin"
+"tasks.none" = "Görev bulunamadı. Kendi görevlerinizi .ember/tasks.toml dosyasına ekleyin."

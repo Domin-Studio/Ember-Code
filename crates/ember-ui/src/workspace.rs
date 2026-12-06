@@ -76,6 +76,9 @@ pub struct Workspace {
     rename_target: Option<(Entity<Editor>, usize)>,
     /// Pending inline-blame lookup (replaced on every cursor move).
     blame_task: Option<Task<()>>,
+    /// Tasks offered by the last "Run Task", and the last one run.
+    task_choices: Vec<crate::tasks::Task>,
+    last_task: Option<crate::tasks::Task>,
     /// The Settings page tab, and whether it is the one shown.
     settings_page: Option<(Entity<SettingsPage>, Subscription)>,
     page_active: bool,
@@ -220,6 +223,8 @@ impl Workspace {
             blame_task: None,
             settings_page: None,
             page_active: false,
+            task_choices: Vec::new(),
+            last_task: None,
             theme_before_preview: None,
             files: None,
             files_task: None,
@@ -1004,6 +1009,47 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Lists the folder's tasks in the palette.
+    fn on_run_task(&mut self, _: &RunTask, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.root.as_ref().map(|r| r.path.clone()) else {
+            self.notify(t("notice.open_folder_first"), false, cx);
+            return;
+        };
+        let (tasks, error) = crate::tasks::detect(&root);
+        if let Some(e) = error {
+            self.notify(e, true, cx);
+        }
+        if tasks.is_empty() {
+            self.notify(t("tasks.none"), false, cx);
+            return;
+        }
+        let items = tasks.iter().map(|t| (t.name.clone(), t.command.clone())).collect();
+        self.task_choices = tasks;
+        let palette = cx.new(|cx| Palette::tasks(items, cx));
+        self.attach_palette(palette, window, cx);
+    }
+
+    fn on_rerun_task(&mut self, _: &RerunTask, window: &mut Window, cx: &mut Context<Self>) {
+        match self.last_task.clone() {
+            Some(task) => self.run_task(task, window, cx),
+            None => self.on_run_task(&RunTask, window, cx),
+        }
+    }
+
+    /// Runs a task in a new terminal tab (the user's shell, so its PATH applies).
+    fn run_task(&mut self, task: crate::tasks::Task, window: &mut Window, cx: &mut Context<Self>) {
+        let panel = self.terminal_panel(window, cx);
+        self.terminal_visible = true;
+        panel.update(cx, |p, cx| p.run_command(&task.command, window, cx));
+        self.last_task = Some(task);
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn last_task_for_test(&self) -> Option<String> {
+        self.last_task.as_ref().map(|t| t.command.clone())
+    }
+
     fn on_new_terminal(&mut self, _: &NewTerminal, window: &mut Window, cx: &mut Context<Self>) {
         let panel = self.terminal_panel(window, cx);
         self.terminal_visible = true;
@@ -1333,14 +1379,14 @@ impl Workspace {
             PaletteMode::Branches => return self.on_git_switch_branch(&GitSwitchBranch, window, cx),
             PaletteMode::Languages => cx.new(Palette::languages),
             // These need data from a language server; see the LSP events.
-            PaletteMode::References | PaletteMode::CodeActions | PaletteMode::Rename => return,
+            PaletteMode::References | PaletteMode::CodeActions | PaletteMode::Rename | PaletteMode::Tasks => return,
         };
         self.attach_palette(palette, window, cx);
     }
 
     /// Shows `palette` and handles what the user picks in it.
     fn attach_palette(&mut self, palette: Entity<Palette>, window: &mut Window, cx: &mut Context<Self>) {
-        let sub = cx.subscribe_in(&palette, window, |this, _, ev: &PaletteEvent, window, cx| match ev {
+        let sub = cx.subscribe_in(&palette, window, |this, source, ev: &PaletteEvent, window, cx| match ev {
             PaletteEvent::Dismissed => {
                 if let Some(name) = this.theme_before_preview.take() {
                     cx.set_global(ThemeState(ember_theme::builtin_theme(&name)));
@@ -1383,8 +1429,15 @@ impl Workspace {
             }
             PaletteEvent::ChooseIndex(ix) => {
                 let ix = *ix;
+                let tasks = source.read(cx).mode() == PaletteMode::Tasks;
                 this.close_palette(window, cx);
-                this.lsp.update(cx, |l, cx| l.choose_code_action(ix, cx));
+                if tasks {
+                    if let Some(task) = this.task_choices.get(ix).cloned() {
+                        this.run_task(task, window, cx);
+                    }
+                } else {
+                    this.lsp.update(cx, |l, cx| l.choose_code_action(ix, cx));
+                }
             }
             PaletteEvent::Rename(name) => {
                 let name = name.clone();
@@ -2364,6 +2417,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_toggle_sidebar))
             .on_action(cx.listener(Self::on_toggle_minimap))
             .on_action(cx.listener(Self::on_open_settings))
+            .on_action(cx.listener(Self::on_run_task))
+            .on_action(cx.listener(Self::on_rerun_task))
             .on_action(cx.listener(Self::on_open_settings_file))
             .on_action(cx.listener(Self::on_toggle_word_wrap))
             .on_action(cx.listener(Self::on_show_explorer))
