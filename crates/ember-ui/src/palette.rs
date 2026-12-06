@@ -25,6 +25,7 @@ pub enum PaletteMode {
     Rename,
     Tasks,
     InstallUrl,
+    DebugConfigs,
 }
 
 pub enum PaletteEvent {
@@ -172,6 +173,13 @@ impl Palette {
             .map(|(i, (label, command))| Item { label, detail: Some(command), payload: Payload::Index(i) })
             .collect();
         Self::with_items(PaletteMode::Tasks, items, cx)
+    }
+
+    /// Debug configurations: (name, type); choosing one reports its index.
+    pub fn debug_configs(configs: Vec<(String, String)>, cx: &mut Context<Self>) -> Self {
+        let mut p = Self::tasks(configs, cx);
+        p.mode = PaletteMode::DebugConfigs;
+        p
     }
 
     pub fn code_actions(titles: Vec<String>, cx: &mut Context<Self>) -> Self {
@@ -352,6 +360,7 @@ impl Palette {
             PaletteMode::Rename => t("palette.rename"),
             PaletteMode::Tasks => t("palette.tasks"),
             PaletteMode::InstallUrl => t("palette.install_url"),
+            PaletteMode::DebugConfigs => t("palette.debug_configs"),
         }
     }
 }

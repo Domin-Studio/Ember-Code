@@ -33,6 +33,22 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+/// Written by "Create launch.toml" in the Run and Debug panel.
+const LAUNCH_TEMPLATE: &str = r#"# Debug configurations (docs/user-guide/debugging.md).
+# Debug adapters must be installed: debugpy (pip install debugpy), lldb-dap, codelldb or gdb 14+.
+
+[[configuration]]
+name = "Python: current file"
+type = "debugpy"
+program = "${file}"
+
+# [[configuration]]
+# name = "Rust: debug"
+# type = "lldb-dap"            # or "codelldb", "gdb"
+# program = "${workspace}/target/debug/my-app"
+# pre_launch = "cargo build"
+"#;
+
 /// The cursor must rest on a line this long before it is blamed.
 const BLAME_DELAY: Duration = Duration::from_millis(400);
 
@@ -53,6 +69,7 @@ enum SidebarView {
     Explorer,
     Search,
     SourceControl,
+    Debug,
 }
 
 pub struct Workspace {
@@ -87,6 +104,10 @@ pub struct Workspace {
     /// Discord Rich Presence while enabled (with the client id it uses).
     presence: Option<(String, ember_discord::Presence)>,
     session_start: u64,
+    debug: Entity<crate::debug::DebugModel>,
+    debug_panel: Entity<crate::debug::DebugPanel>,
+    /// Where execution is stopped (1-based line), while debugging.
+    exec_location: Option<(PathBuf, usize)>,
     /// Tasks offered by the last "Run Task", and the last one run.
     task_choices: Vec<crate::tasks::Task>,
     last_task: Option<crate::tasks::Task>,
@@ -151,6 +172,31 @@ impl Workspace {
             SourceControlEvent::Open(path) => this.open_diff(path.clone(), window, cx),
             SourceControlEvent::OpenFile(path) => this.open_file(path.clone(), window, cx),
         });
+        let debug = cx.new(|_| crate::debug::DebugModel::new());
+        let debug_sub =
+            cx.subscribe_in(&debug, window, |this, _, ev: &crate::debug::DebugEvent, window, cx| match ev {
+                crate::debug::DebugEvent::Stopped { path, line } => {
+                    this.exec_location = Some((path.clone(), *line));
+                    let l = line.saturating_sub(1);
+                    this.open_file_at(path.clone(), l, 0..0, window, cx);
+                    this.push_debug_marks(cx);
+                }
+                crate::debug::DebugEvent::Ended => {
+                    this.exec_location = None;
+                    this.push_debug_marks(cx);
+                }
+                crate::debug::DebugEvent::Breakpoints => this.push_debug_marks(cx),
+                crate::debug::DebugEvent::Notice(m, e) => this.notify(m.clone(), *e, cx),
+            });
+        let debug_panel = cx.new(|cx| crate::debug::DebugPanel::new(debug.clone(), cx));
+        let debug_panel_sub =
+            cx.subscribe_in(&debug_panel, window, |this, _, ev: &crate::debug::DebugPanelEvent, window, cx| match ev {
+                crate::debug::DebugPanelEvent::Start(i) => this.start_debug_config(*i, window, cx),
+                crate::debug::DebugPanelEvent::Open(path, line) => {
+                    this.open_file_at(path.clone(), line.saturating_sub(1), 0..0, window, cx)
+                }
+                crate::debug::DebugPanelEvent::CreateLaunchFile => this.create_launch_file(window, cx),
+            });
         let lsp = cx.new(|_| LspStore::new());
         let lsp_sub = cx.subscribe_in(&lsp, window, |this, _, ev: &LspEvent, window, cx| match ev {
             LspEvent::Notice(msg, is_error) => this.notify(msg.clone(), *is_error, cx),
@@ -220,6 +266,9 @@ impl Workspace {
             git,
             scm,
             lsp,
+            debug,
+            debug_panel,
+            exec_location: None,
             plugins,
             pending_lsp_reveal: None,
             diff_head: None,
@@ -259,6 +308,8 @@ impl Workspace {
             focus_handle: cx.focus_handle(),
             _subscriptions: vec![
                 sub,
+                debug_sub,
+                debug_panel_sub,
                 search_sub,
                 git_notice,
                 git_changed,
@@ -698,6 +749,12 @@ impl Workspace {
                 EditorEvent::Error(msg) => this.notify(msg.clone(), true, cx),
                 EditorEvent::Rename(offset) => this.start_rename(editor.clone(), *offset, window, cx),
                 EditorEvent::CursorMoved(line) => this.request_blame(editor.clone(), *line, cx),
+                EditorEvent::ToggleBreakpoint(line) => {
+                    if let Some(path) = editor.read(cx).path().map(Path::to_path_buf) {
+                        let line = *line + 1;
+                        this.debug.update(cx, |d, cx| d.toggle_breakpoint(path, line, cx));
+                    }
+                }
                 EditorEvent::Edited
                 | EditorEvent::Hover(_)
                 | EditorEvent::GoToDefinition(_)
@@ -709,6 +766,11 @@ impl Workspace {
             },
         ));
         let opened = editor.read(cx).path().map(Path::to_path_buf);
+        if let Some(path) = &opened {
+            let bps = self.debug.read(cx).lines_for(path);
+            let exec = self.exec_location.as_ref().filter(|(p, _)| p == path).map(|(_, l)| l.saturating_sub(1));
+            editor.update(cx, |e, cx| e.set_debug_marks(bps, exec, cx));
+        }
         if let (Some((p, line, cols)), Some(path)) = (self.pending_reveal.take(), &opened) {
             if &p == path {
                 Self::reveal_in(&editor, line, cols, cx);
@@ -1517,7 +1579,8 @@ impl Workspace {
             | PaletteMode::CodeActions
             | PaletteMode::Rename
             | PaletteMode::Tasks
-            | PaletteMode::InstallUrl => return,
+            | PaletteMode::InstallUrl
+            | PaletteMode::DebugConfigs => return,
         };
         self.attach_palette(palette, window, cx);
     }
@@ -1567,9 +1630,12 @@ impl Workspace {
             }
             PaletteEvent::ChooseIndex(ix) => {
                 let ix = *ix;
-                let tasks = source.read(cx).mode() == PaletteMode::Tasks;
+                let mode = source.read(cx).mode();
+                let tasks = mode == PaletteMode::Tasks;
                 this.close_palette(window, cx);
-                if tasks {
+                if mode == PaletteMode::DebugConfigs {
+                    this.start_debug_config(ix, window, cx);
+                } else if tasks {
                     if let Some(task) = this.task_choices.get(ix).cloned() {
                         this.run_task(task, window, cx);
                     }
@@ -1942,6 +2008,18 @@ impl Workspace {
                     )
                     .child(
                         button(
+                            "act-debug",
+                            "icons/debug.svg",
+                            sidebar && self.sidebar_view == SidebarView::Debug,
+                            "tip.debug",
+                            "ctrl-shift-d",
+                        )
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.toggle_sidebar_view(SidebarView::Debug, window, cx)),
+                        ),
+                    )
+                    .child(
+                        button(
                             "act-extensions",
                             "icons/extensions.svg",
                             self.active_page == Some(Page::Extensions),
@@ -1998,8 +2076,137 @@ impl Workspace {
                 self.git.update(cx, |g, cx| g.refresh(cx));
                 self.scm.read(cx).focus_message(window, cx);
             }
+            if view == SidebarView::Debug {
+                self.refresh_debug_configs(cx);
+            }
         }
         cx.notify();
+    }
+
+    // ------------------------------------------------------------ debugging
+
+    /// Breakpoints and the stopped line on every open editor.
+    fn push_debug_marks(&mut self, cx: &mut Context<Self>) {
+        let debug = self.debug.read(cx);
+        let marks: Vec<(Entity<Editor>, Vec<usize>, Option<usize>)> = self
+            .editors
+            .iter()
+            .filter_map(|e| {
+                let path = e.read(cx).path()?.to_path_buf();
+                let exec = self.exec_location.as_ref().filter(|(p, _)| *p == path).map(|(_, l)| l.saturating_sub(1));
+                Some((e.clone(), debug.lines_for(&path), exec))
+            })
+            .collect();
+        for (e, bps, exec) in marks {
+            e.update(cx, |e, cx| e.set_debug_marks(bps, exec, cx));
+        }
+    }
+
+    /// Configurations for the open folder: its launch file, or defaults.
+    fn refresh_debug_configs(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.root.as_ref().map(|r| r.path.clone()) else { return };
+        let file = self.active_editor().and_then(|e| e.read(cx).path().map(Path::to_path_buf));
+        let (configs, error) = match ember_dap::LaunchFile::load(&root) {
+            Ok(Some(c)) => (c, None),
+            Ok(None) => (ember_dap::default_configurations(&root, file.as_deref(), ember_lsp::find_executable), None),
+            Err(e) => (Vec::new(), Some(e)),
+        };
+        self.debug_panel.update(cx, |p, cx| {
+            p.configs = configs;
+            p.config_error = error;
+            cx.notify();
+        });
+    }
+
+    fn start_debug_config(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.root.as_ref().map(|r| r.path.clone()) else {
+            self.notify(t("notice.open_folder_first"), false, cx);
+            return;
+        };
+        let Some(config) = self.debug_panel.read(cx).configs.get(ix).cloned() else { return };
+        // Debug what's on disk: save edited files first.
+        for e in self.editors.clone() {
+            if e.read(cx).state.is_dirty() && e.read(cx).path().is_some() {
+                e.update(cx, |e, cx| e.save_now(window, cx));
+            }
+        }
+        let file = self.active_editor().and_then(|e| e.read(cx).path().map(Path::to_path_buf));
+        self.sidebar_visible = true;
+        self.sidebar_view = SidebarView::Debug;
+        self.debug.update(cx, |d, cx| d.start(config, root, file, cx));
+        cx.notify();
+    }
+
+    /// F5: continue when paused, otherwise start (asking which configuration if several).
+    fn on_start_debugging(&mut self, _: &StartDebugging, window: &mut Window, cx: &mut Context<Self>) {
+        match self.debug.read(cx).state {
+            crate::debug::State::Stopped => self.debug.update(cx, |d, cx| d.continue_(cx)),
+            crate::debug::State::Idle => {
+                self.refresh_debug_configs(cx);
+                let configs = self.debug_panel.read(cx).configs.clone();
+                match configs.len() {
+                    0 => self.toggle_sidebar_view_to(SidebarView::Debug, window, cx),
+                    1 => self.start_debug_config(0, window, cx),
+                    _ => {
+                        let items = configs.iter().map(|c| (c.name.clone(), c.kind.clone())).collect();
+                        let palette = cx.new(|cx| Palette::debug_configs(items, cx));
+                        self.attach_palette(palette, window, cx);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn toggle_sidebar_view_to(&mut self, view: SidebarView, window: &mut Window, cx: &mut Context<Self>) {
+        if !(self.sidebar_visible && self.sidebar_view == view) {
+            self.toggle_sidebar_view(view, window, cx);
+        }
+    }
+
+    fn on_show_run_and_debug(&mut self, _: &ShowRunAndDebug, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_sidebar_view_to(SidebarView::Debug, window, cx);
+    }
+
+    fn on_stop_debugging(&mut self, _: &StopDebugging, _: &mut Window, cx: &mut Context<Self>) {
+        self.debug.update(cx, |d, cx| d.stop(cx));
+    }
+
+    fn on_restart_debugging(&mut self, _: &RestartDebugging, _: &mut Window, cx: &mut Context<Self>) {
+        let file = self.active_editor().and_then(|e| e.read(cx).path().map(Path::to_path_buf));
+        self.debug.update(cx, |d, cx| d.restart(file, cx));
+    }
+
+    fn on_pause_debugging(&mut self, _: &PauseDebugging, _: &mut Window, cx: &mut Context<Self>) {
+        self.debug.update(cx, |d, cx| d.pause(cx));
+    }
+
+    fn on_step_over(&mut self, _: &StepOver, _: &mut Window, cx: &mut Context<Self>) {
+        self.debug.update(cx, |d, cx| d.step_over(cx));
+    }
+
+    fn on_step_into(&mut self, _: &StepInto, _: &mut Window, cx: &mut Context<Self>) {
+        self.debug.update(cx, |d, cx| d.step_into(cx));
+    }
+
+    fn on_step_out(&mut self, _: &StepOut, _: &mut Window, cx: &mut Context<Self>) {
+        self.debug.update(cx, |d, cx| d.step_out(cx));
+    }
+
+    /// Writes a starter `.ember/launch.toml` and opens it.
+    fn create_launch_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.root.as_ref().map(|r| r.path.clone()) else { return };
+        let path = root.join(".ember").join("launch.toml");
+        if !path.exists() {
+            let _ = std::fs::create_dir_all(root.join(".ember"));
+            let _ = std::fs::write(&path, LAUNCH_TEMPLATE);
+        }
+        self.open_file(path, window, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn debug_for_test(&self) -> Entity<crate::debug::DebugModel> {
+        self.debug.clone()
     }
 
     fn sidebar(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -2010,6 +2217,8 @@ impl Workspace {
                 d.child(self.search.clone())
             } else if self.sidebar_view == SidebarView::SourceControl {
                 d.child(self.scm.clone())
+            } else if self.sidebar_view == SidebarView::Debug {
+                d.child(self.debug_panel.clone())
             } else if self.root.is_some() {
                 d.child(self.explorer.clone())
             } else {
@@ -2644,6 +2853,14 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_toggle_word_wrap))
             .on_action(cx.listener(Self::on_show_explorer))
             .on_action(cx.listener(Self::on_show_extensions))
+            .on_action(cx.listener(Self::on_show_run_and_debug))
+            .on_action(cx.listener(Self::on_start_debugging))
+            .on_action(cx.listener(Self::on_stop_debugging))
+            .on_action(cx.listener(Self::on_restart_debugging))
+            .on_action(cx.listener(Self::on_pause_debugging))
+            .on_action(cx.listener(Self::on_step_over))
+            .on_action(cx.listener(Self::on_step_into))
+            .on_action(cx.listener(Self::on_step_out))
             .on_action(cx.listener(Self::on_command_palette))
             .on_action(cx.listener(Self::on_quick_open))
             .on_action(cx.listener(Self::on_select_theme))

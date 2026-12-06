@@ -82,6 +82,15 @@ actions!(
         ShowSourceControl,
         ShowExplorer,
         ShowExtensions,
+        ShowRunAndDebug,
+        StartDebugging,
+        StopDebugging,
+        RestartDebugging,
+        PauseDebugging,
+        StepOver,
+        StepInto,
+        StepOut,
+        ToggleBreakpoint,
         OpenClaudeCode,
         InstallPluginFromFolder,
         InstallPluginFromPackage,
@@ -147,6 +156,15 @@ pub fn commands() -> Vec<Command> {
         cmd!("cmd.rerun_task", None, RerunTask),
         cmd!("cmd.explorer", Some("ctrl-shift-e"), ShowExplorer),
         cmd!("cmd.show_extensions", Some("ctrl-shift-x"), ShowExtensions),
+        cmd!("cmd.debug_show", Some("ctrl-shift-d"), ShowRunAndDebug),
+        cmd!("cmd.debug_start", Some("f5"), StartDebugging),
+        cmd!("cmd.debug_stop", Some("shift-f5"), StopDebugging),
+        cmd!("cmd.debug_restart", Some("ctrl-shift-f5"), RestartDebugging),
+        cmd!("cmd.debug_pause", Some("f6"), PauseDebugging),
+        cmd!("cmd.debug_step_over", Some("f10"), StepOver),
+        cmd!("cmd.debug_step_into", Some("f11"), StepInto),
+        cmd!("cmd.debug_step_out", Some("shift-f11"), StepOut),
+        cmd!("cmd.debug_toggle_breakpoint", Some("f9"), ToggleBreakpoint),
         cmd!("cmd.source_control", Some("ctrl-shift-g"), ShowSourceControl),
         cmd!("cmd.claude_code", None, OpenClaudeCode),
         cmd!("cmd.plugin_install", None, InstallPluginFromFolder),
@@ -213,6 +231,15 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-g", ShowSourceControl, None),
         KeyBinding::new("ctrl-shift-e", ShowExplorer, None),
         KeyBinding::new("ctrl-shift-x", ShowExtensions, None),
+        KeyBinding::new("ctrl-shift-d", ShowRunAndDebug, None),
+        KeyBinding::new("f5", StartDebugging, None),
+        KeyBinding::new("shift-f5", StopDebugging, None),
+        KeyBinding::new("ctrl-shift-f5", RestartDebugging, None),
+        KeyBinding::new("f6", PauseDebugging, None),
+        KeyBinding::new("f10", StepOver, None),
+        KeyBinding::new("f11", StepInto, None),
+        KeyBinding::new("shift-f11", StepOut, None),
+        KeyBinding::new("f9", ToggleBreakpoint, Some("Editor")),
         KeyBinding::new("ctrl-,", OpenSettings, None),
         KeyBinding::new("ctrl-shift-b", RunTask, None),
         KeyBinding::new("alt-z", ToggleWordWrap, None),
@@ -295,6 +322,7 @@ pub fn bind_keys(cx: &mut App) {
     crate::search::bind_keys(cx);
     crate::terminal::bind_keys(cx);
     crate::git::bind_keys(cx);
+    crate::debug::bind_keys(cx);
 }
 
 /// Formats a GPUI keystroke string for display: `ctrl-shift-p` → `Ctrl+Shift+P`.
