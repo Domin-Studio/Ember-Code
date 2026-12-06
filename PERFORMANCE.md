@@ -37,7 +37,7 @@ Not yet the full method: 5 runs instead of 10, and a 10 s idle instead of 60 s. 
 | Private bytes after 10 s idle (warm runs) | 100–110 MB |
 | Threads | 28 |
 
-Caveats: "window created" is when Windows reports a main window handle, not the first painted frame (GPUI has no first-frame hook yet). The cold run's working set (107 MB) is higher because of first-time shader and font cache work. These numbers say nothing about VS Code until both editors are measured on this machine with the method above.
+Caveats: "window created" is when Windows reports a main window handle, not the first painted frame (GPUI has no first-frame hook yet). The cold run's working set (107 MB) was higher; the cause (probably first-run shader compilation and font loading) has not been investigated. These numbers say nothing about VS Code until both editors are measured on this machine with the method above.
 
 ## Early observation (not a benchmark)
 - 2026-12-06: a minimal GPUI window (debug build, Windows 11) used ~86 MB working set. This is the baseline for the framework itself, before Ember Code adds anything.
