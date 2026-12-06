@@ -11,6 +11,9 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 - Editor: indent guides, matching-bracket highlight, occurrence highlight for the word or selection
   under the cursor (`editor.occurrence_highlight`), rounded selections, and a smooth caret that
   glides on cursor moves but never while typing (`editor.smooth_caret`).
+- Syntax highlighting for Markdown (headings, code blocks, lists, quotes — inline emphasis not yet), PHP,
+  Lua, Ruby, SQL, XML and Swift (22 languages in total). Themes now also understand the capture names
+  these grammars use (`conditional`, `method`, `parameter`, Markdown's `text.*`, XML's `markup.*` …).
 - Explorer drag & drop: drag a file or folder onto a folder (or onto a file, meaning its folder, or the
   empty space below the tree, meaning the root) to move it; open tabs follow. Never overwrites, and a
   folder can't be moved into itself. Files dropped from the system file manager open in tabs; a dropped

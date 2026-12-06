@@ -150,9 +150,38 @@ impl Theme {
             if let Some(style) = self.syntax.get(name) {
                 return Some(*style);
             }
+            // Grammars name the same things differently (`conditional` vs
+            // `keyword.conditional`, Markdown's `text.title` …).
+            if let Some((base, bold, italic)) = alias(name)
+                && let Some(style) = self.syntax.get(base)
+            {
+                return Some(SyntaxStyle { bold: style.bold || bold, italic: style.italic || italic, ..*style });
+            }
             name = &name[..name.rfind('.')?];
         }
     }
+}
+
+/// Capture names some grammars use, mapped to the theme's base names (and
+/// whether to embolden or italicise).
+fn alias(name: &str) -> Option<(&'static str, bool, bool)> {
+    Some(match name {
+        "conditional" | "repeat" | "storageclass" | "exception" | "include" | "preproc" => ("keyword", false, false),
+        "boolean" | "character" => ("constant", false, false),
+        "float" => ("number", false, false),
+        "method" => ("function", false, false),
+        "field" => ("property", false, false),
+        "parameter" | "embedded" => ("variable", false, false),
+        "constructor" | "module" | "namespace" => ("type", false, false),
+        "label" => ("attribute", false, false),
+        "escape" => ("constant", false, false),
+        "text.title" | "markup.heading" => ("keyword", true, false),
+        "text.literal" | "markup.raw" => ("string", false, false),
+        "text.uri" | "text.reference" | "markup.link" => ("type", false, false),
+        "text.strong" | "markup.strong" => ("variable", true, false),
+        "text.emphasis" | "markup.italic" => ("variable", false, true),
+        _ => return None,
+    })
 }
 
 fn syntax(entries: &[(&str, SyntaxStyle)]) -> BTreeMap<String, SyntaxStyle> {
@@ -389,6 +418,19 @@ mod tests {
             let back: Theme = toml::from_str(&text).expect("deserialize");
             assert_eq!(back, theme);
         }
+    }
+
+    #[test]
+    fn grammar_specific_names_map_to_theme_colours() {
+        let t = ember_dark();
+        assert_eq!(t.syntax_style("conditional"), t.syntax_style("keyword"));
+        assert_eq!(t.syntax_style("repeat.loop"), t.syntax_style("keyword"), "through the dotted fallback");
+        assert_eq!(t.syntax_style("method.call"), t.syntax_style("function"));
+        let heading = t.syntax_style("text.title").unwrap();
+        assert!(heading.bold && heading.color == t.syntax_style("keyword").unwrap().color);
+        assert!(t.syntax_style("text.emphasis").unwrap().italic);
+        assert_eq!(t.syntax_style("keyword.function"), t.syntax_style("keyword"), "real names still win");
+        assert_eq!(t.syntax_style("nonsense"), None);
     }
 
     #[test]
