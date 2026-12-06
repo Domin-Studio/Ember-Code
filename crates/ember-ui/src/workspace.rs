@@ -957,6 +957,11 @@ impl Workspace {
                 cx.notify();
             }
             TerminalPanelEvent::Error(e) => this.notify(e.clone(), true, cx),
+            TerminalPanelEvent::OpenFile(path, line, col) => {
+                let line = line.unwrap_or(1).saturating_sub(1);
+                let col = col.unwrap_or(1).saturating_sub(1);
+                this.open_file_at(path.clone(), line, col..col, window, cx)
+            }
         });
         self.terminal = Some((panel.clone(), sub));
         panel

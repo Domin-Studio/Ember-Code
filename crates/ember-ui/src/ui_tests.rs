@@ -1260,3 +1260,54 @@ y
 "
     );
 }
+
+#[gpui::test]
+fn terminal_output_links_point_at_files_and_addresses(cx: &mut TestAppContext) {
+    init(cx);
+    cx.update(|cx| {
+        let mut settings = ember_settings::Settings::default();
+        settings.terminal.shell = if cfg!(windows) { "cmd.exe".into() } else { "/bin/sh".into() };
+        cx.set_global(SettingsState(settings));
+    });
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("a.txt"),
+        "1
+2
+3
+",
+    )
+    .unwrap();
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    cx.update(|window, cx| window.focus(&ws.focus_handle(cx)));
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_folder(dir.path().to_path_buf(), window, cx)));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("ctrl-`");
+    cx.run_until_parked();
+    let panel = ws.read_with(cx, |ws, _| ws.terminal_for_test()).expect("terminal");
+    let view = panel.read_with(cx, |p, _| p.active_view()).expect("shell");
+    cx.simulate_input("echo \"a.txt:3 missing.txt:1 https://example.com/x.\"");
+    cx.simulate_keystrokes("enter");
+    // The echoed line (not the typed command); columns are found in it.
+    let line = |cx: &mut VisualTestContext| {
+        let screen = view.read_with(cx, |v, _| v.screen_for_test());
+        screen
+            .lines()
+            .enumerate()
+            .find(|(_, l)| l.contains("a.txt:3 missing") && !l.contains("echo"))
+            .map(|(i, l)| (i, l.to_string()))
+    };
+    wait_until(cx, |cx| line(cx).is_some());
+    let (r, text) = line(cx).unwrap();
+    let col = |needle: &str| text[..text.find(needle).unwrap()].chars().count() + 1;
+    let target = view.read_with(cx, |v, _| v.link_target_for_test(r, col("a.txt"))).expect("the file link");
+    assert!(target.ends_with("a.txt:3:0"), "{target}");
+    assert_eq!(
+        view.read_with(cx, |v, _| v.link_target_for_test(r, col("missing"))),
+        None,
+        "missing files aren't links"
+    );
+    let url = view.read_with(cx, |v, _| v.link_target_for_test(r, col("example"))).expect("the address");
+    assert_eq!(url, "https://example.com/x", "the sentence's full stop isn't part of it");
+    cx.update(|_, cx| panel.update(cx, |p, cx| p.kill_active(cx)));
+}

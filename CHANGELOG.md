@@ -11,6 +11,9 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 - Editor: indent guides, matching-bracket highlight, occurrence highlight for the word or selection
   under the cursor (`editor.occurrence_highlight`), rounded selections, and a smooth caret that
   glides on cursor moves but never while typing (`editor.smooth_caret`).
+- Terminal links: hold `Ctrl` (`Cmd` on macOS) to underline web addresses and file paths in the output —
+  including compiler-style positions such as `src/main.rs:12:5` or `Program.cs(10,3)` — and click to open
+  them: addresses in the browser, files at that line in the editor (paths only if the file exists).
 - Settings page (`Ctrl+,`, the gear in the activity bar, *Preferences: Open Settings*): every setting with a
   translated description and a control (switches, steppers, drop-downs, text fields), a search box, and a
   marker on values changed from the default. Changes apply at once (theme and display language too) and are

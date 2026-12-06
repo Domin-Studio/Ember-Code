@@ -3,10 +3,12 @@
 //! a render snapshot the UI paints.
 
 mod keys;
+mod links;
 mod palette;
 mod profiles;
 
 pub use keys::{Key, key_bytes};
+pub use links::{Link, link_at, links_in};
 pub use palette::{Palette, Rgb};
 pub use profiles::{Profile, detect_profiles, resolve_profile};
 
@@ -347,6 +349,22 @@ impl Terminal {
             )),
         };
         Snapshot { size: self.size, rows: grid, cursor, display_offset: content.display_offset }
+    }
+
+    /// One visible row as text, one char per cell (for finding links).
+    pub fn row_text(&self, row: usize) -> String {
+        let term = self.term.lock();
+        if row >= term.screen_lines() {
+            return String::new();
+        }
+        let line = Line(row as i32 - term.grid().display_offset() as i32);
+        let grid = term.grid();
+        (0..term.columns())
+            .map(|c| {
+                let cell = &grid[line][Column(c)];
+                if cell.flags.contains(Flags::WIDE_CHAR_SPACER) || cell.c == '\0' { ' ' } else { cell.c }
+            })
+            .collect()
     }
 
     /// The visible screen as plain text (one line per row, trailing spaces trimmed).
