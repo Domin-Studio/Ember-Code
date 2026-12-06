@@ -316,3 +316,8 @@
 "settings.update.channel.desc" = "Stabiele versies, ook previews, of geen updatecontrole."
 "settings.update.auto_download" = "Updates automatisch downloaden"
 "settings.update.auto_download.desc" = "Op de achtergrond downloaden; installeren wacht altijd op ‘Opnieuw starten om bij te werken’."
+
+"cmd.run_task" = "Taken: Taak uitvoeren…"
+"cmd.rerun_task" = "Taken: Laatste taak opnieuw uitvoeren"
+"palette.tasks" = "Kies een taak om uit te voeren"
+"tasks.none" = "Geen taken gevonden. Voeg je eigen toe in .ember/tasks.toml."

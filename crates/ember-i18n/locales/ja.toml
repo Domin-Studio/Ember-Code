@@ -316,3 +316,8 @@
 "settings.update.channel.desc" = "安定版、プレビューも、または更新を確認しない。"
 "settings.update.auto_download" = "更新を自動でダウンロード"
 "settings.update.auto_download.desc" = "バックグラウンドでダウンロードします。インストールは常に「再起動して更新」を待ちます。"
+
+"cmd.run_task" = "タスク: タスクの実行…"
+"cmd.rerun_task" = "タスク: 最後のタスクを再実行"
+"palette.tasks" = "実行するタスクを選択"
+"tasks.none" = "タスクが見つかりません。.ember/tasks.toml に独自のタスクを追加してください。"

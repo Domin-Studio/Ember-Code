@@ -316,3 +316,8 @@
 "settings.update.channel.desc" = "Versions stables, préversions aussi, ou aucune vérification."
 "settings.update.auto_download" = "Télécharger les mises à jour automatiquement"
 "settings.update.auto_download.desc" = "Téléchargement en arrière-plan ; l'installation attend toujours « Redémarrer pour mettre à jour »."
+
+"cmd.run_task" = "Tâches : Exécuter une tâche…"
+"cmd.rerun_task" = "Tâches : Réexécuter la dernière tâche"
+"palette.tasks" = "Choisissez une tâche à exécuter"
+"tasks.none" = "Aucune tâche trouvée. Ajoutez les vôtres dans .ember/tasks.toml."

@@ -1340,3 +1340,32 @@ fn dragging_a_file_onto_a_folder_moves_it(cx: &mut TestAppContext) {
     let paths = ws.read_with(cx, |ws, cx| ws.editor_paths_for_test(cx));
     assert_eq!(paths, vec![Some(root.join("src/a.txt"))], "the open tab follows the file");
 }
+
+#[gpui::test]
+fn run_task_types_the_command_into_a_new_terminal(cx: &mut TestAppContext) {
+    init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join(".ember")).unwrap();
+    std::fs::write(
+        dir.path().join(".ember/tasks.toml"),
+        "[[task]]\nname = \"Say hi\"\ncommand = \"echo ember-task\"\n",
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("Cargo.toml"), "").unwrap();
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    cx.update(|window, cx| window.focus(&ws.focus_handle(cx)));
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_folder(dir.path().to_path_buf(), window, cx)));
+    cx.run_until_parked();
+
+    cx.simulate_keystrokes("ctrl-shift-b");
+    let palette = ws.read_with(cx, |ws, _| ws.palette_for_test()).expect("task list");
+    assert_eq!(palette.read_with(cx, |p, _| p.debug_state().1), 6, "Say hi + five cargo tasks");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(ws.read_with(cx, |ws, _| ws.last_task_for_test()).as_deref(), Some("echo ember-task"));
+    let panel = ws.read_with(cx, |ws, _| ws.terminal_for_test()).expect("terminal shown");
+    let view = panel.read_with(cx, |p, _| p.active_view()).expect("a terminal for the task");
+    let sent: Vec<u8> = view.read_with(cx, |v, _| v.sent.concat());
+    assert_eq!(sent, b"echo ember-task\r");
+    cx.update(|_, cx| panel.update(cx, |p, cx| p.kill_active(cx)));
+}

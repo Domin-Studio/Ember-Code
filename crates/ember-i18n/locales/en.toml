@@ -317,3 +317,8 @@
 "settings.update.channel.desc" = "Stable releases, previews too, or no update checks."
 "settings.update.auto_download" = "Download updates automatically"
 "settings.update.auto_download.desc" = "Download in the background; installing always waits for Restart to Update."
+
+"cmd.run_task" = "Tasks: Run Task…"
+"cmd.rerun_task" = "Tasks: Rerun Last Task"
+"palette.tasks" = "Select a task to run"
+"tasks.none" = "No tasks found. Add your own in .ember/tasks.toml."

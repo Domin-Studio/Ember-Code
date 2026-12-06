@@ -11,6 +11,9 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 - Editor: indent guides, matching-bracket highlight, occurrence highlight for the word or selection
   under the cursor (`editor.occurrence_highlight`), rounded selections, and a smooth caret that
   glides on cursor moves but never while typing (`editor.smooth_caret`).
+- Tasks: *Tasks: Run Task…* (`Ctrl+Shift+B`) lists the folder's tasks — your own from `.ember/tasks.toml`
+  first, then `cargo build/run/test/check/clippy` and `package.json` scripts (via pnpm/yarn when their
+  lockfile is present) — and runs the chosen one in a new terminal tab with your shell. *Rerun Last Task*.
 - Syntax highlighting for Markdown (headings, code blocks, lists, quotes — inline emphasis not yet), PHP,
   Lua, Ruby, SQL, XML and Swift (22 languages in total). Themes now also understand the capture names
   these grammars use (`conditional`, `method`, `parameter`, Markdown's `text.*`, XML's `markup.*` …).

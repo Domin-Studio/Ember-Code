@@ -13,6 +13,7 @@ mod palette;
 mod plugins;
 mod search;
 mod settings_page;
+mod tasks;
 mod terminal;
 mod theme;
 mod ui_kit;
