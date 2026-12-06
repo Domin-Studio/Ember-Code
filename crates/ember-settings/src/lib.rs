@@ -27,6 +27,8 @@ pub struct EditorSettings {
     pub inline_blame: bool,
     pub word_wrap: bool,
     pub minimap: bool,
+    /// Format the document (plugin formatter or language server) before saving.
+    pub format_on_save: bool,
 }
 
 impl Default for EditorSettings {
@@ -45,6 +47,7 @@ impl Default for EditorSettings {
             inline_blame: true,
             word_wrap: false,
             minimap: true,
+            format_on_save: false,
         }
     }
 }

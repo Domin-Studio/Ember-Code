@@ -57,6 +57,38 @@ options = ["fast", "thorough"]   # required for choice; the default is the first
 
 `get-config` returns the user's value, or the declared default. At most 32 settings.
 
+## Language servers and formatters
+A plugin can bring a language server or a formatter program with no code at all: leave out `entry`
+and declare them in `plugin.toml`. Each program needs a `process:<command>` permission, and the
+command is a program name that Ember Code finds in the project's `node_modules/.bin` first, then on PATH.
+
+```toml
+permissions = ["process:vscode-eslint-language-server", "process:prettier"]
+
+[[language_servers]]
+name = "ESLint"
+command = "vscode-eslint-language-server"
+args = ["--stdio"]
+languages = ["javascript", "typescript"]
+additional = true        # runs next to the language's main server (a linter) instead of replacing it
+install = "npm install --save-dev vscode-langservers-extracted"   # shown when it's missing
+
+[language_servers.configuration]   # answers workspace/configuration
+workspaceFolder = { name = "${rootName}", uri = "${rootUri}" }   # also ${rootPath}
+nodePath = "${null}"               # JSON null, which TOML can't write
+
+[[formatters]]
+name = "Prettier"
+command = "prettier"
+args = ["--stdin-filepath", "${file}"]   # the document arrives on stdin; stdout is the result
+languages = ["javascript", "css", "markdown"]
+```
+
+A language can have one main server and any number of additional ones. Their problems are shown
+together, and code actions are offered from all of them. A plugin's formatter takes over
+*Format Document* (and format on save) for its languages. A formatter that runs longer than 10 seconds
+is stopped, and the file is still saved.
+
 ## Write a plugin (Rust)
 The `ember-plugin` tool (in this repository: `cargo install --path crates/ember-plugin-cli`) does the steps:
 

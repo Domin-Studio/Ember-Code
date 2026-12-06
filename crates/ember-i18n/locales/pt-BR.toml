@@ -221,6 +221,7 @@
 "lsp.rename_failed" = "Falha ao renomear: {error}"
 "lsp.edit_skipped" = "{count} operação(ões) de arquivo do servidor de linguagem não foram aplicadas (criar, renomear ou excluir arquivos ainda não é suportado)."
 "lsp.command_failed" = "O comando do servidor de linguagem falhou: {error}"
+"lsp.program_missing" = "{name} precisa de {command}, que não está instalado. {install}"
 
 "cmd.replace_in_files" = "Pesquisar: Substituir em arquivos"
 "search.replace_placeholder" = "Substituir"
@@ -291,6 +292,8 @@
 "settings.editor.word_wrap.desc" = "Quebrar linhas longas na borda do editor (Alt+Z)."
 "settings.editor.minimap" = "Minimapa"
 "settings.editor.minimap.desc" = "Mostrar uma visão geral do código ao lado da barra de rolagem."
+"settings.editor.format_on_save" = "Formatar ao salvar"
+"settings.editor.format_on_save.desc" = "Formatar o arquivo antes de salvar, com o formatador de um plugin (como o Prettier) ou o servidor de linguagem."
 "settings.workbench.theme" = "Tema de cores"
 "settings.workbench.theme.desc" = "Cores da interface e do editor."
 "settings.workbench.language" = "Idioma de exibição"

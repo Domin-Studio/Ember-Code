@@ -221,6 +221,7 @@
 "lsp.rename_failed" = "이름 바꾸기 실패: {error}"
 "lsp.edit_skipped" = "언어 서버의 파일 작업 {count}개가 적용되지 않았습니다(파일 만들기, 이름 바꾸기, 삭제는 아직 지원되지 않음)."
 "lsp.command_failed" = "언어 서버 명령이 실패했습니다: {error}"
+"lsp.program_missing" = "{name}에 {command}이(가) 필요하지만 설치되어 있지 않습니다. {install}"
 
 "cmd.replace_in_files" = "검색: 파일에서 바꾸기"
 "search.replace_placeholder" = "바꾸기"
@@ -291,6 +292,8 @@
 "settings.editor.word_wrap.desc" = "긴 줄을 편집기 가장자리에서 줄 바꿈합니다(Alt+Z)."
 "settings.editor.minimap" = "미니맵"
 "settings.editor.minimap.desc" = "스크롤 막대 옆에 코드 개요를 표시합니다."
+"settings.editor.format_on_save" = "저장 시 서식 지정"
+"settings.editor.format_on_save.desc" = "저장하기 전에 플러그인 포매터(예: Prettier)나 언어 서버로 파일 서식을 지정합니다."
 "settings.workbench.theme" = "색 테마"
 "settings.workbench.theme.desc" = "인터페이스와 편집기의 색입니다."
 "settings.workbench.language" = "표시 언어"

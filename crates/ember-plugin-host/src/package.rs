@@ -27,8 +27,9 @@ pub struct Contents {
 pub fn pack(dir: &Path) -> Result<(Manifest, Vec<u8>)> {
     let text = std::fs::read_to_string(dir.join("plugin.toml")).context("no plugin.toml in that folder")?;
     let manifest = Manifest::parse(&text).map_err(|e| anyhow!(e))?;
-    let entry = manifest.entry.clone().ok_or_else(|| anyhow!("plugin.toml has no `entry` (the .wasm file)"))?;
-    let mut names = vec!["plugin.toml".to_string(), entry.clone()];
+    // Plugins that only bring language servers or formatters have no entry.
+    let mut names = vec!["plugin.toml".to_string()];
+    names.extend(manifest.entry.clone());
     names.extend(EXTRAS.iter().filter(|n| dir.join(n).is_file()).map(|n| n.to_string()));
     let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
     let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
@@ -192,5 +193,33 @@ plugin_api = "0.1"
         assert!(verify(&hash, &sig, &[other.verifying_key(), key.verifying_key()]));
         assert!(!verify(&hash, &sig, &[other.verifying_key()]), "wrong key");
         assert!(!verify(&sha256_hex(b"tampered"), &sig, &[key.verifying_key()]), "different package");
+    }
+
+    #[test]
+    fn a_plugin_without_code_packs_and_unpacks() {
+        let dir = tempfile::tempdir().unwrap();
+        let manifest = "manifest_version = 1
+id = \"acme.fmt\"
+name = \"Fmt\"
+version = \"1.0.0\"
+description = \"d\"
+publisher = \"acme\"
+license = \"MIT\"
+permissions = [\"process:fmt\"]
+[engines]
+ember = \">=0.1\"
+plugin_api = \"0.2\"
+[[formatters]]
+name = \"Fmt\"
+command = \"fmt\"
+languages = [\"css\"]
+";
+        std::fs::write(dir.path().join("plugin.toml"), manifest).unwrap();
+        std::fs::write(dir.path().join("README.md"), "hi").unwrap();
+        let (m, bytes) = pack(dir.path()).unwrap();
+        assert_eq!(m.formatters.len(), 1);
+        let contents = unpack(&bytes).unwrap();
+        let names: Vec<&str> = contents.files.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["plugin.toml", "README.md"]);
     }
 }

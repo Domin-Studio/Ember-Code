@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ServerConfig {
     /// Display name, e.g. "rust-analyzer".
     pub name: String,
@@ -11,16 +11,55 @@ pub struct ServerConfig {
     pub args: Vec<String>,
     /// `ember-core` language ids this server handles.
     pub languages: Vec<String>,
+    /// Runs next to the language's main server (a linter such as ESLint)
+    /// instead of competing with it.
+    pub additional: bool,
+    /// Answers to the server's `workspace/configuration` requests. Strings
+    /// `${rootUri}`, `${rootPath}` and `${rootName}` are filled in per folder,
+    /// and `"${null}"` becomes `null` (which TOML can't write).
+    pub configuration: Option<serde_json::Value>,
+    /// How to install the program; when set, a missing program is reported.
+    pub install: String,
 }
 
 impl ServerConfig {
-    fn new(name: &str, command: &str, args: &[&str], languages: &[&str]) -> Self {
+    pub fn new(name: &str, command: &str, args: &[&str], languages: &[&str]) -> Self {
         Self {
             name: name.into(),
             command: command.into(),
             args: args.iter().map(|s| s.to_string()).collect(),
             languages: languages.iter().map(|s| s.to_string()).collect(),
+            additional: false,
+            configuration: None,
+            install: String::new(),
         }
+    }
+
+    /// The configuration with the folder's placeholders filled in.
+    pub fn configuration_for(&self, root: &Path) -> Option<serde_json::Value> {
+        fn fill(v: &mut serde_json::Value, subs: &[(&str, String)]) {
+            match v {
+                serde_json::Value::String(s) if s == "${null}" => *v = serde_json::Value::Null,
+                serde_json::Value::String(s) => {
+                    for (k, val) in subs {
+                        if s.contains(k) {
+                            *s = s.replace(k, val);
+                        }
+                    }
+                }
+                serde_json::Value::Array(a) => a.iter_mut().for_each(|v| fill(v, subs)),
+                serde_json::Value::Object(o) => o.values_mut().for_each(|v| fill(v, subs)),
+                _ => {}
+            }
+        }
+        let mut config = self.configuration.clone()?;
+        let subs = [
+            ("${rootUri}", crate::path_to_uri(root).to_string()),
+            ("${rootPath}", root.to_string_lossy().into_owned()),
+            ("${rootName}", root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
+        ];
+        fill(&mut config, &subs);
+        Some(config)
     }
 }
 
@@ -48,6 +87,22 @@ pub fn server_for(language: &str, servers: &[ServerConfig]) -> Option<(ServerCon
         .iter()
         .filter(|s| s.languages.iter().any(|l| l == language))
         .find_map(|s| find_executable(&s.command).map(|p| (s.clone(), p)))
+}
+
+/// Looks up a command in the project's `node_modules/.bin` first (tools such
+/// as ESLint and Prettier are usually installed per project), then on PATH.
+pub fn find_executable_in(root: &Path, command: &str) -> Option<PathBuf> {
+    let local = root.join("node_modules").join(".bin");
+    let exts: &[&str] = if cfg!(windows) { &[".cmd", ".exe", ""] } else { &[""] };
+    if Path::new(command).components().count() == 1 {
+        for ext in exts {
+            let p = local.join(format!("{command}{ext}"));
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    find_executable(command)
 }
 
 /// Looks up a command on PATH (with Windows' executable extensions).
@@ -94,5 +149,21 @@ mod tests {
             assert!(find_executable("cmd.exe").is_some(), "names that already have an extension");
         }
         assert!(find_executable("definitely-not-a-real-command-xyz").is_none());
+    }
+
+    #[test]
+    fn configuration_fills_in_the_folder() {
+        let mut c = ServerConfig::new("x", "x", &[], &["rust"]);
+        c.configuration = Some(serde_json::json!({
+            "workspaceFolder": {"name": "${rootName}", "uri": "${rootUri}"},
+            "nodePath": "${null}",
+            "list": ["${rootName}!"]
+        }));
+        let root = std::env::temp_dir().join("my-proj");
+        let filled = c.configuration_for(&root).unwrap();
+        assert_eq!(filled["workspaceFolder"]["name"], "my-proj");
+        assert_eq!(filled["workspaceFolder"]["uri"], crate::path_to_uri(&root).to_string());
+        assert_eq!(filled["nodePath"], serde_json::Value::Null);
+        assert_eq!(filled["list"][0], "my-proj!");
     }
 }

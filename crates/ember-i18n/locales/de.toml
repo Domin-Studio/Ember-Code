@@ -221,6 +221,7 @@
 "lsp.rename_failed" = "Umbenennen fehlgeschlagen: {error}"
 "lsp.edit_skipped" = "{count} Dateioperation(en) des Sprachservers wurden nicht angewendet (Erstellen, Umbenennen oder Löschen von Dateien wird noch nicht unterstützt)."
 "lsp.command_failed" = "Der Befehl des Sprachservers ist fehlgeschlagen: {error}"
+"lsp.program_missing" = "{name} benötigt {command}, das nicht installiert ist. {install}"
 
 "cmd.replace_in_files" = "Suchen: In Dateien ersetzen"
 "search.replace_placeholder" = "Ersetzen"
@@ -291,6 +292,8 @@
 "settings.editor.word_wrap.desc" = "Lange Zeilen am Editorrand umbrechen (Alt+Z)."
 "settings.editor.minimap" = "Minimap"
 "settings.editor.minimap.desc" = "Codeübersicht neben der Bildlaufleiste anzeigen."
+"settings.editor.format_on_save" = "Beim Speichern formatieren"
+"settings.editor.format_on_save.desc" = "Die Datei vor dem Speichern formatieren, mit dem Formatierer eines Plugins (z. B. Prettier) oder dem Sprachserver."
 "settings.workbench.theme" = "Farbdesign"
 "settings.workbench.theme.desc" = "Farben der Oberfläche und des Editors."
 "settings.workbench.language" = "Anzeigesprache"

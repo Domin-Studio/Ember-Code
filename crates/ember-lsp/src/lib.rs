@@ -13,7 +13,7 @@ pub use client::{Client, ClientError, ServerNotification};
 pub use edits::{FileEdits, file_edits, incremental_change};
 pub use lsp_types;
 pub use position::{Encoding, char_to_position, position_to_char};
-pub use registry::{ServerConfig, default_servers, find_executable, server_for};
+pub use registry::{ServerConfig, default_servers, find_executable, find_executable_in, server_for};
 pub use serde_json;
 pub use transport::{read_message, write_message};
 pub use uri::{path_to_uri, uri_to_path};

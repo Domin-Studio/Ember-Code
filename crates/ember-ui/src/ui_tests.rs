@@ -943,6 +943,258 @@ fn fake_language_server_with(
     })
 }
 
+/// A minimal server that names itself: it reports "<name> says hi" on open,
+/// offers "<name> fix", and logs what the client answers to its
+/// `workspace/configuration` request.
+fn named_language_servers(
+    log: std::sync::Arc<std::sync::Mutex<Vec<(String, ember_lsp::serde_json::Value)>>>,
+) -> crate::lsp::Launcher {
+    use ember_lsp::serde_json::{Value, json};
+    std::sync::Arc::new(move |config, _root, on_event| {
+        let (client_read, server_write) = std::io::pipe()?;
+        let (server_read, client_write) = std::io::pipe()?;
+        let (log, name) = (log.clone(), config.name.clone());
+        std::thread::spawn(move || {
+            let mut reader = std::io::BufReader::new(server_read);
+            let mut out = server_write;
+            while let Ok(Some(msg)) = ember_lsp::read_message(&mut reader) {
+                let id = msg.get("id").cloned();
+                let send = |out: &mut std::io::PipeWriter, v: Value| ember_lsp::write_message(out, &v).unwrap();
+                let reply = |result: Value| json!({"jsonrpc": "2.0", "id": id, "result": result});
+                if msg.get("method").is_none() {
+                    log.lock().unwrap().push((name.clone(), msg["result"].clone()));
+                    continue;
+                }
+                match msg["method"].as_str().unwrap_or("") {
+                    "initialize" => send(
+                        &mut out,
+                        reply(json!({"capabilities": {"textDocumentSync": 1, "codeActionProvider": true}})),
+                    ),
+                    "initialized" => send(
+                        &mut out,
+                        json!({"jsonrpc": "2.0", "id": 900, "method": "workspace/configuration",
+                               "params": {"items": [{"scopeUri": "file:///x"}]}}),
+                    ),
+                    "textDocument/didOpen" => send(
+                        &mut out,
+                        json!({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": {
+                            "uri": msg["params"]["textDocument"]["uri"],
+                            "diagnostics": [{"range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 2}},
+                                             "severity": 2, "message": format!("{name} says hi")}]
+                        }}),
+                    ),
+                    "textDocument/codeAction" => send(&mut out, reply(json!([{"title": format!("{name} fix")}]))),
+                    "shutdown" => send(&mut out, reply(Value::Null)),
+                    _ => {}
+                }
+            }
+        });
+        Ok(ember_lsp::Client::connect(client_read, client_write, Default::default(), on_event))
+    })
+}
+
+/// Writes a data-only plugin (no code) into `plugins`.
+fn data_plugin(plugins: &std::path::Path, id: &str, extra: &str) {
+    let dir = plugins.join(id);
+    std::fs::create_dir_all(&dir).unwrap();
+    let manifest = format!(
+        "manifest_version = 1\nid = \"{id}\"\nname = \"{id}\"\nversion = \"1.0.0\"\ndescription = \"d\"\npublisher = \"acme\"\nlicense = \"MIT\"\n{extra}\n[engines]\nember = \">=0.1\"\nplugin_api = \"0.2\"\n"
+    );
+    // [engines] must come after top-level keys, and arrays of tables after it.
+    let (top, tables) = manifest
+        .split_once("\n[[")
+        .map_or((manifest.clone(), String::new()), |(a, b)| (a.to_string(), format!("\n[[{b}")));
+    let (tables, engines) = tables
+        .split_once("\n[engines]")
+        .map_or((tables.clone(), String::new()), |(a, b)| (a.to_string(), format!("\n[engines]{b}")));
+    std::fs::write(dir.join("plugin.toml"), format!("{top}{engines}{tables}")).unwrap();
+}
+
+#[gpui::test]
+fn a_plugin_language_server_runs_next_to_the_main_one(cx: &mut TestAppContext) {
+    init(cx);
+    let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    crate::lsp::TEST_LAUNCHER.with(|t| *t.borrow_mut() = Some(named_language_servers(log.clone())));
+    let plugins = tempfile::tempdir().unwrap();
+    data_plugin(
+        plugins.path(),
+        "acme.lint",
+        "permissions = [\"process:fake-lint\"]\n[[language_servers]]\nname = \"Fake Lint\"\ncommand = \"fake-lint\"\nlanguages = [\"rust\"]\nadditional = true\n[language_servers.configuration]\nfolder = \"${rootName}\"\n",
+    );
+    crate::workspace::TEST_PLUGINS_DIR.with(|d| *d.borrow_mut() = Some(plugins.path().to_path_buf()));
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("proj");
+    std::fs::create_dir(&root).unwrap();
+    let file = root.join("main.rs");
+    std::fs::write(&file, "fn main() {}\n").unwrap();
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    wait_until(cx, |cx| cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Allow");
+    let lsp = ws.read_with(cx, |ws, _| ws.lsp_for_test());
+    let store = ws.read_with(cx, |ws, _| ws.plugins_for_test());
+    wait_until(cx, |cx| store.read_with(cx, |s, _| s.installed_plugins().iter().any(|(_, on)| *on)));
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_folder(root.clone(), window, cx)));
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(file.clone(), window, cx)));
+    cx.run_until_parked();
+    let editor = ws.read_with(cx, |ws, _| ws.active_editor_for_test().unwrap());
+
+    // Both servers' problems show, each saying where it came from.
+    let messages = |cx: &mut VisualTestContext| {
+        let mut m: Vec<String> =
+            editor.read_with(cx, |e, _| e.diagnostics_for_test().iter().map(|d| d.message.clone()).collect());
+        m.sort();
+        m
+    };
+    wait_until(cx, |cx| messages(cx).len() == 2);
+    assert_eq!(messages(cx), ["Fake Lint says hi", "rust-analyzer says hi"]);
+
+    // The plugin's configuration answers its server, with the folder filled in.
+    wait_until(cx, |cx| {
+        let _ = cx;
+        log.lock().unwrap().iter().any(|(n, _)| n == "Fake Lint")
+    });
+    let answer = log.lock().unwrap().iter().find(|(n, _)| n == "Fake Lint").unwrap().1.clone();
+    assert_eq!(answer, ember_lsp::serde_json::json!([{"folder": "proj"}]));
+    let main = log.lock().unwrap().iter().find(|(n, _)| n == "rust-analyzer").map(|(_, v)| v.clone());
+    assert_eq!(main, Some(ember_lsp::serde_json::json!([null])), "built-in servers get their defaults");
+
+    // Code actions come from both servers.
+    cx.update(|_, cx| lsp.update(cx, |l, cx| l.request_code_actions_for_test(editor.clone(), cx)));
+    wait_until(cx, |cx| lsp.read_with(cx, |l, _| l.code_action_titles_for_test().len()) == 2);
+    let mut titles = lsp.read_with(cx, |l, _| l.code_action_titles_for_test());
+    titles.sort();
+    assert_eq!(titles, ["Fake Lint fix", "rust-analyzer fix"]);
+
+    // Uninstalling the plugin drops its server and its problems.
+    cx.update(|_, cx| store.update(cx, |s, cx| s.uninstall("acme.lint", cx)));
+    wait_until(cx, |cx| messages(cx) == ["rust-analyzer says hi"]);
+}
+
+#[gpui::test]
+fn a_plugin_formatter_formats_on_save(cx: &mut TestAppContext) {
+    init(cx);
+    let plugins = tempfile::tempdir().unwrap();
+    data_plugin(
+        plugins.path(),
+        "acme.fmt",
+        "permissions = [\"process:fake-fmt\"]\n[[formatters]]\nname = \"Fake Fmt\"\ncommand = \"fake-fmt\"\nargs = [\"${file}\"]\nlanguages = [\"rust\"]\n",
+    );
+    crate::workspace::TEST_PLUGINS_DIR.with(|d| *d.borrow_mut() = Some(plugins.path().to_path_buf()));
+    // The formatter: a project-local program (as npm installs them) that upper-cases its input.
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let bin = root.join("node_modules").join(".bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    if cfg!(windows) {
+        std::fs::write(
+            bin.join("fake-fmt.cmd"),
+            "@powershell -NoProfile -Command \"[Console]::Out.Write([Console]::In.ReadToEnd().ToUpper())\"\r\n",
+        )
+        .unwrap();
+    } else {
+        let script = bin.join("fake-fmt");
+        std::fs::write(&script, "#!/bin/sh\ntr a-z A-Z\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+    let file = root.join("main.rs");
+    std::fs::write(&file, "fn main() {}\n").unwrap();
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    wait_until(cx, |cx| cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Allow");
+    let lsp = ws.read_with(cx, |ws, _| ws.lsp_for_test());
+    wait_until(cx, |cx| lsp.read_with(cx, |l, _| l.formatter_for("rust").is_some()));
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_folder(root.clone(), window, cx)));
+    // After opening the folder, which reloads settings.
+    cx.update(|_, cx| {
+        let mut s = crate::theme::ActiveTheme::settings(&*cx).clone();
+        s.editor.format_on_save = true;
+        cx.set_global(SettingsState(s));
+    });
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(file.clone(), window, cx)));
+    cx.run_until_parked();
+    let editor = ws.read_with(cx, |ws, _| ws.active_editor_for_test().unwrap());
+    cx.update(|window, cx| window.focus(&editor.focus_handle(cx)));
+    cx.simulate_keystrokes("ctrl-end");
+    cx.simulate_input("// done\n");
+    cx.simulate_keystrokes("ctrl-s");
+    wait_until_for(cx, 30, |_| std::fs::read_to_string(&file).unwrap() == "FN MAIN() {}\n// DONE\n");
+    assert_eq!(text(&editor, cx), "FN MAIN() {}\n// DONE\n");
+    assert!(!editor.read_with(cx, |e, _| e.state.is_dirty()), "saved after formatting");
+}
+
+/// The real ESLint and Prettier plugins against a project with both installed:
+/// EMBER_TEST_JS_DEMO (a folder with eslint, prettier and vscode-langservers-extracted
+/// in node_modules, an eslint.config.js and index.js) and EMBER_TEST_PLUGINS_REPO.
+#[gpui::test]
+#[ignore]
+fn real_eslint_and_prettier_plugins(cx: &mut TestAppContext) {
+    let demo = std::path::PathBuf::from(std::env::var("EMBER_TEST_JS_DEMO").expect("set EMBER_TEST_JS_DEMO"));
+    let repo = std::path::PathBuf::from(std::env::var("EMBER_TEST_PLUGINS_REPO").expect("set EMBER_TEST_PLUGINS_REPO"));
+    init(cx);
+    crate::lsp::TEST_LAUNCHER.with(|t| *t.borrow_mut() = Some(crate::lsp::real_launcher()));
+    let plugins = tempfile::tempdir().unwrap();
+    for id in ["eslint", "prettier"] {
+        let dir = plugins.path().join(format!("ember.{id}"));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::copy(repo.join("plugins").join(id).join("plugin.toml"), dir.join("plugin.toml")).unwrap();
+    }
+    crate::workspace::TEST_PLUGINS_DIR.with(|d| *d.borrow_mut() = Some(plugins.path().to_path_buf()));
+    let file = demo.join("index.js");
+    std::fs::write(
+        &file,
+        "var unused = 1
+const  answer= {a:1,b:2}
+console.log( answer )
+",
+    )
+    .unwrap();
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    for _ in 0..2 {
+        wait_until(cx, |cx| cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Allow");
+    }
+    let lsp = ws.read_with(cx, |ws, _| ws.lsp_for_test());
+    wait_until(cx, |cx| lsp.read_with(cx, |l, _| l.formatter_for("javascript").is_some()));
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_folder(demo.clone(), window, cx)));
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(file.clone(), window, cx)));
+    cx.run_until_parked();
+    let editor = ws.read_with(cx, |ws, _| ws.active_editor_for_test().unwrap());
+
+    // ESLint's problems, from the project's config.
+    wait_until_for(cx, 60, |cx| {
+        let m: Vec<String> =
+            editor.read_with(cx, |e, _| e.diagnostics_for_test().iter().map(|d| d.message.clone()).collect());
+        m.iter().any(|m| m.contains("no-var")) && m.iter().any(|m| m.contains("no-unused-vars"))
+    });
+    eprintln!(
+        "diagnostics: {:?}",
+        editor.read_with(cx, |e, _| e.diagnostics_for_test().iter().map(|d| d.message.clone()).collect::<Vec<_>>())
+    );
+    // …and its fixes as code actions.
+    cx.update(|window, cx| window.focus(&editor.focus_handle(cx)));
+    cx.simulate_keystrokes("ctrl-home");
+    cx.update(|_, cx| lsp.update(cx, |l, cx| l.request_code_actions_for_test(editor.clone(), cx)));
+    wait_until_for(cx, 30, |cx| !lsp.read_with(cx, |l, _| l.code_action_titles_for_test()).is_empty());
+    let titles = lsp.read_with(cx, |l, _| l.code_action_titles_for_test());
+    eprintln!("code actions: {titles:?}");
+    assert!(titles.iter().any(|t| t.contains("no-var")), "{titles:?}");
+
+    // Prettier formats the document (Shift+Alt+F), once the code action list is closed.
+    cx.simulate_keystrokes("escape");
+    cx.update(|window, cx| window.focus(&editor.focus_handle(cx)));
+    cx.simulate_keystrokes("shift-alt-f");
+    wait_until_for(cx, 60, |cx| text(&editor, cx).contains("const answer = { a: 1, b: 2 };"));
+    eprintln!(
+        "formatted:
+{}",
+        text(&editor, cx)
+    );
+}
+
 #[gpui::test]
 fn language_server_features(cx: &mut TestAppContext) {
     init(cx);
@@ -1212,7 +1464,7 @@ fn settings_page_changes_apply_at_once(cx: &mut TestAppContext) {
     cx.update(|window, cx| window.focus(&ws.focus_handle(cx)));
     cx.simulate_keystrokes("ctrl-,");
     let page = ws.read_with(cx, |ws, _| ws.settings_page_for_test()).expect("settings tab is shown");
-    assert_eq!(page.read_with(cx, |p, cx| p.visible_for_test(cx)), 25);
+    assert_eq!(page.read_with(cx, |p, cx| p.visible_for_test(cx)), 26);
 
     // Search narrows the list (labels, descriptions and keys).
     cx.update(|_, cx| page.update(cx, |p, cx| p.set_search_for_test("minimap", cx)));
@@ -1282,7 +1534,7 @@ fn plugin_settings_appear_in_the_settings_page_and_restart_the_plugin(cx: &mut T
     cx.update(|window, cx| window.focus(&ws.focus_handle(cx)));
     cx.simulate_keystrokes("ctrl-,");
     let page = ws.read_with(cx, |ws, _| ws.settings_page_for_test()).expect("settings tab is shown");
-    assert_eq!(page.read_with(cx, |p, cx| p.visible_for_test(cx)), 25 + 3);
+    assert_eq!(page.read_with(cx, |p, cx| p.visible_for_test(cx)), 26 + 3);
     cx.update(|_, cx| page.update(cx, |p, cx| p.set_search_for_test("word count", cx)));
     assert_eq!(page.read_with(cx, |p, cx| p.visible_for_test(cx)), 3, "the plugin's name finds its settings");
 

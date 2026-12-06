@@ -36,6 +36,8 @@ pub enum BreakpointMark {
 }
 
 pub enum EditorEvent {
+    /// Save was asked for with format on save on: format, then `write_now`.
+    FormatAndSave,
     Saved(PathBuf),
     Error(String),
     /// The buffer's contents changed (typing, undo, replace…).
@@ -920,7 +922,22 @@ impl Editor {
     }
 
     fn save(&mut self, _: &Save, window: &mut Window, cx: &mut Context<Self>) {
+        // With format on save the workspace formats first, then calls `write_now`.
+        if cx.settings().editor.format_on_save && self.path.is_some() && !self.state.read_only && !self.saving {
+            cx.emit(EditorEvent::FormatAndSave);
+            return;
+        }
         self.save_now(window, cx);
+    }
+
+    /// Writes to the current path (no prompt; nothing for untitled buffers).
+    pub fn write_now(&mut self, cx: &mut Context<Self>) {
+        if let Some(path) = self.path.clone()
+            && !self.state.read_only
+            && !self.saving
+        {
+            self.write_to(path, cx);
+        }
     }
 
     /// Saves to the current path, or asks for one if the buffer is untitled.
