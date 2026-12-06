@@ -1,7 +1,9 @@
-// The Ember Code plugin API, version 0.1. Plugins are WebAssembly components
-// that import `host` and export `plugin`. They get no WASI: no files, network,
-// clock or environment except what `host` provides, and `host` checks the
-// permissions the user granted.
+// The Ember Code plugin API, version 0.2. Plugins are WebAssembly components
+// that import `host` (and, since 0.2, `integrations`) and export `plugin`.
+// They get no WASI: no files, network, clock or environment except what the
+// host provides, and the host checks the permissions the user granted.
+// The package version stays 0.1.0 so plugins built for API 0.1 keep linking;
+// 0.2 only adds the `integrations` interface.
 package ember:plugin@0.1.0;
 
 interface host {
