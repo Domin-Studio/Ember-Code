@@ -39,5 +39,14 @@ Not yet the full method: 5 runs instead of 10, and a 10 s idle instead of 60 s. 
 
 Caveats: "window created" is when Windows reports a main window handle, not the first painted frame (GPUI has no first-frame hook yet). The cold run's working set (107 MB) was higher; the cause (probably first-run shader compilation and font loading) has not been investigated. These numbers say nothing about VS Code until both editors are measured on this machine with the method above.
 
+## Binary size (release `ember.exe`, Windows, from CI)
+
+| Build | Size | What changed |
+|---|---|---|
+| Phase 1 editor (local build, 2026-12-06) | 10.2 MB | editor, explorer, palette, themes |
+| + 15 tree-sitter grammars ([#18](https://github.com/Domin-Studio/Ember-Code/pull/18), CI "Release build" job) | 30.9 MB | parser tables for Rust, Python, JS/TS/TSX, JSON, TOML, C, C++, C#, Java, Go, Bash, HTML, CSS, YAML |
+
+The grammars are now about two thirds of the binary; C#, C++ and TypeScript/TSX have the largest parser tables. Planned mitigation: ship less common grammars as optional packages through the plugin system (Phase 4), keeping a small built-in set.
+
 ## Early observation (not a benchmark)
 - 2026-12-06: a minimal GPUI window (debug build, Windows 11) used ~86 MB working set. This is the baseline for the framework itself, before Ember Code adds anything.
