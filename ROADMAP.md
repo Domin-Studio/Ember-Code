@@ -37,7 +37,8 @@ Each milestone ships as reviewed pull requests. Nothing is called "supported" un
 - ⏳ Project-wide replace, include/exclude globs
 - ✅ tree-sitter highlighting with incremental parsing: Rust, Python, JS/JSX, TS/TSX, JSON, TOML, C, C++, C#, Java, Go, Shell, HTML, CSS, YAML
 - ⏳ More grammars (Markdown, PHP, Lua, SQL, Ruby…), language injections (e.g. CSS/JS inside HTML)
-- ⏳ LSP client: completion, hover, go-to-definition, references, rename, diagnostics, formatting
+- ✅ LSP client: diagnostics (underlines + status-bar counts), hover, go to definition (F12 / Ctrl+Click), completion (Ctrl+Space + trigger characters), format document; servers found on PATH (rust-analyzer, typescript-language-server, pyright, gopls, clangd, vscode-*-language-server)
+- ⏳ LSP: references, rename, code actions, signature help, incremental sync, per-language server settings
 - ⏳ DAP debugger: breakpoints, stepping, variables, watch, call stack
 - ⏳ Task runner
 

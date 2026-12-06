@@ -8,6 +8,7 @@ mod explorer;
 mod find;
 mod git;
 mod input;
+mod lsp;
 mod palette;
 mod search;
 mod terminal;

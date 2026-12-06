@@ -43,3 +43,9 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
   gutter markers for lines changed since the last commit, *Switch Branch*, *Fetch*, *Pull*
   (fast-forward only) and *Push*. Git never prompts in a hidden window: missing credentials fail
   with an error.
+- Language servers (`ember-lsp`): uses servers already installed on PATH (rust-analyzer,
+  typescript-language-server, pyright, gopls, clangd, vscode-json/css/html-language-server; nothing
+  is downloaded). Diagnostics as underlines with counts in the status bar, hover (with diagnostic
+  messages), Go to Definition (`F12`, `Ctrl+Click`), completion (`Ctrl+Space` and trigger characters,
+  fuzzy filtering, snippets inserted as plain text) and Format Document (`Shift+Alt+F`). UTF-8
+  positions are negotiated when the server supports them; full-document sync.

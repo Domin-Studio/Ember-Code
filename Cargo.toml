@@ -24,6 +24,7 @@ ember-syntax = { path = "crates/ember-syntax" }
 ember-search = { path = "crates/ember-search" }
 ember-terminal = { path = "crates/ember-terminal" }
 ember-git = { path = "crates/ember-git" }
+ember-lsp = { path = "crates/ember-lsp" }
 ropey = "1.6"
 serde = { version = "1", features = ["derive"] }
 toml = "1"

@@ -504,3 +504,122 @@ fn git_status_markers_and_commit(cx: &mut TestAppContext) {
     let entries = model.read_with(cx, |g, _| g.status.as_ref().map(|s| s.entries.len()));
     assert_eq!(entries, Some(0));
 }
+
+/// Pumps the executor until `done` holds (real threads deliver LSP replies).
+fn wait_until(cx: &mut VisualTestContext, mut done: impl FnMut(&mut VisualTestContext) -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        cx.run_until_parked();
+        if done(cx) {
+            return;
+        }
+        assert!(std::time::Instant::now() < deadline, "timed out");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// An in-process language server speaking real JSON-RPC over OS pipes.
+fn fake_language_server() -> crate::lsp::Launcher {
+    use ember_lsp::serde_json::{Value, json};
+    std::sync::Arc::new(|_config, _root, on_event| {
+        let (client_read, server_write) = std::io::pipe()?;
+        let (server_read, client_write) = std::io::pipe()?;
+        std::thread::spawn(move || {
+            let mut reader = std::io::BufReader::new(server_read);
+            let mut out = server_write;
+            while let Ok(Some(msg)) = ember_lsp::read_message(&mut reader) {
+                let id = msg.get("id").cloned();
+                let reply = |result: Value| json!({"jsonrpc": "2.0", "id": id, "result": result});
+                let uri = msg["params"]["textDocument"]["uri"].clone();
+                let send = |out: &mut std::io::PipeWriter, v: Value| ember_lsp::write_message(out, &v).unwrap();
+                match msg["method"].as_str().unwrap_or("") {
+                    "initialize" => send(
+                        &mut out,
+                        reply(json!({"capabilities": {
+                            "positionEncoding": "utf-16",
+                            "hoverProvider": true,
+                            "definitionProvider": true,
+                            "documentFormattingProvider": true,
+                            "completionProvider": {"triggerCharacters": ["."]}
+                        }})),
+                    ),
+                    "textDocument/didOpen" => send(
+                        &mut out,
+                        json!({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics",
+                        "params": {"uri": uri, "diagnostics": [{"range": {"start": {"line": 0, "character": 3}, "end": {"line": 0, "character": 7}},
+                        "severity": 1, "message": "unused function"}]}}),
+                    ),
+                    "textDocument/hover" => send(
+                        &mut out,
+                        reply(json!({"contents": {"kind": "markdown", "value": "```rust\nfn main()\n```"}})),
+                    ),
+                    "textDocument/definition" => send(
+                        &mut out,
+                        reply(json!({"uri": uri,
+                        "range": {"start": {"line": 1, "character": 3}, "end": {"line": 1, "character": 9}}})),
+                    ),
+                    "textDocument/completion" => send(
+                        &mut out,
+                        reply(json!([
+                            {"label": "println!", "insertText": "println!(\"$1\")", "insertTextFormat": 2},
+                            {"label": "print", "detail": "fn print()"}
+                        ])),
+                    ),
+                    "textDocument/formatting" => send(
+                        &mut out,
+                        reply(
+                            json!([{"range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}}, "newText": "// formatted\n"}]),
+                        ),
+                    ),
+                    "shutdown" => send(&mut out, reply(Value::Null)),
+                    _ => {}
+                }
+            }
+        });
+        Ok(ember_lsp::Client::connect(client_read, client_write, Default::default(), on_event))
+    })
+}
+
+#[gpui::test]
+fn language_server_features(cx: &mut TestAppContext) {
+    init(cx);
+    crate::lsp::TEST_LAUNCHER.with(|t| *t.borrow_mut() = Some(fake_language_server()));
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("main.rs");
+    std::fs::write(&file, "fn main() {}\nfn helper() {}\n").unwrap();
+    let root = dir.path().to_path_buf();
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_folder(root.clone(), window, cx)));
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(file.clone(), window, cx)));
+    cx.run_until_parked();
+    let editor = ws.read_with(cx, |ws, _| ws.active_editor_for_test().unwrap());
+
+    // Diagnostics arrive after didOpen and land on the right chars.
+    wait_until(cx, |cx| !editor.read_with(cx, |e, _| e.diagnostics_for_test().is_empty()));
+    let d = editor.read_with(cx, |e, _| e.diagnostics_for_test()[0].clone());
+    assert_eq!((d.range, d.severity, d.message.as_str()), (3..7, crate::editor::Severity::Error, "unused function"));
+
+    // Hover combines the diagnostic and the server's text (code fences removed).
+    cx.update(|_, cx| editor.update(cx, |_, cx| cx.emit(crate::editor::EditorEvent::Hover(4))));
+    wait_until(cx, |cx| editor.read_with(cx, |e, _| e.hover_text_for_test().is_some_and(|t| t.contains("fn main()"))));
+    let hover = editor.read_with(cx, |e, _| e.hover_text_for_test().unwrap());
+    assert_eq!(hover, "unused function\n\nfn main()");
+
+    // F12 jumps to the definition the server returns.
+    cx.update(|window, cx| window.focus(&editor.focus_handle(cx)));
+    cx.simulate_keystrokes("f12");
+    wait_until(cx, |cx| selection(&editor, cx) == (16..22));
+
+    // Typing a trigger character opens completions; filtering and accepting work.
+    cx.simulate_keystrokes("ctrl-end");
+    cx.simulate_input("x.");
+    wait_until(cx, |cx| !editor.read_with(cx, |e, _| e.completion_labels_for_test().is_empty()));
+    cx.simulate_input("prin");
+    assert_eq!(editor.read_with(cx, |e, _| e.completion_labels_for_test()), ["print", "println!"]);
+    cx.simulate_keystrokes("down enter");
+    assert!(text(&editor, cx).ends_with("x.println!(\"\")"), "{}", text(&editor, cx));
+
+    // Format applies the server's edits.
+    cx.simulate_keystrokes("shift-alt-f");
+    wait_until(cx, |cx| text(&editor, cx).starts_with("// formatted\n"));
+}

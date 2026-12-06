@@ -6,6 +6,7 @@ use crate::editor::{Editor, EditorEvent};
 use crate::explorer::{Explorer, ExplorerEvent};
 use crate::find::{FindBar, FindEvent};
 use crate::git::{GitEvent, GitModel, SourceControlEvent, SourceControlPanel};
+use crate::lsp::{LspEvent, LspStore};
 use crate::palette::{Palette, PaletteEvent, PaletteMode};
 use crate::search::{SearchEvent, SearchPanel};
 use crate::terminal::{TerminalPanel, TerminalPanelEvent};
@@ -40,6 +41,9 @@ pub struct Workspace {
     search: Entity<SearchPanel>,
     git: Entity<GitModel>,
     scm: Entity<SourceControlPanel>,
+    lsp: Entity<LspStore>,
+    /// A language-server location to select once its file has loaded.
+    pending_lsp_reveal: Option<(PathBuf, ember_lsp::lsp_types::Range, ember_lsp::Encoding)>,
     /// HEAD commit the open editors' change markers were computed against.
     diff_head: Option<String>,
     sidebar_view: SidebarView,
@@ -101,6 +105,12 @@ impl Workspace {
         let scm_sub = cx.subscribe_in(&scm, window, |this, _, ev: &SourceControlEvent, window, cx| match ev {
             SourceControlEvent::Open(path) => this.open_file(path.clone(), window, cx),
         });
+        let lsp = cx.new(|_| LspStore::new());
+        let lsp_sub = cx.subscribe_in(&lsp, window, |this, _, ev: &LspEvent, window, cx| match ev {
+            LspEvent::Notice(msg, is_error) => this.notify(msg.clone(), *is_error, cx),
+            LspEvent::Open { path, range, encoding } => this.open_file_lsp(path.clone(), *range, *encoding, window, cx),
+        });
+        let lsp_changed = cx.observe(&lsp, |_, _, cx| cx.notify());
         let updates = cx.new(Updates::new);
         let updates_notice =
             cx.subscribe(&updates, |this, _, n: &UpdatesNotice, cx| this.notify(n.message.clone(), n.is_error, cx));
@@ -111,6 +121,8 @@ impl Workspace {
             search,
             git,
             scm,
+            lsp,
+            pending_lsp_reveal: None,
             diff_head: None,
             sidebar_view: SidebarView::Explorer,
             pending_reveal: None,
@@ -132,7 +144,17 @@ impl Workspace {
             terminal_height: 260.,
             resizing_terminal: false,
             focus_handle: cx.focus_handle(),
-            _subscriptions: vec![sub, search_sub, git_notice, git_changed, scm_sub, updates_notice, updates_changed],
+            _subscriptions: vec![
+                sub,
+                search_sub,
+                git_notice,
+                git_changed,
+                scm_sub,
+                lsp_sub,
+                lsp_changed,
+                updates_notice,
+                updates_changed,
+            ],
         }
     }
 
@@ -178,7 +200,8 @@ impl Workspace {
         self.index_files(cx);
         self.watch_root(cx);
         let folder = self.root.as_ref().map(|r| r.path.clone());
-        self.git.update(cx, |g, cx| g.open(folder, cx));
+        self.git.update(cx, |g, cx| g.open(folder.clone(), cx));
+        self.lsp.update(cx, |l, cx| l.set_root(folder, cx));
         if let Some((panel, _)) = &self.terminal {
             let cwd = self.root.as_ref().map(|r| r.path.clone());
             panel.update(cx, |p, _| p.set_cwd(cwd));
@@ -273,6 +296,31 @@ impl Workspace {
         }
     }
 
+    /// Opens `path` and selects a range given in language-server positions.
+    fn open_file_lsp(
+        &mut self,
+        path: PathBuf,
+        range: ember_lsp::lsp_types::Range,
+        encoding: ember_lsp::Encoding,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.editors.iter().find(|e| e.read(cx).path() == Some(path.as_path())).cloned() {
+            Some(editor) => Self::reveal_lsp(&editor, range, encoding, cx),
+            None => self.pending_lsp_reveal = Some((path.clone(), range, encoding)),
+        }
+        self.open_file(path, window, cx);
+    }
+
+    fn reveal_lsp(editor: &Entity<Editor>, range: ember_lsp::lsp_types::Range, enc: ember_lsp::Encoding, cx: &mut App) {
+        editor.update(cx, |e, cx| {
+            let rope = e.state.buffer.rope().clone();
+            let r = ember_lsp::position_to_char(&rope, range.start, enc)
+                ..ember_lsp::position_to_char(&rope, range.end, enc);
+            e.reveal_range(r, cx);
+        });
+    }
+
     fn reveal_in(editor: &Entity<Editor>, line: usize, columns: std::ops::Range<usize>, cx: &mut App) {
         editor.update(cx, |e, cx| {
             let b = &e.state.buffer;
@@ -297,7 +345,11 @@ impl Workspace {
                 }
             }
             EditorEvent::Error(msg) => this.notify(msg.clone(), true, cx),
-            EditorEvent::Edited => {}
+            EditorEvent::Edited
+            | EditorEvent::Hover(_)
+            | EditorEvent::GoToDefinition(_)
+            | EditorEvent::Complete(_)
+            | EditorEvent::Format => {}
         }));
         let opened = editor.read(cx).path().map(Path::to_path_buf);
         if let (Some((p, line, cols)), Some(path)) = (self.pending_reveal.take(), &opened) {
@@ -308,6 +360,14 @@ impl Workspace {
             }
         }
         self.load_diff_base(&editor, cx);
+        self.lsp.update(cx, |l, cx| l.open_editor(&editor, cx));
+        if let (Some((p, range, enc)), Some(path)) = (self.pending_lsp_reveal.take(), &opened) {
+            if &p == path {
+                Self::reveal_lsp(&editor, range, enc, cx);
+            } else {
+                self.pending_lsp_reveal = Some((p, range, enc));
+            }
+        }
         self.editors.push(editor);
         let ix = self.editors.len() - 1;
         self.activate(ix, window, cx);
@@ -721,7 +781,10 @@ impl Workspace {
         if ix >= self.editors.len() {
             return;
         }
-        self.editors.remove(ix);
+        let removed = self.editors.remove(ix);
+        if let Some(path) = removed.read(cx).path().map(Path::to_path_buf) {
+            self.lsp.update(cx, |l, cx| l.close_editor(&path, cx));
+        }
         if self.editors.is_empty() {
             self.active = 0;
             self.find_visible = false;
@@ -1287,9 +1350,32 @@ impl Workspace {
                                 this.on_git_switch_branch(&GitSwitchBranch, window, cx)
                             }))
                     }))
+                    .children(self.lsp_item(cx))
                     .children(self.update_item(cx)),
             )
             .child(div().flex().items_center().children(right))
+    }
+
+    /// Status-bar entry for diagnostics counts and language-server progress.
+    fn lsp_item(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let ui = cx.theme().ui.clone();
+        let lsp = self.lsp.read(cx);
+        let (errors, warnings) = lsp.diagnostic_counts();
+        let status = lsp.status();
+        if errors == 0 && warnings == 0 && status.is_none() {
+            return None;
+        }
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .when(errors > 0, |d| d.child(div().text_color(c(ui.error)).child(format!("⊗ {errors}"))))
+                .when(warnings > 0, |d| d.child(div().text_color(c(ui.warning)).child(format!("⚠ {warnings}"))))
+                .when_some(status, |d, s| d.child(s))
+                .into_any_element(),
+        )
     }
 
     /// Status-bar entry for an available / downloading / ready update.

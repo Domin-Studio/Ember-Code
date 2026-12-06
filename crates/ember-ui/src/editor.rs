@@ -17,11 +17,22 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+mod lsp;
+pub use lsp::{
+    CompletionAccept, CompletionDismiss, CompletionEntry, CompletionNext, CompletionPrev, DiagnosticMark,
+    FormatDocument, GoToDefinition, Severity, TriggerCompletion, strip_snippet,
+};
+
 pub enum EditorEvent {
     Saved(PathBuf),
     Error(String),
     /// The buffer's contents changed (typing, undo, replace…).
     Edited,
+    /// Language features requested at a char offset.
+    Hover(usize),
+    GoToDefinition(usize),
+    Complete(usize),
+    Format,
 }
 
 impl EventEmitter<EditorEvent> for Editor {}
@@ -55,6 +66,13 @@ pub struct Editor {
     /// computed for a given buffer version.
     diff_base: Option<std::sync::Arc<String>>,
     hunks: Option<(u64, Vec<ember_git::Hunk>)>,
+    diagnostics: Vec<DiagnosticMark>,
+    hover: Option<lsp::Hover>,
+    hover_pos: Option<usize>,
+    hover_task: Option<Task<()>>,
+    completion: Option<lsp::CompletionMenu>,
+    /// Characters after which the language server wants to offer completions.
+    completion_triggers: Vec<String>,
 }
 
 /// Half-period of the cursor blink.
@@ -137,7 +155,17 @@ impl Editor {
             syntax_version: last_version,
             diff_base: None,
             hunks: None,
+            diagnostics: Vec::new(),
+            hover: None,
+            hover_pos: None,
+            hover_task: None,
+            completion: None,
+            completion_triggers: Vec::new(),
         }
+    }
+
+    pub fn set_completion_triggers(&mut self, triggers: Vec<String>) {
+        self.completion_triggers = triggers;
     }
 
     /// The committed text to compare against (None: not tracked by Git).
@@ -300,6 +328,10 @@ impl Editor {
         self.autoscroll = true;
         self.marked_range = None;
         self.restart_blink(cx);
+        self.refilter_completions();
+        if self.hover.is_some() {
+            self.hover = None;
+        }
         self.emit_if_edited(cx);
         cx.notify();
     }
@@ -336,7 +368,16 @@ impl Editor {
 
     fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus_handle);
+        self.hide_hover(cx);
+        self.completion = None;
         let Some(pos) = self.offset_for_point(ev.position) else { return };
+        if ev.modifiers.control && ev.click_count == 1 {
+            // Ctrl+Click: go to definition.
+            self.state.click(pos, false);
+            self.changed(cx);
+            cx.emit(EditorEvent::GoToDefinition(pos));
+            return;
+        }
         match ev.click_count {
             2 => self.state.select_word_at(pos),
             3.. => {
@@ -351,6 +392,9 @@ impl Editor {
     }
 
     fn on_mouse_move(&mut self, ev: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.selecting && ev.pressed_button.is_none() {
+            self.track_hover(ev, cx);
+        }
         if self.selecting
             && ev.pressed_button == Some(MouseButton::Left)
             && let Some(pos) = self.offset_for_point(ev.position)
@@ -568,9 +612,23 @@ impl Focusable for Editor {
 
 impl Render for Editor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut key_context = gpui::KeyContext::new_with_defaults();
+        key_context.add("Editor");
+        if self.completion_visible() {
+            key_context.add("showing_completions");
+        }
+        let popups = self.render_popups(cx);
         div()
             .id("editor")
-            .key_context("Editor")
+            .key_context(key_context)
+            .on_action(cx.listener(Self::go_to_definition))
+            .on_action(cx.listener(Self::format_document))
+            .on_action(cx.listener(Self::trigger_completion))
+            .on_action(cx.listener(Self::completion_next))
+            .on_action(cx.listener(Self::completion_prev))
+            .on_action(cx.listener(Self::completion_accept))
+            .on_action(cx.listener(Self::completion_dismiss))
+            .children(popups)
             .track_focus(&self.focus_handle)
             .size_full()
             .cursor(CursorStyle::IBeam)
@@ -666,6 +724,9 @@ impl EntityInputHandler for Editor {
         }
         self.state.insert_text(text);
         self.changed(cx);
+        if !self.completion_visible() && self.completion_triggers.iter().any(|t| t == text) {
+            cx.emit(EditorEvent::Complete(self.state.selections().primary().head));
+        }
     }
 
     fn replace_and_mark_text_in_range(
@@ -804,6 +865,7 @@ pub struct Prepaint {
     background: PaintQuad,
     current_line: Option<PaintQuad>,
     markers: Vec<PaintQuad>,
+    squiggles: Vec<PaintQuad>,
     matches: Vec<PaintQuad>,
     selections: Vec<PaintQuad>,
     marked: Option<PaintQuad>,
@@ -880,6 +942,7 @@ impl Element for EditorElement {
         };
 
         let (added, modified, deleted) = (theme.ui.success, theme.ui.warning, theme.ui.error);
+        let (diag_error, diag_warning, diag_info) = (theme.ui.error, theme.ui.warning, theme.ui.info);
         self.editor.update(cx, |ed, _| {
             ed.sync_syntax();
             ed.sync_hunks();
@@ -1034,6 +1097,31 @@ impl Element for EditorElement {
                 }
             }
 
+            // Diagnostics: a thick underline under the affected text.
+            let mut squiggles = Vec::new();
+            for d in &ed.diagnostics {
+                let color = match d.severity {
+                    Severity::Error => diag_error,
+                    Severity::Warning => diag_warning,
+                    Severity::Info => diag_info,
+                };
+                let end = d.range.end.max(d.range.start + 1).min(buffer.len_chars().max(d.range.start));
+                let (sl, sc) = buffer.line_col(d.range.start);
+                let (el, ec) = buffer.line_col(end);
+                for dl in lines.iter().filter(|dl| dl.line >= sl && dl.line <= el) {
+                    let x1 = if dl.line == sl { dl.x_for_col(sc) } else { px(0.) };
+                    let mut x2 = if dl.line == el { dl.x_for_col(ec) } else { dl.shaped.width };
+                    if x2 <= x1 {
+                        x2 = x1 + char_w; // zero-width (e.g. at end of line): mark one cell
+                    }
+                    let y = row_y(dl.line) + line_height - px(2.);
+                    squiggles.push(fill(
+                        Bounds::from_corners(point(text_x + x1, y), point(text_x + x2, y + px(1.5))),
+                        c(color),
+                    ));
+                }
+            }
+
             let mut selections = Vec::new();
             let mut cursors = Vec::new();
             for sel in ed.state.selections().iter() {
@@ -1094,6 +1182,7 @@ impl Element for EditorElement {
                 background: fill(bounds, c(colors.background)),
                 current_line,
                 markers,
+                squiggles,
                 matches,
                 selections,
                 marked,
@@ -1133,6 +1222,9 @@ impl Element for EditorElement {
             }
             for (line, origin) in &p.text {
                 line.paint(*origin, lh, window, cx).ok();
+            }
+            for q in p.squiggles.drain(..) {
+                window.paint_quad(q);
             }
             if let Some(q) = p.marked.take() {
                 window.paint_quad(q);

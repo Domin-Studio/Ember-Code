@@ -67,6 +67,14 @@ Inside the terminal, `Ctrl+W`, `Ctrl+B`, `Ctrl+N`, `Ctrl+O`, `Ctrl+F`, `Ctrl+H`,
 | Switch branch | click the branch in the status bar, or *Git: Switch Branch…* in the palette |
 | Fetch / Pull / Push | *Git: Fetch*, *Git: Pull*, *Git: Push* in the palette |
 
+## Language features (needs a language server)
+| Action | Keys |
+|---|---|
+| Go to definition | `F12` or `Ctrl+Click` |
+| Show suggestions | `Ctrl+Space` (also after `.` and other trigger characters); `↑`/`↓`, `Enter`/`Tab` to accept, `Esc` to close |
+| Format document | `Shift+Alt+F` |
+| Hover information | rest the mouse on a symbol or an underlined problem |
+
 ## Selection & cursors
 | Action | Keys |
 |---|---|
