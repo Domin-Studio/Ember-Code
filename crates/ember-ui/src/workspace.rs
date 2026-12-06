@@ -1137,6 +1137,16 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Turns soft wrapping on or off in every editor and remembers the choice.
+    fn on_toggle_word_wrap(&mut self, _: &ToggleWordWrap, _: &mut Window, cx: &mut Context<Self>) {
+        let on = !cx.settings().editor.word_wrap;
+        cx.update_global::<SettingsState, _>(|s, _| s.0.editor.word_wrap = on);
+        if let Some(path) = crate::user_settings_path() {
+            let _ = ember_settings::set_value(&path, &["editor", "word_wrap"], on);
+        }
+        cx.refresh_windows();
+    }
+
     /// Shows or hides the minimap in every editor and remembers the choice.
     fn on_toggle_minimap(&mut self, _: &ToggleMinimap, _: &mut Window, cx: &mut Context<Self>) {
         let on = !cx.settings().editor.minimap;
@@ -1895,6 +1905,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_prev_tab))
             .on_action(cx.listener(Self::on_toggle_sidebar))
             .on_action(cx.listener(Self::on_toggle_minimap))
+            .on_action(cx.listener(Self::on_toggle_word_wrap))
             .on_action(cx.listener(Self::on_show_explorer))
             .on_action(cx.listener(Self::on_command_palette))
             .on_action(cx.listener(Self::on_quick_open))

@@ -8,6 +8,7 @@
 "cmd.go_to_file" = "Gehe zu Datei…"
 "cmd.toggle_sidebar" = "Ansicht: Seitenleiste ein/aus"
 "cmd.toggle_minimap" = "Ansicht: Minimap ein/aus"
+"cmd.toggle_word_wrap" = "Ansicht: Zeilenumbruch ein/aus"
 "cmd.explorer" = "Ansicht: Explorer"
 "cmd.next_editor" = "Ansicht: Nächster Editor"
 "cmd.prev_editor" = "Ansicht: Vorheriger Editor"

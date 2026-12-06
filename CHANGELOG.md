@@ -11,6 +11,10 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 - Editor: indent guides, matching-bracket highlight, occurrence highlight for the word or selection
   under the cursor (`editor.occurrence_highlight`), rounded selections, and a smooth caret that
   glides on cursor moves but never while typing (`editor.smooth_caret`).
+- Word wrap (`editor.word_wrap`, *View: Toggle Word Wrap*, `Alt+Z`): long lines wrap at the window edge,
+  after a blank where possible; continuation rows keep the line's indentation; Up/Down, clicks,
+  selections, search and problem highlights follow the visual rows. Only edited lines are re-wrapped
+  (~0.1 ms per keystroke on a 4 MB file); files over 4 MB don't wrap.
 - Minimap (`editor.minimap`, on by default; *View: Toggle Minimap*): the file in miniature with syntax
   colours beside the scrollbar, scrolling in proportion for long files; click or drag the slider to
   move. Its blocks are cached per text version, so idle repaints (cursor blink) don't recompute them.

@@ -46,6 +46,9 @@ pub struct Buffer {
     version: u64,
     /// Edits since the last [`Buffer::take_edits`], when tracking is on.
     edit_log: Option<Vec<ByteEdit>>,
+    /// Lines untouched at the start and at the end of the text since the last
+    /// [`Buffer::take_line_changes`] (None: no edits since then).
+    line_changes: Option<(usize, usize)>,
 }
 
 impl Buffer {
@@ -64,12 +67,19 @@ impl Buffer {
         } else {
             Rope::from_str(text)
         };
-        Self { rope, line_ending, version: 0, edit_log: None }
+        Self { rope, line_ending, version: 0, edit_log: None, line_changes: None }
     }
 
     /// Starts (or stops) recording [`ByteEdit`]s for an incremental parser.
     pub fn set_track_edits(&mut self, on: bool) {
         self.edit_log = on.then(Vec::new);
+    }
+
+    /// How many lines at the start and at the end of the text are unchanged
+    /// since the last call (None: nothing was edited). Lets views that keep
+    /// per-line data (like soft wrap) redo only the edited lines.
+    pub fn take_line_changes(&mut self) -> Option<(usize, usize)> {
+        self.line_changes.take()
     }
 
     /// Edits applied since the last call, in application order.
@@ -190,6 +200,17 @@ impl Buffer {
             if let Some(log) = &mut self.edit_log {
                 log.extend(edits);
             }
+        }
+        if let (Some(start), Some(end)) =
+            (tx.edits().iter().map(|e| e.range.start).min(), tx.edits().iter().map(|e| e.range.end).max())
+        {
+            // Lines after the last edit keep their distance from the end.
+            let head = self.rope.char_to_line(start);
+            let tail = self.rope.len_lines() - 1 - self.rope.char_to_line(end);
+            self.line_changes = Some(match self.line_changes {
+                Some((h, t)) => (h.min(head), t.min(tail)),
+                None => (head, tail),
+            });
         }
         let inverse = tx.apply(&mut self.rope);
         if !tx.is_empty() {

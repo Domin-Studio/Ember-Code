@@ -8,6 +8,7 @@
 "cmd.go_to_file" = "Přejít na soubor…"
 "cmd.toggle_sidebar" = "Zobrazení: Zobrazit/skrýt postranní panel"
 "cmd.toggle_minimap" = "Zobrazení: Zobrazit/skrýt minimapu"
+"cmd.toggle_word_wrap" = "Zobrazení: Přepnout zalamování řádků"
 "cmd.explorer" = "Zobrazení: Průzkumník"
 "cmd.next_editor" = "Zobrazení: Další editor"
 "cmd.prev_editor" = "Zobrazení: Předchozí editor"

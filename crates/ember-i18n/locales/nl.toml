@@ -8,6 +8,7 @@
 "cmd.go_to_file" = "Ga naar bestand…"
 "cmd.toggle_sidebar" = "Beeld: Zijbalk weergeven/verbergen"
 "cmd.toggle_minimap" = "Beeld: Minimap weergeven/verbergen"
+"cmd.toggle_word_wrap" = "Beeld: Regelterugloop in-/uitschakelen"
 "cmd.explorer" = "Beeld: Verkenner"
 "cmd.next_editor" = "Beeld: Volgende editor"
 "cmd.prev_editor" = "Beeld: Vorige editor"

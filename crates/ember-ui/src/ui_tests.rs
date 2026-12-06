@@ -84,6 +84,47 @@ fn minimap_follows_the_setting(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn word_wrap_splits_long_lines_into_rows(cx: &mut TestAppContext) {
+    use gpui::Modifiers;
+    let word = "word ".repeat(200);
+    let (editor, cx) = editor_window(&format!("short\n{word}\nend"), cx);
+    cx.run_until_parked();
+    let rows = editor.read_with(cx, |e, _| e.rows_for_test());
+    assert_eq!(rows.iter().filter(|r| r.0 == 1).count(), 1, "no wrapping by default");
+
+    cx.update(|_, cx| {
+        gpui::BorrowAppContext::update_global::<SettingsState, _>(cx, |s, _| s.0.editor.word_wrap = true)
+    });
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let rows = editor.read_with(cx, |e, _| e.rows_for_test());
+    let long: Vec<_> = rows.iter().filter(|r| r.0 == 1).collect();
+    assert!(long.len() > 3, "the long line wraps: {long:?}");
+    for pair in long.windows(2) {
+        assert_eq!(pair[0].2, pair[1].1, "rows continue where the previous one ended");
+        assert_eq!(pair[0].2 % 5, 0, "breaks fall after a blank (between words)");
+    }
+
+    // Down from "short" lands on the first row of the long line, then the second row.
+    cx.simulate_keystrokes("ctrl-home end down");
+    let head = editor.read_with(cx, |e, _| e.state.selections().primary().head);
+    assert_eq!(head, 6 + 5, "same column on the next visual row");
+    cx.simulate_keystrokes("down");
+    let head = editor.read_with(cx, |e, _| e.state.selections().primary().head);
+    assert_eq!(head, 6 + long[1].1 + 5, "moved one visual row, not to the next line");
+
+    // Clicking a wrapped row puts the cursor on that row.
+    cx.run_until_parked();
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let target = 6 + long[2].1 + 2;
+    let p = editor.read_with(cx, |e, _| e.point_for_test(target)).expect("third row visible");
+    cx.simulate_click(p, Modifiers::none());
+    let head = editor.read_with(cx, |e, _| e.state.selections().primary().head);
+    assert_eq!(head, target);
+}
+
+#[gpui::test]
 fn ctrl_d_renames_all_occurrences(cx: &mut TestAppContext) {
     let (editor, cx) = editor_window("let name = 1;\nprint(name);", cx);
     cx.simulate_keystrokes("right right right right right ctrl-d ctrl-d");

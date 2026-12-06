@@ -22,6 +22,7 @@ cursor_blink = true
 smooth_caret = true       # glide the caret when it moves (typing never animates)
 occurrence_highlight = true   # highlight the word / selection under the cursor elsewhere in view
 minimap = true             # code overview beside the scrollbar (View: Toggle Minimap)
+word_wrap = false          # soft-wrap long lines at the window edge (Alt+Z); files over 4 MB never wrap
 
 [workbench]
 language = "auto"          # follows the Windows/macOS/Linux display language; or "en", "pl", "de", "fr", "es", "it", "pt-BR", "nl", "cs", "uk", "ru", "tr", "ja", "ko", "zh-CN"

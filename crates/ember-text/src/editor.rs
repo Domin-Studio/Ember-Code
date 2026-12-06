@@ -2,6 +2,7 @@
 //! every editing command expressed as a transaction. The UI only maps input
 //! events to these methods and renders the result.
 
+use crate::wrap::WrapMap;
 use crate::{
     buffer::Buffer,
     history::{EditKind, History},
@@ -35,6 +36,10 @@ pub struct EditorState {
     pub insert_spaces: bool,
     /// Version of the buffer when last saved, for dirty tracking.
     saved_version: u64,
+    /// Soft wrap width in columns (None: no wrapping) and the row map for it,
+    /// rebuilt lazily when the text, width or tab size changes.
+    wrap_cols: Option<usize>,
+    wrap: Option<WrapMap>,
 }
 
 impl Default for EditorState {
@@ -82,7 +87,122 @@ impl EditorState {
             tab_size: 4,
             insert_spaces: true,
             saved_version,
+            wrap_cols: None,
+            wrap: None,
         }
+    }
+
+    // ------------------------------------------------------------ soft wrap
+
+    /// Turns soft wrapping on at `cols` columns, or off with None.
+    pub fn set_wrap_width(&mut self, cols: Option<usize>) {
+        let cols = cols.map(|c| c.max(8));
+        if self.wrap_cols != cols {
+            self.wrap_cols = cols;
+            self.wrap = None;
+        }
+    }
+
+    pub fn wrap_width(&self) -> Option<usize> {
+        self.wrap_cols
+    }
+
+    /// Brings the row map up to date with the text (call before using the
+    /// row functions below after an edit).
+    pub fn sync_wrap(&mut self) {
+        // Always consumed, so the next update only covers later edits.
+        let changes = self.buffer.take_line_changes();
+        let Some(cols) = self.wrap_cols else {
+            self.wrap = None;
+            return;
+        };
+        match &mut self.wrap {
+            Some(w) if w.cols == cols && w.tab == self.tab_size => match changes {
+                Some((head, tail)) => w.update(&self.buffer, head, tail),
+                None => w.version = self.buffer.version(),
+            },
+            _ => self.wrap = Some(WrapMap::new(&self.buffer, cols, self.tab_size)),
+        }
+    }
+
+    /// Number of visual rows (lines, when not wrapping).
+    pub fn visual_rows(&self) -> usize {
+        self.wrap.as_ref().map_or(self.buffer.len_lines(), |w| w.rows())
+    }
+
+    pub fn first_row_of_line(&self, line: usize) -> usize {
+        self.wrap.as_ref().map_or(line, |w| w.first_row(line))
+    }
+
+    /// Line, and row within that line, of a visual row.
+    pub fn row_to_line(&self, row: usize) -> (usize, usize) {
+        match &self.wrap {
+            Some(w) => w.row_to_line(row),
+            None => (row.min(self.buffer.len_lines().saturating_sub(1)), 0),
+        }
+    }
+
+    /// Char columns where the rows of `line` after the first start.
+    pub fn row_breaks(&self, line: usize) -> &[usize] {
+        self.wrap.as_ref().map_or(&[], |w| w.breaks(line))
+    }
+
+    /// Visual row of a char position.
+    pub fn visual_row_of(&self, pos: usize) -> usize {
+        let (line, col) = self.buffer.line_col(pos);
+        match &self.wrap {
+            Some(w) => w.first_row(line) + w.segment_of(line, col),
+            None => line,
+        }
+    }
+
+    /// Display column (tabs expanded) at each char column of a line.
+    fn display_cols(&self, line: usize) -> Vec<usize> {
+        let tab = self.tab_size.max(1);
+        let mut out = Vec::with_capacity(self.buffer.line_len(line) + 1);
+        let mut d = 0;
+        out.push(0);
+        for ch in self.buffer.line(line).chars().take(self.buffer.line_len(line)) {
+            d += if ch == '\t' { tab - d % tab } else { 1 };
+            out.push(d);
+        }
+        out
+    }
+
+    /// Up/Down by visual rows: the goal is the display column within the row.
+    fn vertical_wrapped(&self, w: &WrapMap, sel: &Selection, rows: isize) -> (usize, Option<usize>) {
+        let (line, col) = self.buffer.line_col(sel.head);
+        let seg = w.segment_of(line, col);
+        let start = if seg == 0 { 0 } else { w.breaks(line)[seg - 1] };
+        let cols = self.display_cols(line);
+        // Continuation rows are drawn indented; the goal is a screen column.
+        let indent = |l: usize, seg: usize| {
+            if seg == 0 { 0 } else { crate::wrap::continuation_indent(self.buffer.line(l).chars(), w.cols, w.tab) }
+        };
+        let goal = sel.goal_column.unwrap_or(indent(line, seg) + cols[col] - cols[start]);
+        let target = (w.first_row(line) + seg) as isize + rows;
+        if target < 0 {
+            return (0, Some(goal));
+        }
+        if target as usize >= w.rows() {
+            return (self.buffer.len_chars(), Some(goal));
+        }
+        let (tl, tseg) = w.row_to_line(target as usize);
+        let breaks = w.breaks(tl);
+        let s = if tseg == 0 { 0 } else { breaks[tseg - 1] };
+        // On a row that continues below, stop before its last char so the
+        // cursor stays on this row (a column at the break belongs below).
+        let e = match breaks.get(tseg) {
+            Some(&b) => b.saturating_sub(1).max(s),
+            None => self.buffer.line_len(tl),
+        };
+        let cols = self.display_cols(tl);
+        let base = indent(tl, tseg);
+        let mut c = s;
+        while c < e && base + cols[c + 1] - cols[s] <= goal {
+            c += 1;
+        }
+        (self.buffer.pos_at(tl, c), Some(goal))
     }
 
     pub fn from_text(text: &str) -> Self {
@@ -566,6 +686,9 @@ impl EditorState {
     }
 
     fn vertical(&self, sel: &Selection, lines: isize) -> (usize, Option<usize>) {
+        if let Some(w) = &self.wrap {
+            return self.vertical_wrapped(w, sel, lines);
+        }
         let (line, col) = self.buffer.line_col(sel.head);
         let goal = sel.goal_column.unwrap_or(col);
         let target = line as isize + lines;
@@ -589,6 +712,7 @@ impl EditorState {
     /// Moves (or extends, with `extend`) every selection.
     pub fn move_cursors(&mut self, movement: Movement, extend: bool) {
         self.history.break_group();
+        self.sync_wrap();
         let len = self.buffer.len_chars();
         let new = self.selections.transform(|sel| {
             // Collapsing a selection with Left/Right goes to its edge.
@@ -1076,5 +1200,52 @@ mod occurrence_tests {
         assert_eq!(occurrences_in_line(line, "foo", false).len(), 5);
         assert_eq!(occurrences_in_line("aaaa", "aa", false), vec![0..2, 2..4], "no overlaps");
         assert!(occurrences_in_line("abc", "", false).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod wrap_tests {
+    use super::{EditorState, Movement};
+    use crate::{Selection, SelectionSet};
+
+    #[test]
+    fn up_down_move_by_visual_rows() {
+        // 8 columns: "one two three" -> "one two " / "three"
+        let mut ed = EditorState::from_text("one two three\nx");
+        ed.set_wrap_width(Some(8));
+        ed.sync_wrap();
+        assert_eq!(ed.visual_rows(), 3);
+        assert_eq!(ed.visual_row_of(9), 1, "'h' of three is on the second row");
+        ed.set_selections(SelectionSet::single(Selection::cursor(2)));
+        ed.move_cursors(Movement::Down, false);
+        assert_eq!(ed.selections().primary().head, 10, "same column on the next row: th|ree");
+        ed.move_cursors(Movement::Down, false);
+        assert_eq!(ed.selections().primary().head, 15, "x line, clamped to its end");
+        ed.move_cursors(Movement::Up, false);
+        assert_eq!(ed.selections().primary().head, 10, "goal column kept");
+        ed.move_cursors(Movement::Up, false);
+        assert_eq!(ed.selections().primary().head, 2);
+        // From the end of the first row (col 7, before the break) down.
+        ed.set_selections(SelectionSet::single(Selection::cursor(7)));
+        ed.move_cursors(Movement::Down, false);
+        assert_eq!(ed.selections().primary().head, 13, "end of 'three'");
+        ed.move_cursors(Movement::Up, false);
+        assert_eq!(ed.selections().primary().head, 7, "back up stays on the first row");
+    }
+
+    #[test]
+    fn wrap_follows_edits_and_can_be_turned_off() {
+        let mut ed = EditorState::from_text("aaaa bbbb");
+        ed.set_wrap_width(Some(8));
+        ed.sync_wrap();
+        assert_eq!(ed.visual_rows(), 2);
+        ed.set_selections(SelectionSet::single(Selection::cursor(4)));
+        ed.insert_text(" cccc dddd");
+        ed.sync_wrap();
+        assert_eq!(ed.visual_rows(), 4, "aaaa / cccc / dddd / bbbb");
+        ed.set_wrap_width(None);
+        ed.sync_wrap();
+        assert_eq!(ed.visual_rows(), 1);
+        assert_eq!(ed.row_to_line(0), (0, 0));
     }
 }

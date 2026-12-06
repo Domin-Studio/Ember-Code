@@ -11,9 +11,11 @@ pub mod history;
 pub mod search;
 pub mod selection;
 pub mod transaction;
+pub mod wrap;
 
 pub use buffer::{Buffer, ByteEdit, LineEnding};
 pub use editor::{EditorState, Movement};
 pub use search::{Search, SearchQuery};
 pub use selection::{Selection, SelectionSet};
 pub use transaction::{Assoc, Edit, Transaction};
+pub use wrap::WrapMap;

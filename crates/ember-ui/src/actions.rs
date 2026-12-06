@@ -64,6 +64,7 @@ actions!(
         PrevTab,
         ToggleSidebar,
         ToggleMinimap,
+        ToggleWordWrap,
         CommandPalette,
         QuickOpen,
         SelectTheme,
@@ -119,6 +120,7 @@ pub fn commands() -> Vec<Command> {
         cmd!("cmd.go_to_file", Some("ctrl-p"), QuickOpen),
         cmd!("cmd.toggle_sidebar", Some("ctrl-b"), ToggleSidebar),
         cmd!("cmd.toggle_minimap", None, ToggleMinimap),
+        cmd!("cmd.toggle_word_wrap", Some("alt-z"), ToggleWordWrap),
         cmd!("cmd.next_editor", Some("ctrl-tab"), NextTab),
         cmd!("cmd.prev_editor", Some("ctrl-shift-tab"), PrevTab),
         cmd!("cmd.color_theme", Some("ctrl-k ctrl-t"), SelectTheme),
@@ -183,6 +185,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-`", ToggleTerminal, None),
         KeyBinding::new("ctrl-shift-g", ShowSourceControl, None),
         KeyBinding::new("ctrl-shift-e", ShowExplorer, None),
+        KeyBinding::new("alt-z", ToggleWordWrap, None),
         KeyBinding::new("ctrl-shift-`", NewTerminal, None),
         // Editor
         KeyBinding::new("left", MoveLeft, e),

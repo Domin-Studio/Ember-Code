@@ -60,6 +60,17 @@ Caveats, so the numbers aren't oversold:
 - **VS Code was warm.** It was already running on this machine (in another instance), so its files were cached. Run 1 of each editor is the colder number (Ember 505 ms, VS Code 415 ms).
 - **Extensions disabled.** Typical VS Code setups with extensions use more; Ember with language servers and plugins will use more too. Those comparisons come later.
 
+## Soft wrap cost (2026-12-06)
+Measured with `cargo test --release -p ember-text perf_probe -- --ignored --nocapture` on the development
+PC: a 4 MB Rust-like file (44 621 lines, every line wrapping at 80 columns → 89 241 rows).
+
+| Operation | Time |
+|---|---|
+| Wrap the whole file (turning wrap on, resizing the window) | 19–28 ms |
+| Re-wrap after one keystroke (only the edited lines) | ~0.1 ms |
+
+Files over 4 MB are never wrapped.
+
 ## Binary size (release `ember.exe`, Windows, from CI)
 
 | Build | Size | What changed |
