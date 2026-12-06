@@ -8,6 +8,7 @@ repository.workspace = true
 
 [dependencies]
 alacritty_terminal = "0.26"
+regex = "1"
 
 [lints]
 workspace = true

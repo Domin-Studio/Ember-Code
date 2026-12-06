@@ -42,6 +42,15 @@ fn tab_title<'a>(title: &'a str, profile: &'a str) -> &'a str {
 pub enum TerminalViewEvent {
     TitleChanged,
     Exited,
+    /// Ctrl+click on a file path: open it (1-based line and column).
+    OpenFile(PathBuf, Option<usize>, Option<usize>),
+}
+
+/// What a link in the output points to, once checked.
+#[derive(Clone, Debug, PartialEq)]
+enum LinkTarget {
+    Url(String),
+    File(PathBuf, Option<usize>, Option<usize>),
 }
 
 pub struct TerminalView {
@@ -52,6 +61,10 @@ pub struct TerminalView {
     cell: (Pixels, Pixels),
     origin: Point<Pixels>,
     selecting: bool,
+    /// Folder the shell started in (for relative paths in its output).
+    cwd: Option<PathBuf>,
+    /// The link under the pointer while Ctrl is held: row, columns, target.
+    hover_link: Option<(usize, Range<usize>, LinkTarget)>,
     _events: Task<()>,
     #[cfg(test)]
     pub(crate) sent: Vec<Vec<u8>>,
@@ -72,10 +85,14 @@ impl TerminalView {
         let scrollback = cx.settings().terminal.scrollback;
         let size = TermSize { cols: 80, rows: 24, cell_width: 8, cell_height: 16 };
         let title = profile.name.clone();
-        let terminal = Terminal::spawn(profile, cwd, size, scrollback, move |e| {
+        let terminal = Terminal::spawn(profile, cwd.clone(), size, scrollback, move |e| {
             let _ = tx.unbounded_send(e);
         })?;
-        Ok(cx.new(|cx| Self::with_terminal(terminal, title, rx, cx)))
+        Ok(cx.new(|cx| {
+            let mut view = Self::with_terminal(terminal, title, rx, cx);
+            view.cwd = cwd;
+            view
+        }))
     }
 
     fn with_terminal(
@@ -119,6 +136,8 @@ impl TerminalView {
             cell: (px(8.), px(16.)),
             origin: point(px(0.), px(0.)),
             selecting: false,
+            cwd: None,
+            hover_link: None,
             _events: events,
             #[cfg(test)]
             sent: Vec::new(),
@@ -209,8 +228,68 @@ impl TerminalView {
         (row, col, x.fract() > 0.5)
     }
 
+    /// The checked link at a cell: addresses always, paths only if the file exists.
+    fn link_at(&self, row: usize, col: usize) -> Option<(usize, Range<usize>, LinkTarget)> {
+        let text = self.terminal.row_text(row);
+        let (cols, link) = ember_terminal::link_at(&text, col)?;
+        let target = match link {
+            ember_terminal::Link::Url(url) => LinkTarget::Url(url),
+            ember_terminal::Link::File { path, line, col } => {
+                let p = PathBuf::from(&path);
+                let full = if p.is_absolute() { p } else { self.cwd.as_ref()?.join(p) };
+                if !full.is_file() {
+                    return None;
+                }
+                LinkTarget::File(full, line, col)
+            }
+        };
+        Some((row, cols, target))
+    }
+
+    /// Updates the underlined link for the pointer at `p` (only with Ctrl/Cmd held).
+    fn update_hover_link(&mut self, p: Point<Pixels>, held: bool, cx: &mut Context<Self>) {
+        let link = if held && !self.selecting {
+            let (row, col, _) = self.cell_at(p);
+            self.link_at(row, col)
+        } else {
+            None
+        };
+        if link != self.hover_link {
+            self.hover_link = link;
+            cx.notify();
+        }
+    }
+
+    fn open_link(&mut self, target: LinkTarget, cx: &mut Context<Self>) {
+        match target {
+            LinkTarget::Url(url) => cx.open_url(&url),
+            LinkTarget::File(path, line, col) => cx.emit(TerminalViewEvent::OpenFile(path, line, col)),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn link_target_for_test(&self, row: usize, col: usize) -> Option<String> {
+        self.link_at(row, col).map(|(_, _, t)| match t {
+            LinkTarget::Url(u) => u,
+            LinkTarget::File(p, l, c) => format!("{}:{}:{}", p.display(), l.unwrap_or(0), c.unwrap_or(0)),
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn screen_for_test(&self) -> String {
+        self.terminal.screen_text()
+    }
+
     fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus_handle);
+        // Ctrl+click (Cmd+click on macOS) opens a link instead of selecting.
+        if ev.modifiers.secondary() {
+            let (row, col, _) = self.cell_at(ev.position);
+            if let Some((_, _, target)) = self.link_at(row, col) {
+                self.open_link(target, cx);
+                return;
+            }
+        }
         let (row, col, right) = self.cell_at(ev.position);
         self.terminal.start_selection(row, col, right, ev.click_count >= 2);
         self.selecting = true;
@@ -218,6 +297,7 @@ impl TerminalView {
     }
 
     fn on_mouse_move(&mut self, ev: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.update_hover_link(ev.position, ev.modifiers.secondary(), cx);
         if self.selecting && ev.dragging() {
             let (row, col, right) = self.cell_at(ev.position);
             self.terminal.update_selection(row, col, right);
@@ -330,8 +410,11 @@ impl Render for TerminalView {
             .key_context("Terminal")
             .track_focus(&self.focus_handle)
             .size_full()
-            .cursor(gpui::CursorStyle::IBeam)
+            .cursor(if self.hover_link.is_some() { gpui::CursorStyle::PointingHand } else { gpui::CursorStyle::IBeam })
             .on_key_down(cx.listener(Self::on_key_down))
+            .on_modifiers_changed(cx.listener(|this, ev: &gpui::ModifiersChangedEvent, window, cx| {
+                this.update_hover_link(window.mouse_position(), ev.modifiers.secondary(), cx)
+            }))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::on_right_click))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
@@ -558,6 +641,17 @@ impl Element for TerminalElement {
                 }
             }
         }
+        // The link under the pointer (Ctrl held) is underlined.
+        if let Some((row, cols, _)) = &self.view.read(cx).hover_link
+            && *row < snapshot.rows.len()
+        {
+            let at = cell_origin(*row, cols.start);
+            let w = cell_w * (cols.end - cols.start) as f32;
+            overlay.push(fill(
+                Bounds::new(point(at.x, at.y + line_height - px(2.)), size(w, px(1.))),
+                c(cx.theme().ui.accent),
+            ));
+        }
         if let Some((r, col, shape)) = snapshot.cursor {
             let at = cell_origin(r, col);
             let wide = snapshot.rows[r][col].wide;
@@ -646,6 +740,8 @@ pub enum TerminalPanelEvent {
     /// The last terminal closed.
     Empty,
     Error(String),
+    /// Open a file at a 1-based line and column (from a Ctrl+click).
+    OpenFile(PathBuf, Option<usize>, Option<usize>),
 }
 
 pub struct TerminalPanel {
@@ -696,6 +792,9 @@ impl TerminalPanel {
         let sub = cx.subscribe(&view, |this, view, ev: &TerminalViewEvent, cx| match ev {
             TerminalViewEvent::TitleChanged => cx.notify(),
             TerminalViewEvent::Exited => this.remove(&view, cx),
+            TerminalViewEvent::OpenFile(path, line, col) => {
+                cx.emit(TerminalPanelEvent::OpenFile(path.clone(), *line, *col))
+            }
         });
         window.focus(&view.focus_handle(cx));
         self.terminals.push((view, sub));
