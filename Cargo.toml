@@ -8,6 +8,10 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/Domin-Studio/Ember-Code"
 
+# Lockfile pins (Linux): gpui 0.2.2 -> zed-async-tar -> xattr 0.2.3 uses `libc::ENOATTR`,
+# which libc 0.2.190 removed from its Linux bindings. Cargo.lock therefore pins
+# libc = 0.2.189 and mio = 1.2.4 (mio 1.2.5 requires libc >= 0.2.190).
+# Do not `cargo update` these until gpui no longer depends on xattr 0.2; the Linux CI job catches a regression.
 [workspace.dependencies]
 ember-text = { path = "crates/ember-text" }
 ember-theme = { path = "crates/ember-theme" }
