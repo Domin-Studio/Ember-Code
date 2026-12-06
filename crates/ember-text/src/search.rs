@@ -83,6 +83,27 @@ impl Search {
             .collect()
     }
 
+    /// `text` with every match replaced (same expansion rules as
+    /// [`Search::replacements`]), and the number of replacements.
+    pub fn replace_text(&self, text: &str, replacement: &str) -> (String, usize) {
+        let template = if self.regex_replace { unescape(replacement) } else { String::new() };
+        let mut out = String::with_capacity(text.len());
+        let (mut last, mut count) = (0, 0);
+        for c in self.byte_matches(text) {
+            let m = c.get(0).expect("group 0");
+            out.push_str(&text[last..m.start()]);
+            if self.regex_replace {
+                c.expand(&template, &mut out);
+            } else {
+                out.push_str(replacement);
+            }
+            last = m.end();
+            count += 1;
+        }
+        out.push_str(&text[last..]);
+        (out, count)
+    }
+
     /// Every match with its replacement text. In regex mode `$1`, `${name}`,
     /// `\n` and `\t` are expanded; in literal mode the text is used as is.
     pub fn replacements(&self, buffer: &Buffer, replacement: &str) -> Vec<(Range<usize>, String)> {

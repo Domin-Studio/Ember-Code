@@ -98,6 +98,9 @@ impl Workspace {
         });
         let search = cx.new(SearchPanel::new);
         let search_sub = cx.subscribe_in(&search, window, |this, _, ev: &SearchEvent, window, cx| match ev {
+            SearchEvent::ReplaceAll { query, replacement, files, matches } => {
+                this.replace_in_files(query.clone(), replacement.clone(), files.clone(), *matches, window, cx)
+            }
             SearchEvent::Open { path, line, columns } => {
                 this.open_file_at(path.clone(), *line, columns.clone(), window, cx)
             }
@@ -381,6 +384,73 @@ impl Workspace {
             None => self.pending_lsp_reveal = Some((path.clone(), range, encoding)),
         }
         self.open_file(path, window, cx);
+    }
+
+    /// Project-wide replace after a confirmation: open files change in their
+    /// editors (unsaved, undoable), the others are rewritten on disk.
+    fn replace_in_files(
+        &mut self,
+        query: ember_text::SearchQuery,
+        replacement: String,
+        files: Vec<PathBuf>,
+        matches: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Ok(Some(search)) = query.compile() else { return };
+        let message = tf(
+            "search.replace_confirm",
+            &[("matches", &matches), ("files", &files.len()), ("replacement", &replacement)],
+        );
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &message,
+            Some(t("search.replace_detail")),
+            &[t("search.replace_all"), t("common.cancel")],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.await != Ok(0) {
+                return;
+            }
+            // Open documents first, from their current (maybe unsaved) text.
+            let Ok((mut changed, mut count, on_disk)) = this.update(cx, |this, cx| {
+                let (mut changed, mut count) = (0, 0);
+                let mut on_disk = Vec::new();
+                for path in files {
+                    match this.editors.iter().find(|e| e.read(cx).path() == Some(path.as_path())).cloned() {
+                        Some(editor) => {
+                            let n = editor.update(cx, |e, cx| {
+                                let edits = search.replacements(&e.state.buffer, &replacement);
+                                e.apply_edits(edits, cx)
+                            });
+                            if n > 0 {
+                                changed += 1;
+                                count += n;
+                            }
+                        }
+                        None => on_disk.push(path),
+                    }
+                }
+                (changed, count, on_disk)
+            }) else {
+                return;
+            };
+            let done = cx
+                .background_spawn(async move { ember_search::replace_in_files(&on_disk, &search, &replacement) })
+                .await;
+            changed += done.files_changed;
+            count += done.replacements;
+            this.update(cx, |this, cx| {
+                this.notify(tf("search.replaced", &[("matches", &count), ("files", &changed)]), false, cx);
+                for (path, error) in &done.failed {
+                    this.notify(tf("notice.couldnt_save", &[("name", &path.display()), ("error", error)]), true, cx);
+                }
+                this.search.update(cx, |s, cx| s.run(cx));
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Asks for the new name of the symbol at `offset` (palette in rename mode).
@@ -865,6 +935,11 @@ impl Workspace {
         let range = e.state.selections().primary().range();
         let text = e.state.buffer.slice(range).to_string();
         (!text.is_empty() && !text.contains('\n') && text.chars().count() <= 200).then_some(text)
+    }
+
+    fn on_replace_in_files(&mut self, _: &ReplaceInFiles, window: &mut Window, cx: &mut Context<Self>) {
+        self.on_find_in_files(&FindInFiles, window, cx);
+        self.search.update(cx, |s, cx| s.show_replace(window, cx));
     }
 
     fn on_find_in_files(&mut self, _: &FindInFiles, window: &mut Window, cx: &mut Context<Self>) {
@@ -2034,6 +2109,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_find))
             .on_action(cx.listener(Self::on_find_replace))
             .on_action(cx.listener(Self::on_find_in_files))
+            .on_action(cx.listener(Self::on_replace_in_files))
             .on_action(cx.listener(Self::on_toggle_terminal))
             .on_action(cx.listener(Self::on_show_source_control))
             .on_action(cx.listener(Self::on_install_plugin))

@@ -48,6 +48,7 @@ Default shortcuts (Windows and Linux). A keybinding editor is planned; see the r
 | Replace all (one undo step) | `Ctrl+Alt+Enter` |
 | Close | `Escape` |
 | Find in Files (the open folder) | `Ctrl+Shift+F`; `Enter` to search now, `Alt+C/W/R` toggles |
+| Replace in Files | `Ctrl+Shift+H`; `Ctrl+Alt+Enter` replaces all (asks first). The `…` button shows *files to include / exclude* (e.g. `*.rs, src/`) |
 
 In regular-expression mode the replacement can use `$1`, `${name}`, `$0`, `\n` and `\t`.
 
