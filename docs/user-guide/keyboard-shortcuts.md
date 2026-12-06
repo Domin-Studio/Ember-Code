@@ -69,6 +69,8 @@ Inside the terminal, `Ctrl+W`, `Ctrl+B`, `Ctrl+N`, `Ctrl+O`, `Ctrl+F`, `Ctrl+H`,
 | Commit (from the message box) | `Ctrl+Enter`; with nothing staged, all changes are committed |
 | Switch branch | click the branch in the status bar, or *Git: Switch Branch…* in the palette |
 | Fetch / Pull / Push | *Git: Fetch*, *Git: Pull*, *Git: Push* in the palette |
+| See a file's changes | click it in Source Control, or *Git: Open Changes* for the current file (the row's file icon opens the file itself) |
+| Stash / pop | *Git: Stash (Include Untracked)*, *Git: Pop Latest Stash* |
 
 ## Language features (needs a language server)
 | Action | Keys |

@@ -195,7 +195,10 @@ pub fn change_color(change: Change, ui: &ember_theme::UiColors) -> ember_theme::
 // ------------------------------------------------------------------ panel
 
 pub enum SourceControlEvent {
+    /// Show the file's changes (a diff view).
     Open(PathBuf),
+    /// Open the file itself.
+    OpenFile(PathBuf),
 }
 
 pub struct SourceControlPanel {
@@ -354,6 +357,23 @@ impl SourceControlPanel {
                     .gap_0p5()
                     .invisible()
                     .group_hover("scm-row", |s| s.visible())
+                    .child(
+                        div()
+                            .id(("scm-open", ix + if staged { 100_000 } else { 0 }))
+                            .px_1()
+                            .rounded_sm()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(c(ui.hover)))
+                            .tooltip(crate::ui_kit::tooltip(t("tip.open_file"), None))
+                            .child(gpui::svg().path("icons/file.svg").size(px(12.)).text_color(c(ui.text_muted)))
+                            .on_click(cx.listener({
+                                let p = path.clone();
+                                move |_, _, _, cx| {
+                                    cx.stop_propagation();
+                                    cx.emit(SourceControlEvent::OpenFile(p.clone()))
+                                }
+                            })),
+                    )
                     .when(!staged, |d| {
                         let e2 = entry.clone();
                         d.child(button(("scm-discard", ix), "↺").on_click(cx.listener(move |this, _, w, cx| {

@@ -24,6 +24,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+/// The cursor must rest on a line this long before it is blamed.
+const BLAME_DELAY: Duration = Duration::from_millis(400);
+
 struct Notice {
     id: usize,
     message: SharedString,
@@ -70,6 +73,8 @@ pub struct Workspace {
     recent: Vec<PathBuf>,
     /// The symbol being renamed while the palette asks for its new name.
     rename_target: Option<(Entity<Editor>, usize)>,
+    /// Pending inline-blame lookup (replaced on every cursor move).
+    blame_task: Option<Task<()>>,
     theme_before_preview: Option<String>,
     files: Option<Arc<Vec<PathBuf>>>,
     files_task: Option<Task<()>>,
@@ -123,7 +128,8 @@ impl Workspace {
         });
         let scm = cx.new(|cx| SourceControlPanel::new(git.clone(), cx));
         let scm_sub = cx.subscribe_in(&scm, window, |this, _, ev: &SourceControlEvent, window, cx| match ev {
-            SourceControlEvent::Open(path) => this.open_file(path.clone(), window, cx),
+            SourceControlEvent::Open(path) => this.open_diff(path.clone(), window, cx),
+            SourceControlEvent::OpenFile(path) => this.open_file(path.clone(), window, cx),
         });
         let lsp = cx.new(|_| LspStore::new());
         let lsp_sub = cx.subscribe_in(&lsp, window, |this, _, ev: &LspEvent, window, cx| match ev {
@@ -207,6 +213,7 @@ impl Workspace {
             tab_scroll: gpui::ScrollHandle::new(),
             recent: load_recent(),
             rename_target: None,
+            blame_task: None,
             theme_before_preview: None,
             files: None,
             files_task: None,
@@ -536,6 +543,107 @@ impl Workspace {
 
     fn add_editor(&mut self, buffer: Buffer, path: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         let editor = cx.new(|cx| Editor::new(buffer, path, cx));
+        self.insert_editor(editor, window, cx);
+    }
+
+    /// Shows the changes in `path` against the last commit, in a read-only tab
+    /// (replacing an earlier diff of the same file).
+    pub fn open_diff(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(repo) = self.git.read(cx).repo.clone() else {
+            self.notify(t("git.not_repo"), false, cx);
+            return;
+        };
+        let unsaved = self
+            .editors
+            .iter()
+            .find(|e| e.read(cx).path() == Some(path.as_path()))
+            .map(|e| e.read(cx).state.buffer.text());
+        let p = path.clone();
+        let rows = cx.background_spawn(async move {
+            let base = repo.head_text(&p).unwrap_or_default();
+            let current = unsaved
+                .or_else(|| std::fs::read(&p).ok().map(|b| String::from_utf8_lossy(&b).replace("\r\n", "\n")))
+                .unwrap_or_default();
+            ember_git::diff_rows(&base, &current)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let rows = rows.await;
+            this.update_in(cx, |this, window, cx| {
+                if let Some(ix) = this.editors.iter().position(|e| e.read(cx).diff_of() == Some(path.as_path())) {
+                    this.close_tab_at(ix, window, cx);
+                }
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let title = tf("git.diff_title", &[("name", &name)]);
+                let editor = cx.new(|cx| Editor::new_diff(path.clone(), title, rows, cx));
+                this.insert_editor(editor, window, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Looks up who last changed `line` (after a pause) and shows it inline.
+    fn request_blame(&mut self, editor: Entity<Editor>, line: usize, cx: &mut Context<Self>) {
+        self.blame_task = None;
+        if !cx.settings().editor.inline_blame {
+            return;
+        }
+        let Some(repo) = self.git.read(cx).repo.clone() else { return };
+        let e = editor.read(cx);
+        let Some(path) = e.path().map(Path::to_path_buf) else { return };
+        if !path.starts_with(&repo.root)
+            || self.git.read(cx).change_for(&path, false) == Some(ember_git::Change::Untracked)
+        {
+            return;
+        }
+        let contents = e.state.is_dirty().then(|| e.state.buffer.to_disk_string());
+        let version = e.state.buffer.version();
+        self.blame_task = Some(cx.spawn(async move |_, cx| {
+            cx.background_executor().timer(BLAME_DELAY).await;
+            let found = cx.background_spawn(async move { repo.blame_line(&path, line, contents.as_deref()) }).await;
+            let Ok(Some(b)) = found else { return };
+            let text = if b.uncommitted {
+                t("git.blame_uncommitted").to_string()
+            } else {
+                let (y, m, d) = b.date;
+                let summary: String = b.summary.chars().take(80).collect();
+                format!("{}, {y}-{m:02}-{d:02} • {summary}", b.author)
+            };
+            editor.update(cx, |e, cx| e.set_annotation(line, version, text, cx)).ok();
+        }));
+    }
+
+    fn on_git_open_changes(&mut self, _: &GitOpenChanges, window: &mut Window, cx: &mut Context<Self>) {
+        match self.active_editor().and_then(|e| e.read(cx).path().map(Path::to_path_buf)) {
+            Some(path) => self.open_diff(path, window, cx),
+            None => self.notify(t("git.no_file"), false, cx),
+        }
+    }
+
+    fn on_git_stash(&mut self, _: &GitStash, _: &mut Window, cx: &mut Context<Self>) {
+        self.git.update(cx, |g, cx| {
+            g.run(
+                t("git.stash"),
+                |r| {
+                    let out = r.stash()?;
+                    Ok(Some(
+                        if out.starts_with("No local changes") { t("git.nothing_to_stash") } else { t("git.stashed") }
+                            .into(),
+                    ))
+                },
+                cx,
+            )
+        });
+    }
+
+    fn on_git_stash_pop(&mut self, _: &GitStashPop, _: &mut Window, cx: &mut Context<Self>) {
+        self.git.update(cx, |g, cx| {
+            g.run(t("git.stash_pop"), |r| r.stash_pop().map(|_| Some(t("git.stash_popped").into())), cx)
+        });
+    }
+
+    /// Adds a tab for `editor` and activates it.
+    fn insert_editor(&mut self, editor: Entity<Editor>, window: &mut Window, cx: &mut Context<Self>) {
         self._subscriptions.push(cx.observe(&editor, |_, _, cx| cx.notify()));
         self._subscriptions.push(cx.subscribe_in(
             &editor,
@@ -557,6 +665,7 @@ impl Workspace {
                 }
                 EditorEvent::Error(msg) => this.notify(msg.clone(), true, cx),
                 EditorEvent::Rename(offset) => this.start_rename(editor.clone(), *offset, window, cx),
+                EditorEvent::CursorMoved(line) => this.request_blame(editor.clone(), *line, cx),
                 EditorEvent::Edited
                 | EditorEvent::Hover(_)
                 | EditorEvent::GoToDefinition(_)
@@ -2119,6 +2228,9 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_git_pull))
             .on_action(cx.listener(Self::on_git_push))
             .on_action(cx.listener(Self::on_git_fetch))
+            .on_action(cx.listener(Self::on_git_open_changes))
+            .on_action(cx.listener(Self::on_git_stash))
+            .on_action(cx.listener(Self::on_git_stash_pop))
             .on_action(cx.listener(Self::on_git_refresh))
             .on_action(cx.listener(Self::on_new_terminal))
             .on_action(cx.listener(Self::on_open_claude_code))

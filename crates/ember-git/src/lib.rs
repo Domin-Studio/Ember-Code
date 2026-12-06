@@ -6,10 +6,12 @@
 //! fails with an error instead of waiting for input nobody can type, and on
 //! Windows without flashing a console window.
 
+mod blame;
 mod diff;
 mod status;
 
-pub use diff::{Hunk, HunkKind, line_diff};
+pub use blame::{BlameLine, date_of, parse_porcelain};
+pub use diff::{DiffRow, Hunk, HunkKind, RowKind, diff_rows, line_diff};
 pub use status::{Change, Entry, Status, parse_status};
 
 use std::ffi::OsStr;
@@ -81,6 +83,34 @@ where
     }
 }
 
+/// Like [`run`], with `input` written to the command's stdin.
+fn run_with_input(cwd: &Path, args: &[String], input: &[u8]) -> Result<Output> {
+    use std::io::Write as _;
+    use std::process::Stdio;
+    let mut child = git_command(cwd)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => GitError::NotInstalled,
+            _ => GitError::Io(e),
+        })?;
+    // Write from another thread so a full stdout pipe can't deadlock us.
+    let mut stdin = child.stdin.take().expect("piped stdin");
+    let input = input.to_vec();
+    let writer = std::thread::spawn(move || stdin.write_all(&input));
+    let output = child.wait_with_output().map_err(GitError::Io)?;
+    let _ = writer.join();
+    if output.status.success() {
+        Ok(output)
+    } else {
+        let message = String::from_utf8_lossy(&output.stderr).lines().next().unwrap_or("unknown error").to_string();
+        Err(GitError::Failed { command: args.first().cloned().unwrap_or_default(), message })
+    }
+}
+
 /// A branch in the repository.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Branch {
@@ -134,6 +164,34 @@ impl Repo {
         args.push("--".into());
         args.extend(paths.iter().map(|p| self.rel(p).to_string_lossy().into_owned()));
         run(&self.root, args).map(|_| ())
+    }
+
+    /// Who last changed 0-based `line` of `path`. With `contents` (the
+    /// unsaved text), lines changed since the last commit are reported as
+    /// uncommitted. `Ok(None)` if git printed nothing usable.
+    pub fn blame_line(&self, path: &Path, line: usize, contents: Option<&str>) -> Result<Option<BlameLine>> {
+        let rel = self.rel(path).to_string_lossy().replace('\\', "/");
+        let mut args = vec!["blame".to_string(), "--porcelain".into(), "-L".into(), format!("{0},{0}", line + 1)];
+        if contents.is_some() {
+            args.extend(["--contents".into(), "-".into()]);
+        }
+        args.extend(["--".into(), rel]);
+        let out = match contents {
+            Some(text) => run_with_input(&self.root, &args, text.as_bytes())?,
+            None => run(&self.root, &args)?,
+        };
+        Ok(parse_porcelain(&String::from_utf8_lossy(&out.stdout)))
+    }
+
+    /// Stashes all changes, untracked files included. Returns git's message.
+    pub fn stash(&self) -> Result<String> {
+        let out = run(&self.root, ["stash", "push", "--include-untracked"])?;
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    }
+
+    /// Applies and drops the latest stash.
+    pub fn stash_pop(&self) -> Result<()> {
+        run(&self.root, ["stash", "pop"]).map(|_| ())
     }
 
     pub fn stage(&self, paths: &[PathBuf]) -> Result<()> {
@@ -291,5 +349,38 @@ mod tests {
         if run(dir.path(), ["rev-parse", "--git-dir"]).is_err() {
             assert!(Repo::discover(dir.path()).is_none());
         }
+    }
+
+    #[test]
+    fn stash_and_blame() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let git = |args: &[&str]| {
+            let ok = std::process::Command::new("git").current_dir(root).args(args).status().unwrap().success();
+            assert!(ok, "git {args:?}");
+        };
+        git(&["init", "-q"]);
+        git(&["config", "user.name", "Test Author"]);
+        git(&["config", "user.email", "test@example.com"]);
+        git(&["config", "core.autocrlf", "false"]);
+        std::fs::write(root.join("a.txt"), "one\ntwo\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "First lines"]);
+        let repo = Repo::discover(root).unwrap();
+        let file = repo.root.join("a.txt");
+
+        let b = repo.blame_line(&file, 1, None).unwrap().unwrap();
+        assert_eq!((b.author.as_str(), b.summary.as_str(), b.uncommitted), ("Test Author", "First lines", false));
+        let b = repo.blame_line(&file, 1, Some("one\nchanged\n")).unwrap().unwrap();
+        assert!(b.uncommitted, "unsaved edits count as uncommitted");
+
+        std::fs::write(&file, "one\ntwo\nthree\n").unwrap();
+        std::fs::write(repo.root.join("new.txt"), "n").unwrap();
+        repo.stash().unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "one\ntwo\n");
+        assert!(!repo.root.join("new.txt").exists(), "untracked files are stashed too");
+        repo.stash_pop().unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "one\ntwo\nthree\n");
+        assert!(repo.root.join("new.txt").exists());
     }
 }

@@ -653,6 +653,106 @@ fn git(dir: &std::path::Path, args: &[&str]) -> String {
 }
 
 #[gpui::test]
+fn git_diff_view_inline_blame_and_stash(cx: &mut TestAppContext) {
+    init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path())
+        .map(|p| {
+            let s = p.to_string_lossy().to_string();
+            std::path::PathBuf::from(s.strip_prefix(r"\\?\").unwrap_or(&s))
+        })
+        .unwrap();
+    git(&root, &["init", "-q", "-b", "main"]);
+    git(&root, &["config", "user.name", "Ember Test"]);
+    git(&root, &["config", "user.email", "test@example.invalid"]);
+    git(&root, &["config", "commit.gpgsign", "false"]);
+    git(&root, &["config", "core.autocrlf", "false"]);
+    let file = root.join("a.txt");
+    std::fs::write(
+        &file, "one
+two
+",
+    )
+    .unwrap();
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-q", "-m", "First lines"]);
+    std::fs::write(
+        &file,
+        "one
+TWO
+three
+",
+    )
+    .unwrap();
+
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    cx.update(|window, cx| window.focus(&ws.focus_handle(cx)));
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_folder(root.clone(), window, cx)));
+    cx.run_until_parked();
+
+    // The diff view: removed and added lines interleaved, read-only.
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_diff(file.clone(), window, cx)));
+    cx.run_until_parked();
+    let diff = ws.read_with(cx, |ws, _| ws.active_editor_for_test().unwrap());
+    use ember_git::RowKind::*;
+    assert_eq!(diff.read_with(cx, |e, _| e.diff_kinds_for_test()), Some(vec![Same, Removed, Added, Added]));
+    assert_eq!(
+        text(&diff, cx),
+        "one
+two
+TWO
+three"
+    );
+    assert_eq!(diff.read_with(cx, |e, _| e.title()), "a.txt (changes)");
+    cx.simulate_input("typing does nothing");
+    cx.simulate_keystrokes("backspace ctrl-z");
+    assert_eq!(
+        text(&diff, cx),
+        "one
+two
+TWO
+three"
+    );
+    // Opening it again replaces the tab instead of adding another.
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_diff(file.clone(), window, cx)));
+    cx.run_until_parked();
+    assert_eq!(ws.read_with(cx, |ws, cx| ws.editor_paths_for_test(cx)).len(), 1);
+
+    // Inline blame: a committed line shows its author, a changed one says so.
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(file.clone(), window, cx)));
+    cx.run_until_parked();
+    let editor = ws.read_with(cx, |ws, _| ws.active_editor_for_test().unwrap());
+    cx.simulate_keystrokes("ctrl-home");
+    cx.executor().advance_clock(std::time::Duration::from_millis(500));
+    wait_until(cx, |cx| editor.read_with(cx, |e, _| e.annotation_for_test()).is_some());
+    let blame = editor.read_with(cx, |e, _| e.annotation_for_test().unwrap());
+    assert!(blame.starts_with("Ember Test, ") && blame.ends_with(" • First lines"), "{blame}");
+    cx.simulate_keystrokes("down");
+    assert_eq!(editor.read_with(cx, |e, _| e.annotation_for_test()), None, "moving clears it");
+    cx.executor().advance_clock(std::time::Duration::from_millis(500));
+    wait_until(cx, |cx| editor.read_with(cx, |e, _| e.annotation_for_test()).is_some());
+    assert_eq!(editor.read_with(cx, |e, _| e.annotation_for_test()).unwrap(), "You • Uncommitted changes");
+
+    // Stash and pop.
+    cx.dispatch_action(actions::GitStash);
+    wait_until(cx, |_| {
+        std::fs::read_to_string(&file).unwrap()
+            == "one
+two
+"
+    });
+    cx.run_until_parked();
+    cx.dispatch_action(actions::GitStashPop);
+    wait_until(cx, |_| {
+        std::fs::read_to_string(&file).unwrap()
+            == "one
+TWO
+three
+"
+    });
+}
+
+#[gpui::test]
 fn git_status_markers_and_commit(cx: &mut TestAppContext) {
     init(cx);
     let dir = tempfile::tempdir().unwrap();
