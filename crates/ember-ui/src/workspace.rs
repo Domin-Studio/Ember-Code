@@ -2343,6 +2343,16 @@ impl Render for Workspace {
         };
         div()
             .id("workspace")
+            // Files dropped from the OS open in tabs; a folder opens as the workspace.
+            .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, window, cx| {
+                for p in paths.paths() {
+                    if p.is_dir() {
+                        this.open_folder(p.clone(), window, cx);
+                    } else {
+                        this.open_file(p.clone(), window, cx);
+                    }
+                }
+            }))
             .key_context("Workspace")
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::on_open_folder))

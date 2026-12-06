@@ -1311,3 +1311,32 @@ fn terminal_output_links_point_at_files_and_addresses(cx: &mut TestAppContext) {
     assert_eq!(url, "https://example.com/x", "the sentence's full stop isn't part of it");
     cx.update(|_, cx| panel.update(cx, |p, cx| p.kill_active(cx)));
 }
+
+#[gpui::test]
+fn dragging_a_file_onto_a_folder_moves_it(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton, point, px};
+    init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    std::fs::write(root.join("a.txt"), "a").unwrap();
+    std::fs::create_dir(root.join("src")).unwrap();
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_folder(root.clone(), window, cx)));
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(root.join("a.txt"), window, cx)));
+    cx.run_until_parked();
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+
+    let from = cx.debug_bounds("explorer-row-a.txt").expect("file row");
+    let to = cx.debug_bounds("explorer-row-src").expect("folder row");
+    cx.simulate_mouse_down(from.center(), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(from.center() + point(px(6.), px(6.)), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(to.center(), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(to.center(), MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+
+    assert!(root.join("src/a.txt").is_file(), "moved into the folder");
+    assert!(!root.join("a.txt").exists());
+    let paths = ws.read_with(cx, |ws, cx| ws.editor_paths_for_test(cx));
+    assert_eq!(paths, vec![Some(root.join("src/a.txt"))], "the open tab follows the file");
+}

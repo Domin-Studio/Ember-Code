@@ -17,6 +17,8 @@ pub enum ProjectError {
     Io { path: PathBuf, source: std::io::Error },
     #[error("couldn't move {path} to the recycle bin: {message}")]
     Trash { path: PathBuf, message: String },
+    #[error("can't move {0} into itself")]
+    IntoItself(PathBuf),
 }
 
 fn io(path: &Path) -> impl FnOnce(std::io::Error) -> ProjectError + '_ {
@@ -193,6 +195,25 @@ pub fn rename(from: &Path, new_name: &str) -> Result<PathBuf, ProjectError> {
     Ok(to)
 }
 
+/// Moves `from` (a file or folder) into the folder `dir`, keeping its name.
+/// Never overwrites; moving a folder into itself or a sub-folder fails;
+/// moving into the folder it's already in does nothing.
+pub fn move_into(from: &Path, dir: &Path) -> Result<PathBuf, ProjectError> {
+    let name = from.file_name().ok_or_else(|| ProjectError::InvalidName(from.display().to_string()))?;
+    if dir.starts_with(from) {
+        return Err(ProjectError::IntoItself(from.to_path_buf()));
+    }
+    if from.parent() == Some(dir) {
+        return Ok(from.to_path_buf());
+    }
+    let to = dir.join(name);
+    if to.exists() {
+        return Err(ProjectError::AlreadyExists(to));
+    }
+    std::fs::rename(from, &to).map_err(io(from))?;
+    Ok(to)
+}
+
 /// Moves a file or folder to the OS recycle bin (never a permanent delete).
 pub fn move_to_trash(path: &Path) -> Result<(), ProjectError> {
     trash::delete(path).map_err(|e| ProjectError::Trash { path: path.to_path_buf(), message: e.to_string() })
@@ -260,5 +281,31 @@ mod tests {
         assert!(c.exists() && !a.exists());
         assert!(matches!(create_dir(dir.path(), "x/y"), Err(ProjectError::InvalidName(_))));
         assert!(matches!(create_file(dir.path(), ".."), Err(ProjectError::InvalidName(_))));
+    }
+
+    #[test]
+    fn move_into_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("src/deep")).unwrap();
+        fs::create_dir(root.join("docs")).unwrap();
+        fs::write(root.join("a.txt"), "a").unwrap();
+        fs::write(root.join("docs/a.txt"), "other").unwrap();
+
+        let moved = move_into(&root.join("a.txt"), &root.join("src")).unwrap();
+        assert_eq!(moved, root.join("src/a.txt"));
+        assert_eq!(fs::read_to_string(&moved).unwrap(), "a");
+        assert!(!root.join("a.txt").exists());
+
+        assert!(
+            matches!(move_into(&moved, &root.join("docs")), Err(ProjectError::AlreadyExists(_))),
+            "never overwrites"
+        );
+        assert!(matches!(move_into(&root.join("src"), &root.join("src/deep")), Err(ProjectError::IntoItself(_))));
+        assert!(matches!(move_into(&root.join("src"), &root.join("src")), Err(ProjectError::IntoItself(_))));
+        assert_eq!(move_into(&moved, &root.join("src")).unwrap(), moved, "same folder: nothing to do");
+
+        let folder = move_into(&root.join("src"), &root.join("docs")).unwrap();
+        assert!(folder.join("deep").is_dir() && folder.join("a.txt").is_file(), "folders move with their contents");
     }
 }

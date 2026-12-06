@@ -11,6 +11,10 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 - Editor: indent guides, matching-bracket highlight, occurrence highlight for the word or selection
   under the cursor (`editor.occurrence_highlight`), rounded selections, and a smooth caret that
   glides on cursor moves but never while typing (`editor.smooth_caret`).
+- Explorer drag & drop: drag a file or folder onto a folder (or onto a file, meaning its folder, or the
+  empty space below the tree, meaning the root) to move it; open tabs follow. Never overwrites, and a
+  folder can't be moved into itself. Files dropped from the system file manager open in tabs; a dropped
+  folder opens as the workspace.
 - Terminal links: hold `Ctrl` (`Cmd` on macOS) to underline web addresses and file paths in the output —
   including compiler-style positions such as `src/main.rs:12:5` or `Program.cs(10,3)` — and click to open
   them: addresses in the browser, files at that line in the editor (paths only if the file exists).
