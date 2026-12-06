@@ -22,6 +22,7 @@ ember-git.workspace = true
 ember-lsp.workspace = true
 ember-discord.workspace = true
 ropey.workspace = true
+tempfile.workspace = true
 ember-plugin-host.workspace = true
 ember-i18n.workspace = true
 toml.workspace = true

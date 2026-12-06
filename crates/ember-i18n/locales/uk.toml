@@ -335,3 +335,11 @@
 "discord.editing_file" = "Редагує {name}"
 "discord.in_project" = "у {name}"
 "discord.idle" = "Неактивний"
+
+"cmd.plugin_install_package" = "Плагіни: Установити з файлу пакета…"
+"cmd.plugin_install_url" = "Плагіни: Установити з URL…"
+"palette.install_url" = "Адреса https:// файлу .ember-plugin або репозиторію Git"
+"palette.install_from" = "Установити з {url}"
+"plugins.https_only" = "Приймаються лише адреси https://."
+"plugins.no_manifest_in_repo" = "У корені репозиторію немає plugin.toml."
+"plugins.install_package_title" = "Установити пакет плагіна (.ember-plugin)"

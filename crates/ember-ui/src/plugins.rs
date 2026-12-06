@@ -256,10 +256,25 @@ impl PluginStore {
 
     /// Installs from a folder containing `plugin.toml` and its `.wasm`.
     pub fn install_folder(&mut self, src: PathBuf, cx: &mut Context<Self>) {
+        self.install(Source::Folder(src), cx);
+    }
+
+    /// Installs a plugin (sideloaded: it still asks for permission before it runs).
+    pub fn install(&mut self, source: Source, cx: &mut Context<Self>) {
         let (Some(dir), Some(host)) = (self.dir.clone(), self.host()) else { return };
         cx.spawn(async move |this, cx| {
-            let result =
-                cx.background_spawn(async move { ember_plugin_host::install_from_folder(&host, &src, &dir) }).await;
+            let result = cx
+                .background_spawn(async move {
+                    match source {
+                        Source::Folder(src) => ember_plugin_host::install_from_folder(&host, &src, &dir),
+                        Source::Package(file) => {
+                            let bytes = std::fs::read(&file)?;
+                            ember_plugin_host::install_package(&host, &bytes, &dir)
+                        }
+                        Source::Url(url) => install_from_url(&host, &url, &dir),
+                    }
+                })
+                .await;
             this.update(cx, |this, cx| match result {
                 Ok(installed) => {
                     let name = installed.manifest.name.clone();
@@ -278,9 +293,94 @@ impl PluginStore {
     }
 }
 
+/// Where a sideloaded plugin comes from.
+pub enum Source {
+    Folder(PathBuf),
+    /// A `.ember-plugin` file.
+    Package(PathBuf),
+    /// An `https://` address of a `.ember-plugin` file, or of a Git repository
+    /// whose top level holds `plugin.toml` and the built `.wasm`.
+    Url(String),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum UrlKind {
+    Package,
+    Git,
+}
+
+fn classify(url: &str) -> anyhow::Result<UrlKind> {
+    let url = url.trim();
+    if !url.starts_with("https://") {
+        anyhow::bail!("{}", t("plugins.https_only"));
+    }
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    Ok(if path.ends_with(".ember-plugin") { UrlKind::Package } else { UrlKind::Git })
+}
+
+fn install_from_url(
+    host: &ember_plugin_host::Host,
+    url: &str,
+    dir: &Path,
+) -> anyhow::Result<ember_plugin_host::Installed> {
+    use ember_updater::http::Http as _;
+    let url = url.trim();
+    match classify(url)? {
+        UrlKind::Package => {
+            let http = ember_updater::http::UreqHttp::new(concat!("Ember Code/", env!("CARGO_PKG_VERSION")));
+            let resp = http.get(url, &[]).map_err(|e| anyhow::anyhow!("{e}"))?;
+            if resp.status != 200 {
+                anyhow::bail!("{url}: HTTP {}", resp.status);
+            }
+            let bytes = ember_updater::http::read_limited(resp.body, ember_plugin_host::package::MAX_PACKAGE_BYTES)
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            ember_plugin_host::install_package(host, &bytes, dir)
+        }
+        UrlKind::Git => {
+            let tmp = tempfile::tempdir()?;
+            let mut git = std::process::Command::new("git");
+            git.args(["clone", "--depth", "1", "--quiet", "--", url]).arg(tmp.path().join("repo"));
+            git.env("GIT_TERMINAL_PROMPT", "0");
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                git.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+            }
+            let out = git.output().map_err(|e| anyhow::anyhow!("git: {e}"))?;
+            if !out.status.success() {
+                anyhow::bail!(
+                    "git clone failed: {}",
+                    String::from_utf8_lossy(&out.stderr).lines().next().unwrap_or("")
+                );
+            }
+            let repo = tmp.path().join("repo");
+            if !repo.join("plugin.toml").is_file() {
+                anyhow::bail!("{}", t("plugins.no_manifest_in_repo"));
+            }
+            ember_plugin_host::install_from_folder(host, &repo, dir)
+        }
+    }
+}
+
 fn log_line(line: &str) {
     #[cfg(debug_assertions)]
     eprintln!("[plugin] {line}");
     #[cfg(not(debug_assertions))]
     let _ = line;
+}
+
+#[cfg(test)]
+mod url_tests {
+    use super::{UrlKind, classify};
+
+    #[test]
+    fn urls_are_https_packages_or_git_repositories() {
+        assert_eq!(classify("https://example.com/x/acme.hello-1.0.0.ember-plugin").unwrap(), UrlKind::Package);
+        assert_eq!(classify("https://example.com/a.ember-plugin?download=1").unwrap(), UrlKind::Package);
+        assert_eq!(classify("https://github.com/acme/hello").unwrap(), UrlKind::Git);
+        assert_eq!(classify("https://github.com/acme/hello.git").unwrap(), UrlKind::Git);
+        for bad in ["http://example.com/a.ember-plugin", "file:///C:/x", "git@github.com:a/b.git", "ftp://x"] {
+            assert!(classify(bad).is_err(), "{bad} must be refused");
+        }
+    }
 }

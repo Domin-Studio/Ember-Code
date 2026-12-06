@@ -335,3 +335,11 @@
 "discord.editing_file" = "{name} 편집 중"
 "discord.in_project" = "{name}에서"
 "discord.idle" = "대기 중"
+
+"cmd.plugin_install_package" = "플러그인: 패키지 파일에서 설치…"
+"cmd.plugin_install_url" = "플러그인: URL에서 설치…"
+"palette.install_url" = ".ember-plugin 파일 또는 Git 저장소의 https:// 주소"
+"palette.install_from" = "{url}에서 설치"
+"plugins.https_only" = "https:// 주소만 허용됩니다."
+"plugins.no_manifest_in_repo" = "저장소 최상위에 plugin.toml이 없습니다."
+"plugins.install_package_title" = "플러그인 패키지(.ember-plugin) 설치"

@@ -8,6 +8,7 @@
 //!   plugin traps instead of freezing the editor.
 
 mod manifest;
+pub mod package;
 
 pub use manifest::{Engines, Manifest, PLUGIN_API};
 
@@ -275,6 +276,18 @@ pub fn install_from_folder(host: &Host, src: &Path, plugins_dir: &Path) -> Resul
     std::fs::write(dest.join("plugin.toml"), text)?;
     std::fs::write(dest.join(&entry), wasm)?;
     Ok(Installed { dir: dest, manifest })
+}
+
+/// Installs a `.ember-plugin` package into `plugins_dir/<id>` after checking
+/// that its entry is a valid plugin.
+pub fn install_package(host: &Host, bytes: &[u8], plugins_dir: &Path) -> Result<Installed> {
+    let contents = package::unpack(bytes)?;
+    if let Some(entry) = &contents.manifest.entry {
+        let wasm = contents.files.iter().find(|(n, _)| n == entry).map(|(_, b)| b.as_slice()).unwrap_or_default();
+        host.check(wasm)?;
+    }
+    let dir = package::write_installed(&contents, plugins_dir)?;
+    Ok(Installed { dir, manifest: contents.manifest })
 }
 
 #[cfg(test)]

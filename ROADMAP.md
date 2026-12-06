@@ -53,10 +53,11 @@ Each milestone ships as reviewed pull requests. Nothing is called "supported" un
 
 ## Phase 4 — Plugin ecosystem
 - ✅ WIT API `ember:plugin@0.1`, Wasmtime plugin host (no WASI, permission-checked host calls, memory cap, per-call fuel), permission prompt with remembered approvals, palette commands, status-bar text, install from folder, example plugin
-- ⏳ `.ember-plugin` packaging, signing, verification
+- ✅ `.ember-plugin` packaging, signing, verification (`ember-plugin` CLI)
 - ⏳ Marketplace UI + registry client
-- ⏳ Sideloading: file, folder, Git URL, direct URL
-- ⏳ Rust plugin SDK + `ember-plugin` CLI + example plugin
+- ✅ Sideloading: file, folder, Git URL, direct URL (https only)
+- ✅ `ember-plugin` CLI (new / build / package / keygen / sign / verify) + example plugin
+- ⏳ Plugin API 0.2: panels, settings, HTTP (`net:`), secrets
 
 ## Phase 5 — Official plugins
 - ✅ Discord Rich Presence: built in (plugins can't open local sockets), off by default, file/folder names opt-in; needs the owner's Discord application ID

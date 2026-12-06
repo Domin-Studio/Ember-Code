@@ -335,3 +335,11 @@
 "discord.editing_file" = "Edytuje {name}"
 "discord.in_project" = "w {name}"
 "discord.idle" = "Bezczynny"
+
+"cmd.plugin_install_package" = "Wtyczki: Zainstaluj z pliku pakietu…"
+"cmd.plugin_install_url" = "Wtyczki: Zainstaluj z adresu URL…"
+"palette.install_url" = "Adres https:// pliku .ember-plugin lub repozytorium Git"
+"palette.install_from" = "Zainstaluj z {url}"
+"plugins.https_only" = "Akceptowane są tylko adresy https://."
+"plugins.no_manifest_in_repo" = "Repozytorium nie ma pliku plugin.toml w katalogu głównym."
+"plugins.install_package_title" = "Zainstaluj pakiet wtyczki (.ember-plugin)"
