@@ -259,6 +259,7 @@
 "settings.section.files" = "Файли"
 "settings.section.terminal" = "Термінал"
 "settings.section.update" = "Оновлення"
+"settings.section.plugins" = "Плагіни"
 "settings.channel.stable" = "Стабільний"
 "settings.channel.preview" = "Попередній (з попередніми випусками)"
 "settings.channel.none" = "Немає (без перевірки оновлень)"

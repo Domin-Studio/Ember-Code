@@ -22,6 +22,93 @@ const PERMISSIONS: &[&str] = &[
 ];
 const PREFIXED: &[&str] = &["fs.read:", "net:", "process:"];
 
+/// At most this many settings per plugin.
+const MAX_SETTINGS: usize = 32;
+
+/// A setting the plugin declares in `[[settings]]`; Ember Code shows it in
+/// Settings → Plugins and saves it under `[plugins."<id>"]`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SettingSpec {
+    pub key: String,
+    #[serde(rename = "type")]
+    pub kind: SettingKind,
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub default: Option<SettingValue>,
+    /// The values a `choice` setting allows.
+    #[serde(default)]
+    pub options: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SettingKind {
+    Boolean,
+    String,
+    Choice,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
+pub enum SettingValue {
+    Bool(bool),
+    Text(String),
+}
+
+impl SettingValue {
+    /// As the plugin sees it through `get-config`.
+    pub fn as_text(&self) -> String {
+        match self {
+            Self::Bool(b) => b.to_string(),
+            Self::Text(s) => s.clone(),
+        }
+    }
+}
+
+impl SettingSpec {
+    /// The default, or the type's empty value.
+    pub fn default_value(&self) -> SettingValue {
+        match (&self.default, self.kind) {
+            (Some(v), _) => v.clone(),
+            (None, SettingKind::Boolean) => SettingValue::Bool(false),
+            (None, SettingKind::Choice) => SettingValue::Text(self.options.first().cloned().unwrap_or_default()),
+            (None, SettingKind::String) => SettingValue::Text(String::new()),
+        }
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        let key_ok = !self.key.is_empty()
+            && self.key.len() <= 40
+            && self.key.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+        if !key_ok {
+            return Err(format!("invalid setting key \"{}\" (lowercase letters, digits and _)", self.key));
+        }
+        if self.title.trim().is_empty() || self.title.chars().count() > 60 {
+            return Err(format!("setting {}: title must be 1-60 characters", self.key));
+        }
+        if self.description.chars().count() > 300 {
+            return Err(format!("setting {}: description is over 300 characters", self.key));
+        }
+        let default_ok = match (&self.default, self.kind) {
+            (None, _) => true,
+            (Some(SettingValue::Bool(_)), SettingKind::Boolean) => true,
+            (Some(SettingValue::Text(_)), SettingKind::String) => true,
+            (Some(SettingValue::Text(v)), SettingKind::Choice) => self.options.contains(v),
+            _ => false,
+        };
+        if !default_ok {
+            return Err(format!("setting {}: default doesn't match its type", self.key));
+        }
+        if (self.kind == SettingKind::Choice) == self.options.is_empty() {
+            return Err(format!("setting {}: `options` is required for (and only for) choice", self.key));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Engines {
     pub ember: String,
@@ -42,6 +129,8 @@ pub struct Manifest {
     pub entry: Option<String>,
     #[serde(default)]
     pub permissions: Vec<String>,
+    #[serde(default)]
+    pub settings: Vec<SettingSpec>,
 }
 
 impl Manifest {
@@ -83,7 +172,27 @@ impl Manifest {
         {
             return Err(format!("invalid entry \"{entry}\""));
         }
+        if self.settings.len() > MAX_SETTINGS {
+            return Err(format!("too many settings (at most {MAX_SETTINGS})"));
+        }
+        for (i, s) in self.settings.iter().enumerate() {
+            s.validate()?;
+            if self.settings[..i].iter().any(|o| o.key == s.key) {
+                return Err(format!("setting {} is declared twice", s.key));
+            }
+        }
         Ok(())
+    }
+
+    /// The plugin's settings as it sees them: declared defaults, then the user's values.
+    pub fn config(
+        &self,
+        user: impl IntoIterator<Item = (String, String)>,
+    ) -> std::collections::BTreeMap<String, String> {
+        let mut config: std::collections::BTreeMap<String, String> =
+            self.settings.iter().map(|s| (s.key.clone(), s.default_value().as_text())).collect();
+        config.extend(user);
+        config
     }
 
     /// Human-readable description of each permission, for the approval prompt.
@@ -130,6 +239,53 @@ categories = ["other"]
 ember = ">=0.1.0"
 plugin_api = "0.1"
 "#;
+
+    #[test]
+    fn settings_are_checked_and_defaults_apply() {
+        let with = |settings: &str| Manifest::parse(&format!("{GOOD}\n{settings}"));
+        let m = with(
+            r#"
+[[settings]]
+key = "client_id"
+type = "string"
+title = "Application ID"
+[[settings]]
+key = "show_file_name"
+type = "boolean"
+title = "Show file name"
+default = true
+[[settings]]
+key = "mode"
+type = "choice"
+title = "Mode"
+options = ["fast", "slow"]
+"#,
+        )
+        .unwrap();
+        assert_eq!(m.settings.len(), 3);
+        let config = m.config([("client_id".to_string(), "42".to_string())]);
+        assert_eq!(config["client_id"], "42", "the user's value wins");
+        assert_eq!(config["show_file_name"], "true", "declared default");
+        assert_eq!(config["mode"], "fast", "a choice defaults to its first option");
+
+        let bad = [
+            ("key = \"Bad Key\"\ntype = \"string\"\ntitle = \"x\"", "invalid setting key"),
+            ("key = \"a\"\ntype = \"boolean\"\ntitle = \"x\"\ndefault = \"yes\"", "default doesn't match"),
+            ("key = \"a\"\ntype = \"choice\"\ntitle = \"x\"", "options"),
+            (
+                "key = \"a\"\ntype = \"choice\"\ntitle = \"x\"\noptions = [\"b\"]\ndefault = \"c\"",
+                "default doesn't match",
+            ),
+            ("key = \"a\"\ntype = \"string\"\ntitle = \"\"", "title"),
+            ("key = \"a\"\ntype = \"number\"\ntitle = \"x\"", "unknown variant"),
+        ];
+        for (body, error) in bad {
+            let e = with(&format!("[[settings]]\n{body}")).unwrap_err();
+            assert!(e.contains(error), "{body}: {e}");
+        }
+        let twice = "[[settings]]\nkey = \"a\"\ntype = \"string\"\ntitle = \"x\"\n".repeat(2);
+        assert!(with(&twice).unwrap_err().contains("twice"));
+    }
 
     #[test]
     fn parses_and_describes_permissions() {

@@ -4,6 +4,9 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 ### Added
+- Plugin settings: plugins declare `[[settings]]` in `plugin.toml` and get their own group under
+  **Settings → Plugins** (switches, text boxes, drop-downs). Changes are saved under `[plugins."<id>"]`
+  and the plugin restarts with them. Saving settings.toml in the editor now applies it immediately.
 - Visual polish: file-type icons tinted per language (tabs, explorer, search, Source Control);
   redesigned tabs (accent bar, hover close, unsaved dot); breadcrumbs under the tab bar; short
   fade-and-slide entrance animations for toasts, the command palette, hover and completion popups

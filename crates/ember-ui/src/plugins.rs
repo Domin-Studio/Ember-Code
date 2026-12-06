@@ -52,6 +52,8 @@ pub struct PluginStore {
     /// Discord presences plugins set (by plugin id), and when this session began.
     presences: BTreeMap<String, (String, ember_discord::Presence)>,
     session_start: u64,
+    /// The settings each plugin was last started with, to restart it when they change.
+    started_with: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 impl EventEmitter<PluginEvent> for PluginStore {}
@@ -77,6 +79,7 @@ impl PluginStore {
             session_start: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_secs()),
+            started_with: BTreeMap::new(),
         };
         store.load_all(cx);
         store
@@ -158,14 +161,8 @@ impl PluginStore {
     /// Compiles, instantiates and activates a plugin on a background thread.
     fn start(&mut self, installed: Installed, cx: &mut Context<Self>) {
         let Some(host) = self.host() else { return };
-        // The plugin's own section of the settings, as text.
-        let config: BTreeMap<String, String> = cx
-            .try_global::<crate::theme::SettingsState>()
-            .and_then(|s| s.0.plugins.get(&installed.manifest.id))
-            .map(|t| {
-                t.iter().map(|(k, v)| (k.clone(), v.as_str().map_or_else(|| v.to_string(), str::to_string))).collect()
-            })
-            .unwrap_or_default();
+        let config = config_for(&installed.manifest, cx);
+        self.started_with.insert(installed.manifest.id.clone(), config.clone());
         let plugins = self.plugins.clone();
         let workspace = self.workspace.clone();
         let active = self.active_file.clone();
@@ -179,7 +176,9 @@ impl PluginStore {
                     let mut p = host.load(m, &wasm, granted, workspace, config).map_err(|e| e.to_string())?;
                     let mut effects = p.activate().map_err(|e| e.to_string())?;
                     effects.extend(p.set_active_file(active).map_err(|e| e.to_string())?);
-                    plugins.lock().unwrap_or_else(|e| e.into_inner()).push(p);
+                    let mut plugins = plugins.lock().unwrap_or_else(|e| e.into_inner());
+                    plugins.retain(|old| old.manifest.id != p.manifest.id); // a restart replaces it
+                    plugins.push(p);
                     Ok::<_, String>(effects)
                 })
                 .await;
@@ -331,6 +330,36 @@ impl PluginStore {
         self.installed.values().map(|(_, m)| (m.clone(), running.iter().any(|p| p.manifest.id == m.id))).collect()
     }
 
+    /// Restarts running plugins whose settings changed, so they see the new values.
+    pub fn settings_changed(&mut self, cx: &mut Context<Self>) {
+        let running: Vec<String> =
+            self.plugins.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|p| p.manifest.id.clone()).collect();
+        for id in running {
+            let Some((dir, manifest)) = self.installed.get(&id).cloned() else { continue };
+            if self.started_with.get(&id) != Some(&config_for(&manifest, cx)) {
+                self.presences.remove(&id); // the new instance sets its own
+                self.start(Installed { dir, manifest }, cx);
+            }
+        }
+    }
+
+    /// Installed plugins that declare settings: (id, name, settings), by name.
+    pub fn plugin_settings(&self) -> Vec<(String, String, Vec<ember_plugin_host::SettingSpec>)> {
+        let mut out: Vec<_> = self
+            .installed
+            .values()
+            .filter(|(_, m)| !m.settings.is_empty())
+            .map(|(_, m)| (m.id.clone(), m.name.clone(), m.settings.clone()))
+            .collect();
+        out.sort_by_key(|p| p.1.to_lowercase());
+        out
+    }
+
+    #[cfg(test)]
+    pub(crate) fn started_with_for_test(&self, id: &str) -> Option<BTreeMap<String, String>> {
+        self.started_with.get(id).cloned()
+    }
+
     /// Stops a plugin, forgets its approval and deletes its folder.
     pub fn uninstall(&mut self, id: &str, cx: &mut Context<Self>) {
         self.plugins.lock().unwrap_or_else(|e| e.into_inner()).retain(|p| p.manifest.id != id);
@@ -339,6 +368,7 @@ impl PluginStore {
             self.save_approvals();
         }
         self.presences.remove(id);
+        self.started_with.remove(id);
         if let Some((dir, manifest)) = self.installed.remove(id) {
             match std::fs::remove_dir_all(&dir) {
                 Ok(()) => cx.emit(PluginEvent::Notice(tf("plugins.uninstalled", &[("name", &manifest.name)]), false)),
@@ -497,6 +527,21 @@ fn test_download(v: &crate::marketplace::Version) -> Option<Result<(Vec<u8>, boo
         let _ = v;
         None
     }
+}
+
+/// What a plugin sees through `get-config`: its declared defaults, then the
+/// user's `[plugins."<id>"]` values as text.
+fn config_for(manifest: &Manifest, cx: &gpui::App) -> BTreeMap<String, String> {
+    let user = cx
+        .try_global::<crate::theme::SettingsState>()
+        .and_then(|s| s.0.plugins.get(&manifest.id))
+        .map(|t| {
+            t.iter()
+                .map(|(k, v)| (k.clone(), v.as_str().map_or_else(|| v.to_string(), str::to_string)))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    manifest.config(user)
 }
 
 fn log_line(line: &str) {

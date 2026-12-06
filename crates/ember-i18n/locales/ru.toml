@@ -259,6 +259,7 @@
 "settings.section.files" = "Файлы"
 "settings.section.terminal" = "Терминал"
 "settings.section.update" = "Обновления"
+"settings.section.plugins" = "Плагины"
 "settings.channel.stable" = "Стабильный"
 "settings.channel.preview" = "Предварительный (включая пре-релизы)"
 "settings.channel.none" = "Нет (без проверки обновлений)"

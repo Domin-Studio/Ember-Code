@@ -380,6 +380,7 @@ impl Workspace {
         let theme = ember_theme::builtin_theme(&settings.workbench.theme);
         cx.set_global(SettingsState(settings));
         cx.set_global(ThemeState(theme));
+        self.plugins.update(cx, |p, cx| p.settings_changed(cx));
         for e in errors {
             self.notify(e.to_string(), true, cx);
         }
@@ -737,6 +738,14 @@ impl Workspace {
                     this.update_title(window, cx);
                     if this.root.as_ref().is_some_and(|r| path.starts_with(&r.path)) {
                         this.explorer.update(cx, |e, cx| e.refresh(cx));
+                    }
+                    // Saving a settings file applies it (and restarts plugins whose settings changed).
+                    let root = this.root.as_ref().map(|r| r.path.clone());
+                    let is_settings = crate::user_settings_path().is_some_and(|p| p == *path)
+                        || root.as_ref().is_some_and(|r| *path == r.join(".ember").join("settings.toml"));
+                    if is_settings {
+                        this.reload_settings(root.as_deref(), cx);
+                        cx.refresh_windows();
                     }
                 }
                 EditorEvent::Error(msg) => this.notify(msg.clone(), true, cx),
@@ -1279,7 +1288,8 @@ impl Workspace {
     /// Opens (or shows) the Settings tab and focuses its search box.
     fn on_open_settings(&mut self, _: &OpenSettings, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings_page.is_none() {
-            let page = cx.new(SettingsPage::new);
+            let plugins = self.plugins.clone();
+            let page = cx.new(|cx| SettingsPage::new(Some(plugins), cx));
             let sub = cx.subscribe(&page, |this, _, ev: &SettingsPageEvent, cx| match ev {
                 SettingsPageEvent::Changed("workbench", "theme") => {
                     let name = cx.settings().workbench.theme.clone();
@@ -1292,6 +1302,7 @@ impl Workspace {
                     cx.refresh_windows(); // labels are looked up while rendering
                 }
                 SettingsPageEvent::Changed(..) => {}
+                SettingsPageEvent::PluginChanged => this.plugins.update(cx, |p, cx| p.settings_changed(cx)),
             });
             self.settings_page = Some((page, sub));
         }

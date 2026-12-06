@@ -260,6 +260,7 @@
 "settings.section.files" = "Files"
 "settings.section.terminal" = "Terminal"
 "settings.section.update" = "Updates"
+"settings.section.plugins" = "Plugins"
 "settings.channel.stable" = "Stable"
 "settings.channel.preview" = "Preview (includes pre-releases)"
 "settings.channel.none" = "None (no update checks)"

@@ -259,6 +259,7 @@
 "settings.section.files" = "Dosyalar"
 "settings.section.terminal" = "Terminal"
 "settings.section.update" = "Güncellemeler"
+"settings.section.plugins" = "Eklentiler"
 "settings.channel.stable" = "Kararlı"
 "settings.channel.preview" = "Önizleme (ön sürümler dahil)"
 "settings.channel.none" = "Hiçbiri (güncelleme denetimi yok)"
