@@ -35,7 +35,7 @@ Syntax highlighting (tree-sitter) covers Rust, Python, JavaScript/JSX, TypeScrip
 Debugging, replace across files, split editors and plugins are planned.
 
 ## Language servers
-Ember Code uses language servers that are **already installed** and on your `PATH`; it doesn't download anything. For Rust: `rustup component add rust-analyzer`. Others: `typescript-language-server`, `pyright-langserver`, `gopls`, `clangd`, `vscode-json-language-server` / `-css-` / `-html-`. When one is found, you get error underlines (counts in the status bar), hover, `F12` go to definition, `Ctrl+Space` completion and `Shift+Alt+F` formatting.
+Ember Code uses language servers that are **already installed** and on your `PATH`; it doesn't download anything. For Rust: `rustup component add rust-analyzer`. Others: `typescript-language-server`, `pyright-langserver`, `gopls`, `clangd`, `vscode-json-language-server` / `-css-` / `-html-`. When one is found, you get error underlines (counts in the status bar), hover, `F12` go to definition, `Shift+F12` find references, `F2` rename, `Ctrl+.` quick fixes, parameter hints, `Ctrl+Space` completion and `Shift+Alt+F` formatting. Edits are sent incrementally when the server supports it.
 
 ## Git
 In a Git repository the status bar shows the branch, the explorer marks changed (**M**), new (**U**) and conflicted files, and the gutter marks lines changed since the last commit. `Ctrl+Shift+G` opens Source Control to stage, discard and commit. Ember Code runs your installed `git`, so your hooks, credential helper and commit signing apply as usual.

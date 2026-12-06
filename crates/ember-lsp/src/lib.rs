@@ -3,12 +3,14 @@
 //! server serves which language, and position conversions.
 
 mod client;
+mod edits;
 mod position;
 mod registry;
 mod transport;
 mod uri;
 
 pub use client::{Client, ClientError, ServerNotification};
+pub use edits::{FileEdits, file_edits, incremental_change};
 pub use lsp_types;
 pub use position::{Encoding, char_to_position, position_to_char};
 pub use registry::{ServerConfig, default_servers, find_executable, server_for};

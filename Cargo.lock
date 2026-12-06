@@ -1907,6 +1907,7 @@ dependencies = [
  "ember-updater",
  "futures",
  "gpui",
+ "ropey",
  "serde",
  "serde_json",
  "tempfile",

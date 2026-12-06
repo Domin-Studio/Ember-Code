@@ -5,8 +5,8 @@
 use super::{Editor, EditorEvent};
 use crate::theme::{ActiveTheme, c};
 use gpui::{
-    AnyElement, Context, Corner, IntoElement, MouseMoveEvent, Pixels, Point, SharedString, Window, actions, anchored,
-    deferred, div, point, prelude::*, px,
+    AnyElement, Context, Corner, HighlightStyle, IntoElement, MouseMoveEvent, Pixels, Point, SharedString, StyledText,
+    Window, actions, anchored, deferred, div, point, prelude::*, px,
 };
 use std::ops::Range;
 use std::time::Duration;
@@ -20,9 +20,23 @@ actions!(
         CompletionNext,
         CompletionPrev,
         CompletionAccept,
-        CompletionDismiss
+        CompletionDismiss,
+        FindReferences,
+        RenameSymbol,
+        QuickFix,
+        TriggerParameterHints,
+        SignatureDismiss
     ]
 );
+
+/// A function signature shown while typing its arguments.
+pub(super) struct SignatureView {
+    pub(super) label: String,
+    /// Byte range of the current parameter in `label`.
+    pub(super) active: Option<Range<usize>>,
+    /// Where it was requested; moving before it (or off its line) hides it.
+    pub(super) anchor: usize,
+}
 
 /// How long the mouse must rest before a hover is requested.
 const HOVER_DELAY: Duration = Duration::from_millis(500);
@@ -202,6 +216,76 @@ impl Editor {
         cx.emit(EditorEvent::Format);
     }
 
+    pub(super) fn find_references(&mut self, _: &FindReferences, _: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(EditorEvent::References(self.state.selections().primary().head));
+    }
+
+    pub(super) fn rename_symbol(&mut self, _: &RenameSymbol, _: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(EditorEvent::Rename(self.state.selections().primary().head));
+    }
+
+    pub(super) fn quick_fix(&mut self, _: &QuickFix, _: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(EditorEvent::CodeActions);
+    }
+
+    pub(super) fn trigger_parameter_hints(
+        &mut self,
+        _: &TriggerParameterHints,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.emit(EditorEvent::SignatureHelp(self.state.selections().primary().head));
+    }
+
+    /// Escape: closes the completion list first, then the signature.
+    pub(super) fn signature_dismiss(&mut self, _: &SignatureDismiss, _: &mut Window, cx: &mut Context<Self>) {
+        if self.completion.is_some() {
+            self.completion = None;
+        } else {
+            self.signature = None;
+        }
+        cx.notify();
+    }
+
+    /// Characters after which the language server offers signature help.
+    pub fn set_signature_triggers(&mut self, triggers: Vec<String>) {
+        self.signature_triggers = triggers;
+    }
+
+    pub fn show_signature(
+        &mut self,
+        label: String,
+        active: Option<Range<usize>>,
+        offset: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let anchor = self.signature.as_ref().map_or(offset, |s| s.anchor.min(offset));
+        self.signature = Some(SignatureView { label, active, anchor });
+        cx.notify();
+    }
+
+    pub fn hide_signature(&mut self, cx: &mut Context<Self>) {
+        if self.signature.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Hides the signature once the cursor leaves the call's line or moves before it.
+    pub(super) fn check_signature(&mut self) {
+        if let Some(s) = &self.signature {
+            let head = self.state.selections().primary().head;
+            let b = &self.state.buffer;
+            if head < s.anchor || b.char_to_line(head) != b.char_to_line(s.anchor.min(b.len_chars())) {
+                self.signature = None;
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn signature_for_test(&self) -> Option<(String, Option<String>)> {
+        self.signature.as_ref().map(|s| (s.label.clone(), s.active.clone().map(|r| s.label[r].to_string())))
+    }
+
     /// Applies server edits (char ranges, non-overlapping) as one undo step.
     pub fn apply_edits(&mut self, edits: Vec<(Range<usize>, String)>, cx: &mut Context<Self>) -> usize {
         self.replace_ranges(edits, cx)
@@ -319,6 +403,47 @@ impl Editor {
         let ui = cx.theme().ui.clone();
         let font = cx.settings().editor.font_family.clone();
         let mut out = Vec::new();
+        // Signature help sits just above the cursor's line.
+        if let Some(sig) = &self.signature
+            && let Some(below) = self.point_for_offset(self.state.selections().primary().head)
+        {
+            let lh = self.layout.as_ref().map_or(px(20.), |l| l.line_height);
+            let at = point(below.x, below.y - lh - px(2.));
+            let highlights = sig.active.clone().map(|r| {
+                (
+                    r,
+                    HighlightStyle {
+                        color: Some(c(ui.accent).into()),
+                        font_weight: Some(gpui::FontWeight::BOLD),
+                        ..Default::default()
+                    },
+                )
+            });
+            out.push(
+                deferred(
+                    anchored().position(at).anchor(Corner::BottomLeft).snap_to_window().child(crate::ui_kit::appear(
+                        div()
+                            .id("signature")
+                            .occlude()
+                            .max_w(px(640.))
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .bg(c(ui.surface_raised))
+                            .border_1()
+                            .border_color(c(ui.border))
+                            .shadow_md()
+                            .text_sm()
+                            .font_family(SharedString::from(font.clone()))
+                            .text_color(c(ui.text))
+                            .child(StyledText::new(SharedString::from(sig.label.clone())).with_highlights(highlights)),
+                        ("signature-in", sig.anchor),
+                    )),
+                )
+                .with_priority(2)
+                .into_any_element(),
+            );
+        }
         if let Some(h) = &self.hover {
             out.push(
                 deferred(

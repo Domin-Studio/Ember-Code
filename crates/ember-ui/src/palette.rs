@@ -20,6 +20,9 @@ pub enum PaletteMode {
     Themes,
     Branches,
     Languages,
+    References,
+    CodeActions,
+    Rename,
 }
 
 pub enum PaletteEvent {
@@ -31,6 +34,9 @@ pub enum PaletteEvent {
     ChooseBranch(ember_git::Branch),
     RunPlugin { plugin_id: String, command: String },
     ChooseLanguage(String),
+    OpenLocation { path: PathBuf, range: ember_lsp::lsp_types::Range, encoding: ember_lsp::Encoding },
+    ChooseIndex(usize),
+    Rename(String),
 }
 
 impl EventEmitter<PaletteEvent> for Palette {}
@@ -43,6 +49,9 @@ enum Payload {
     Branch(ember_git::Branch),
     Plugin(String, String),
     Language(String),
+    Location(PathBuf, ember_lsp::lsp_types::Range, ember_lsp::Encoding),
+    Index(usize),
+    Rename,
 }
 
 struct Item {
@@ -134,6 +143,40 @@ impl Palette {
         Self::with_items(PaletteMode::Languages, items, cx)
     }
 
+    /// Places to jump to (references): label, detail, and the location.
+    pub fn locations(
+        items: Vec<(String, Option<String>, PathBuf, ember_lsp::lsp_types::Range, ember_lsp::Encoding)>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let items = items
+            .into_iter()
+            .map(|(label, detail, path, range, enc)| Item {
+                label,
+                detail,
+                payload: Payload::Location(path, range, enc),
+            })
+            .collect();
+        Self::with_items(PaletteMode::References, items, cx)
+    }
+
+    /// A list of titles; choosing one reports its index.
+    pub fn code_actions(titles: Vec<String>, cx: &mut Context<Self>) -> Self {
+        let items = titles
+            .into_iter()
+            .enumerate()
+            .map(|(i, label)| Item { label, detail: None, payload: Payload::Index(i) })
+            .collect();
+        Self::with_items(PaletteMode::CodeActions, items, cx)
+    }
+
+    /// Asks for a new name, starting from the current one.
+    pub fn rename(current: &str, cx: &mut Context<Self>) -> Self {
+        let mut p = Self::with_items(PaletteMode::Rename, Vec::new(), cx);
+        p.query = current.to_string();
+        p.refilter();
+        p
+    }
+
     pub fn files(root: Option<&Path>, files: Option<Arc<Vec<PathBuf>>>, cx: &mut Context<Self>) -> Self {
         let mut p = Self::with_items(PaletteMode::Files, Vec::new(), cx);
         p.loading = files.is_none();
@@ -184,6 +227,18 @@ impl Palette {
     }
 
     fn refilter(&mut self) {
+        if self.mode == PaletteMode::Rename {
+            // One entry that follows what is typed.
+            let name = self.query.trim().to_string();
+            self.items = vec![Item {
+                label: ember_i18n::tf("palette.rename_to", &[("name", &name)]),
+                detail: None,
+                payload: Payload::Rename,
+            }];
+            self.matches = if name.is_empty() { Vec::new() } else { vec![(0, Vec::new())] };
+            self.selected = 0;
+            return;
+        }
         let mut scored: Vec<(i64, usize, Vec<usize>)> = self
             .items
             .iter()
@@ -227,6 +282,9 @@ impl Palette {
             Payload::Branch(b) => PaletteEvent::ChooseBranch(b),
             Payload::Plugin(plugin_id, command) => PaletteEvent::RunPlugin { plugin_id, command },
             Payload::Language(code) => PaletteEvent::ChooseLanguage(code),
+            Payload::Location(path, range, encoding) => PaletteEvent::OpenLocation { path, range, encoding },
+            Payload::Index(i) => PaletteEvent::ChooseIndex(i),
+            Payload::Rename => PaletteEvent::Rename(self.query.trim().to_string()),
         };
         cx.emit(event);
     }
@@ -268,6 +326,9 @@ impl Palette {
             PaletteMode::Themes => t("palette.themes"),
             PaletteMode::Branches => t("palette.branches"),
             PaletteMode::Languages => t("palette.languages"),
+            PaletteMode::References => t("palette.references"),
+            PaletteMode::CodeActions => t("palette.code_actions"),
+            PaletteMode::Rename => t("palette.rename"),
         }
     }
 }

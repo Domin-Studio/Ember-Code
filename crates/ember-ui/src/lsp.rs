@@ -24,6 +24,23 @@ pub enum LspEvent {
         range: lsp::Range,
         encoding: Encoding,
     },
+    References(Vec<Reference>),
+    /// Titles of the available code actions (choose with `choose_code_action`).
+    CodeActions(Vec<String>),
+    /// Edits to apply across files (rename, code actions, server requests).
+    ApplyEdit {
+        edits: ember_lsp::FileEdits,
+        encoding: Encoding,
+    },
+}
+
+/// One place a symbol is used, with its line's text.
+#[derive(Clone, Debug)]
+pub struct Reference {
+    pub path: PathBuf,
+    pub range: lsp::Range,
+    pub encoding: Encoding,
+    pub preview: String,
 }
 
 /// Starts a client; replaceable in tests with an in-process fake server.
@@ -44,6 +61,8 @@ struct Doc {
     server: String,
     language_id: String,
     synced_version: Option<u64>,
+    /// The text the server last saw, to send only what changed.
+    synced_text: Option<ropey::Rope>,
     lsp_version: i32,
     _sub: Subscription,
 }
@@ -59,6 +78,8 @@ pub struct LspStore {
     configs: Vec<ServerConfig>,
     launcher: Launcher,
     sync_task: Option<Task<()>>,
+    /// The last code actions offered: server, its encoding, the actions.
+    code_actions: Option<(String, Encoding, Vec<lsp::CodeActionOrCommand>)>,
 }
 
 impl EventEmitter<LspEvent> for LspStore {}
@@ -102,6 +123,7 @@ impl LspStore {
             configs,
             launcher,
             sync_task: None,
+            code_actions: None,
         }
     }
 
@@ -158,6 +180,7 @@ impl LspStore {
                 server: config.name.clone(),
                 language_id: language.to_string(),
                 synced_version: None,
+                synced_text: None,
                 lsp_version: 0,
                 _sub: sub,
             },
@@ -265,12 +288,24 @@ impl LspStore {
             .as_ref()
             .and_then(|c| c.trigger_characters.clone())
             .unwrap_or_default();
-        let (text, version) = editor.update(cx, |e, _| {
+        let signature_triggers = client
+            .capabilities
+            .signature_help_provider
+            .as_ref()
+            .map(|s| {
+                let mut t = s.trigger_characters.clone().unwrap_or_default();
+                t.extend(s.retrigger_characters.clone().unwrap_or_default());
+                t
+            })
+            .unwrap_or_default();
+        let (text, version, rope) = editor.update(cx, |e, _| {
             e.set_completion_triggers(triggers);
-            (e.state.buffer.text(), e.state.buffer.version())
+            e.set_signature_triggers(signature_triggers);
+            (e.state.buffer.text(), e.state.buffer.version(), e.state.buffer.rope().clone())
         });
         doc.lsp_version = 1;
         doc.synced_version = Some(version);
+        doc.synced_text = Some(rope);
         client.notify::<notif::DidOpenTextDocument>(lsp::DidOpenTextDocumentParams {
             text_document: lsp::TextDocumentItem {
                 uri: path_to_uri(path),
@@ -292,14 +327,22 @@ impl LspStore {
             return;
         }
         doc.synced_version = Some(version);
+        let rope = e.state.buffer.rope().clone();
+        // Only the changed part when the server accepts that, else the whole text.
+        let change = match &doc.synced_text {
+            Some(old) if wants_incremental(client) => {
+                match ember_lsp::incremental_change(old, &rope, client.encoding) {
+                    Some(c) => c,
+                    None => return,
+                }
+            }
+            _ => lsp::TextDocumentContentChangeEvent { range: None, range_length: None, text: rope.to_string() },
+        };
+        doc.synced_text = Some(rope);
         doc.lsp_version += 1;
         client.notify::<notif::DidChangeTextDocument>(lsp::DidChangeTextDocumentParams {
             text_document: lsp::VersionedTextDocumentIdentifier { uri: path_to_uri(path), version: doc.lsp_version },
-            content_changes: vec![lsp::TextDocumentContentChangeEvent {
-                range: None,
-                range_length: None,
-                text: e.state.buffer.text(),
-            }],
+            content_changes: vec![change],
         });
     }
 
@@ -324,6 +367,10 @@ impl LspStore {
             EditorEvent::GoToDefinition(offset) => self.definition(&path, editor, *offset, cx),
             EditorEvent::Complete(offset) => self.complete(&path, editor, *offset, cx),
             EditorEvent::Format => self.format(&path, editor, cx),
+            EditorEvent::References(offset) => self.references(&path, editor, *offset, cx),
+            EditorEvent::CodeActions => self.code_actions_at(&path, editor, cx),
+            EditorEvent::SignatureHelp(offset) => self.signature_help(&path, editor, *offset, cx),
+            EditorEvent::Rename(_) => {} // the workspace asks for the new name, then calls `rename`
             EditorEvent::Saved(p) => self.did_save(p, cx),
             EditorEvent::Error(_) => {}
         }
@@ -464,6 +511,181 @@ impl LspStore {
         .detach();
     }
 
+    fn references(&mut self, path: &Path, editor: Entity<Editor>, offset: usize, cx: &mut Context<Self>) {
+        let Some((client, pos)) = self.prepare(path, &editor, offset, cx) else {
+            cx.emit(LspEvent::Notice(t("lsp.no_server").into(), false));
+            return;
+        };
+        let encoding = client.encoding;
+        let request = client.request::<req::References>(lsp::ReferenceParams {
+            text_document_position: pos,
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+            context: lsp::ReferenceContext { include_declaration: true },
+        });
+        // Open documents may differ from disk: previews come from them.
+        let open: HashMap<PathBuf, ropey::Rope> = self
+            .docs
+            .iter()
+            .filter_map(|(p, d)| d.editor.upgrade().map(|e| (p.clone(), e.read(cx).state.buffer.rope().clone())))
+            .collect();
+        cx.spawn(async move |this, cx| {
+            let locations = match request.await {
+                Ok(v) => v.unwrap_or_default(),
+                Err(e) => {
+                    this.update(cx, |_, cx| cx.emit(LspEvent::Notice(e.to_string(), true))).ok();
+                    return;
+                }
+            };
+            let refs =
+                cx.background_executor().spawn(async move { reference_previews(locations, &open, encoding) }).await;
+            this.update(cx, |_, cx| cx.emit(LspEvent::References(refs))).ok();
+        })
+        .detach();
+    }
+
+    /// Renames the symbol at `offset` in every file the server reports.
+    pub fn rename(&mut self, editor: Entity<Editor>, offset: usize, new_name: String, cx: &mut Context<Self>) {
+        let Some(path) = editor.read(cx).path().map(Path::to_path_buf) else { return };
+        let Some((client, pos)) = self.prepare(&path, &editor, offset, cx) else {
+            cx.emit(LspEvent::Notice(t("lsp.no_server").into(), false));
+            return;
+        };
+        if client.capabilities.rename_provider.is_none() {
+            cx.emit(LspEvent::Notice(t("lsp.cannot_rename").into(), false));
+            return;
+        }
+        let encoding = client.encoding;
+        let request = client.request::<req::Rename>(lsp::RenameParams {
+            text_document_position: pos,
+            new_name,
+            work_done_progress_params: Default::default(),
+        });
+        cx.spawn(async move |this, cx| {
+            let result = request.await;
+            this.update(cx, |_, cx| match result {
+                Ok(Some(edit)) => cx.emit(LspEvent::ApplyEdit { edits: ember_lsp::file_edits(edit), encoding }),
+                Ok(None) => cx.emit(LspEvent::Notice(t("lsp.cannot_rename").into(), false)),
+                Err(e) => cx.emit(LspEvent::Notice(tf("lsp.rename_failed", &[("error", &e)]), true)),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Code actions for the selection (or the cursor), with the problems there.
+    fn code_actions_at(&mut self, path: &Path, editor: Entity<Editor>, cx: &mut Context<Self>) {
+        let sel = editor.read(cx).state.selections().primary();
+        let Some((client, pos)) = self.prepare(path, &editor, sel.start(), cx) else {
+            cx.emit(LspEvent::Notice(t("lsp.no_server").into(), false));
+            return;
+        };
+        if client.capabilities.code_action_provider.is_none() {
+            cx.emit(LspEvent::Notice(t("lsp.no_code_actions").into(), false));
+            return;
+        }
+        let encoding = client.encoding;
+        let server = self.docs.get(path).map(|d| d.server.clone()).unwrap_or_default();
+        let end = char_to_position(editor.read(cx).state.buffer.rope(), sel.end(), encoding);
+        let range = lsp::Range { start: pos.position, end };
+        let diagnostics: Vec<lsp::Diagnostic> = self
+            .diagnostics
+            .get(path)
+            .map(|(_, ds)| {
+                ds.iter()
+                    .filter(|d| d.range.start.line <= range.end.line && d.range.end.line >= range.start.line)
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        let request = client.request::<req::CodeActionRequest>(lsp::CodeActionParams {
+            text_document: pos.text_document,
+            range,
+            context: lsp::CodeActionContext {
+                diagnostics,
+                only: None,
+                trigger_kind: Some(lsp::CodeActionTriggerKind::INVOKED),
+            },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        });
+        cx.spawn(async move |this, cx| {
+            let actions = request.await.ok().flatten().unwrap_or_default();
+            this.update(cx, |this, cx| {
+                if actions.is_empty() {
+                    cx.emit(LspEvent::Notice(t("lsp.no_code_actions").into(), false));
+                    return;
+                }
+                let titles = actions
+                    .iter()
+                    .map(|a| match a {
+                        lsp::CodeActionOrCommand::Command(c) => c.title.clone(),
+                        lsp::CodeActionOrCommand::CodeAction(a) => a.title.clone(),
+                    })
+                    .collect();
+                this.code_actions = Some((server, encoding, actions));
+                cx.emit(LspEvent::CodeActions(titles));
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Runs the code action picked from the last list: its edit, then its command.
+    pub fn choose_code_action(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let Some((server, encoding, actions)) = self.code_actions.take() else { return };
+        let Some(client) = self.client(&server) else { return };
+        match actions.into_iter().nth(ix) {
+            Some(lsp::CodeActionOrCommand::Command(c)) => self.execute_command(&client, c, cx),
+            Some(lsp::CodeActionOrCommand::CodeAction(a)) => {
+                if let Some(edit) = a.edit {
+                    cx.emit(LspEvent::ApplyEdit { edits: ember_lsp::file_edits(edit), encoding });
+                }
+                if let Some(c) = a.command {
+                    self.execute_command(&client, c, cx);
+                }
+            }
+            None => {}
+        }
+    }
+
+    fn execute_command(&self, client: &Client, c: lsp::Command, cx: &mut Context<Self>) {
+        let request = client.request::<req::ExecuteCommand>(lsp::ExecuteCommandParams {
+            command: c.command,
+            arguments: c.arguments.unwrap_or_default(),
+            work_done_progress_params: Default::default(),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Err(e) = request.await {
+                this.update(cx, |_, cx| cx.emit(LspEvent::Notice(tf("lsp.command_failed", &[("error", &e)]), true)))
+                    .ok();
+            }
+        })
+        .detach();
+    }
+
+    fn signature_help(&mut self, path: &Path, editor: Entity<Editor>, offset: usize, cx: &mut Context<Self>) {
+        let Some((client, pos)) = self.prepare(path, &editor, offset, cx) else { return };
+        if client.capabilities.signature_help_provider.is_none() {
+            return;
+        }
+        let request = client.request::<req::SignatureHelpRequest>(lsp::SignatureHelpParams {
+            context: None,
+            text_document_position_params: pos,
+            work_done_progress_params: Default::default(),
+        });
+        cx.spawn(async move |_, cx| {
+            let help = request.await.ok().flatten();
+            editor
+                .update(cx, |e, cx| match help.and_then(signature_view) {
+                    Some((label, active)) => e.show_signature(label, active, offset, cx),
+                    None => e.hide_signature(cx),
+                })
+                .ok();
+        })
+        .detach();
+    }
+
     // ------------------------------------------------------------ notifications
 
     fn on_notification(&mut self, server: &str, n: ServerNotification, cx: &mut Context<Self>) {
@@ -502,6 +724,20 @@ impl LspStore {
                 }
                 _ => {}
             },
+            ServerNotification::ApplyEdit { id, params } => {
+                let Some(client) = self.client(server) else { return };
+                let applied = match ember_lsp::serde_json::from_value::<lsp::ApplyWorkspaceEditParams>(params) {
+                    Ok(p) => {
+                        cx.emit(LspEvent::ApplyEdit {
+                            edits: ember_lsp::file_edits(p.edit),
+                            encoding: client.encoding,
+                        });
+                        true
+                    }
+                    Err(_) => false,
+                };
+                client.respond(id, ember_lsp::serde_json::json!({ "applied": applied }));
+            }
             ServerNotification::Exited { stderr } => {
                 let was_ready = matches!(self.servers.get(server), Some(Server::Ready(_)));
                 self.servers.insert(server.to_string(), Server::Failed);
@@ -562,6 +798,79 @@ impl LspStore {
     }
 }
 
+/// Whether the server takes changed ranges rather than whole documents.
+fn wants_incremental(client: &Client) -> bool {
+    match &client.capabilities.text_document_sync {
+        Some(lsp::TextDocumentSyncCapability::Kind(k)) => *k == lsp::TextDocumentSyncKind::INCREMENTAL,
+        Some(lsp::TextDocumentSyncCapability::Options(o)) => o.change == Some(lsp::TextDocumentSyncKind::INCREMENTAL),
+        None => false,
+    }
+}
+
+/// References with the text of their line, sorted by file and position.
+fn reference_previews(
+    locations: Vec<lsp::Location>,
+    open: &HashMap<PathBuf, ropey::Rope>,
+    encoding: Encoding,
+) -> Vec<Reference> {
+    let mut files: HashMap<PathBuf, Option<ropey::Rope>> = HashMap::new();
+    let mut out: Vec<Reference> = locations
+        .into_iter()
+        .filter_map(|l| {
+            let path = ember_lsp::uri_to_path(&l.uri)?;
+            let rope = files
+                .entry(path.clone())
+                .or_insert_with(|| {
+                    open.get(&path)
+                        .cloned()
+                        .or_else(|| std::fs::read_to_string(&path).ok().map(|t| ropey::Rope::from(t.as_str())))
+                })
+                .as_ref();
+            let preview = rope
+                .and_then(|r| {
+                    let line = l.range.start.line as usize;
+                    (line < r.len_lines()).then(|| r.line(line).to_string())
+                })
+                .map(|s| s.trim().chars().take(200).collect())
+                .unwrap_or_default();
+            Some(Reference { path, range: l.range, encoding, preview })
+        })
+        .collect();
+    out.sort_by(|a, b| {
+        a.path
+            .cmp(&b.path)
+            .then(a.range.start.line.cmp(&b.range.start.line))
+            .then(a.range.start.character.cmp(&b.range.start.character))
+    });
+    out
+}
+
+/// The active signature's label and the byte range of its current parameter.
+fn signature_view(help: lsp::SignatureHelp) -> Option<(String, Option<std::ops::Range<usize>>)> {
+    let ix = help.active_signature.unwrap_or(0) as usize;
+    let sig = help.signatures.get(ix).or(help.signatures.first())?;
+    let label = sig.label.clone();
+    let active = sig.active_parameter.or(help.active_parameter).map(|a| a as usize);
+    let range = active.and_then(|a| sig.parameters.as_ref()?.get(a)).and_then(|p| match &p.label {
+        lsp::ParameterLabel::Simple(s) => label.find(s.as_str()).map(|start| start..start + s.len()),
+        // Offsets count UTF-16 code units in the label.
+        lsp::ParameterLabel::LabelOffsets([a, b]) => {
+            let to_byte = |units: u32| {
+                let mut seen = 0;
+                for (i, ch) in label.char_indices() {
+                    if seen >= units {
+                        return i;
+                    }
+                    seen += ch.len_utf16() as u32;
+                }
+                label.len()
+            };
+            Some(to_byte(*a)..to_byte(*b))
+        }
+    });
+    Some((label, range))
+}
+
 fn same_path(a: &Path, b: &Path) -> bool {
     a == b || a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy())
 }
@@ -596,6 +905,31 @@ fn completion_entry(item: lsp::CompletionItem) -> CompletionEntry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn signature_highlights_the_active_parameter() {
+        let sig = |params: lsp::ParameterLabel| lsp::SignatureHelp {
+            signatures: vec![lsp::SignatureInformation {
+                label: "fn add(a: i32, bé: i32) -> i32".into(),
+                documentation: None,
+                parameters: Some(vec![
+                    lsp::ParameterInformation {
+                        label: lsp::ParameterLabel::Simple("a: i32".into()),
+                        documentation: None,
+                    },
+                    lsp::ParameterInformation { label: params, documentation: None },
+                ]),
+                active_parameter: None,
+            }],
+            active_signature: Some(0),
+            active_parameter: Some(1),
+        };
+        let (label, range) = signature_view(sig(lsp::ParameterLabel::Simple("bé: i32".into()))).unwrap();
+        assert_eq!(&label[range.unwrap()], "bé: i32");
+        // UTF-16 offsets 15..22 cover "bé: i32".
+        let (label, range) = signature_view(sig(lsp::ParameterLabel::LabelOffsets([15, 22]))).unwrap();
+        assert_eq!(&label[range.unwrap()], "bé: i32");
+    }
 
     #[test]
     fn hover_text_drops_code_fences() {

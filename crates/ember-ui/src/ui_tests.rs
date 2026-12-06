@@ -636,35 +636,95 @@ fn wait_until(cx: &mut VisualTestContext, mut done: impl FnMut(&mut VisualTestCo
 
 /// An in-process language server speaking real JSON-RPC over OS pipes.
 fn fake_language_server() -> crate::lsp::Launcher {
+    fake_language_server_with(Default::default())
+}
+
+/// The fake server; `log` collects the edits it is sent (`didChange`) and the
+/// client's answers to its own requests.
+fn fake_language_server_with(
+    log: std::sync::Arc<std::sync::Mutex<Vec<ember_lsp::serde_json::Value>>>,
+) -> crate::lsp::Launcher {
     use ember_lsp::serde_json::{Value, json};
-    std::sync::Arc::new(|_config, _root, on_event| {
+    std::sync::Arc::new(move |_config, _root, on_event| {
         let (client_read, server_write) = std::io::pipe()?;
         let (server_read, client_write) = std::io::pipe()?;
+        let log = log.clone();
         std::thread::spawn(move || {
             let mut reader = std::io::BufReader::new(server_read);
             let mut out = server_write;
+            let mut doc_uri = Value::Null;
             while let Ok(Some(msg)) = ember_lsp::read_message(&mut reader) {
                 let id = msg.get("id").cloned();
                 let reply = |result: Value| json!({"jsonrpc": "2.0", "id": id, "result": result});
                 let uri = msg["params"]["textDocument"]["uri"].clone();
                 let send = |out: &mut std::io::PipeWriter, v: Value| ember_lsp::write_message(out, &v).unwrap();
+                let range = |l1, c1, l2, c2| json!({"start": {"line": l1, "character": c1}, "end": {"line": l2, "character": c2}});
+                if msg.get("method").is_none() {
+                    log.lock().unwrap().push(msg.clone()); // the client answering us
+                    continue;
+                }
                 match msg["method"].as_str().unwrap_or("") {
                     "initialize" => send(
                         &mut out,
                         reply(json!({"capabilities": {
                             "positionEncoding": "utf-16",
+                            "textDocumentSync": 2,
                             "hoverProvider": true,
                             "definitionProvider": true,
+                            "referencesProvider": true,
+                            "renameProvider": true,
+                            "codeActionProvider": true,
+                            "signatureHelpProvider": {"triggerCharacters": ["("], "retriggerCharacters": [","]},
+                            "executeCommandProvider": {"commands": ["fake.applyEdit"]},
                             "documentFormattingProvider": true,
                             "completionProvider": {"triggerCharacters": ["."]}
                         }})),
                     ),
-                    "textDocument/didOpen" => send(
+                    "textDocument/didChange" => log.lock().unwrap().push(msg["params"]["contentChanges"].clone()),
+                    "textDocument/references" => send(
                         &mut out,
+                        reply(json!([
+                            {"uri": uri, "range": range(1, 3, 1, 9)},
+                            {"uri": uri, "range": range(0, 3, 0, 7)}
+                        ])),
+                    ),
+                    "textDocument/rename" => {
+                        let name = msg["params"]["newName"].clone();
+                        send(
+                            &mut out,
+                            reply(
+                                json!({"changes": {uri.as_str().unwrap(): [{"range": range(0, 3, 0, 7), "newText": name}]}}),
+                            ),
+                        )
+                    }
+                    "textDocument/codeAction" => send(
+                        &mut out,
+                        reply(json!([
+                            {"title": "Add a semicolon", "edit": {"changes": {uri.as_str().unwrap(): [{"range": range(1, 14, 1, 14), "newText": ";"}]}}},
+                            {"title": "Run a server command", "command": {"title": "Run", "command": "fake.applyEdit"}}
+                        ])),
+                    ),
+                    // The command makes the server ask the client to edit.
+                    "workspace/executeCommand" => {
+                        send(
+                            &mut out,
+                            json!({"jsonrpc": "2.0", "id": 99, "method": "workspace/applyEdit",
+                                "params": {"edit": {"changes": {doc_uri.as_str().unwrap_or(""): [{"range": range(0, 0, 0, 0), "newText": "// cmd\n"}]}}}}),
+                        );
+                        send(&mut out, reply(Value::Null));
+                    }
+                    "textDocument/signatureHelp" => send(
+                        &mut out,
+                        reply(json!({"signatures": [{"label": "fn helper(a: i32, b: i32)",
+                            "parameters": [{"label": "a: i32"}, {"label": "b: i32"}]}],
+                            "activeSignature": 0, "activeParameter": 0})),
+                    ),
+                    "textDocument/didOpen" => send(&mut out, {
+                        doc_uri = uri.clone();
                         json!({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics",
                         "params": {"uri": uri, "diagnostics": [{"range": {"start": {"line": 0, "character": 3}, "end": {"line": 0, "character": 7}},
-                        "severity": 1, "message": "unused function"}]}}),
-                    ),
+                        "severity": 1, "message": "unused function"}]}})
+                    }),
                     "textDocument/hover" => send(
                         &mut out,
                         reply(json!({"contents": {"kind": "markdown", "value": "```rust\nfn main()\n```"}})),
@@ -881,4 +941,73 @@ fn middle_click_closes_a_tab(cx: &mut TestAppContext) {
     cx.simulate_mouse_down(tab.center(), MouseButton::Middle, Modifiers::none());
     cx.simulate_mouse_up(tab.center(), MouseButton::Middle, Modifiers::none());
     assert_eq!(names(&ws, cx), expected, "exactly the middle-clicked tab closes");
+}
+
+#[gpui::test]
+fn language_server_references_rename_code_actions_and_signatures(cx: &mut TestAppContext) {
+    init(cx);
+    let log: std::sync::Arc<std::sync::Mutex<Vec<ember_lsp::serde_json::Value>>> = Default::default();
+    crate::lsp::TEST_LAUNCHER.with(|t| *t.borrow_mut() = Some(fake_language_server_with(log.clone())));
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("main.rs");
+    std::fs::write(&file, "fn main() {}\nfn helper() {}\n").unwrap();
+    let root = dir.path().to_path_buf();
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_folder(root.clone(), window, cx)));
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(file.clone(), window, cx)));
+    cx.run_until_parked();
+    let editor = ws.read_with(cx, |ws, _| ws.active_editor_for_test().unwrap());
+    wait_until(cx, |cx| !editor.read_with(cx, |e, _| e.diagnostics_for_test().is_empty()));
+    cx.update(|window, cx| window.focus(&editor.focus_handle(cx)));
+
+    // Incremental sync: typing sends just the inserted text with its range.
+    cx.simulate_keystrokes("ctrl-end");
+    cx.simulate_input("x");
+    cx.executor().advance_clock(std::time::Duration::from_millis(200)); // the sync debounce
+    wait_until(cx, |_| !log.lock().unwrap().is_empty());
+    let change = log.lock().unwrap()[0][0].clone();
+    assert_eq!(change["text"], "x");
+    assert_eq!(change["range"]["start"]["line"], 2, "{change}");
+    cx.simulate_keystrokes("backspace");
+
+    // Shift+F12 lists the references (sorted); Enter jumps to the first.
+    cx.simulate_keystrokes("ctrl-home right right right shift-f12");
+    wait_until(cx, |cx| ws.read_with(cx, |ws, _| ws.palette_for_test()).is_some());
+    let palette = ws.read_with(cx, |ws, _| ws.palette_for_test().unwrap());
+    assert_eq!(palette.read_with(cx, |p, _| p.debug_state().1), 2);
+    cx.simulate_keystrokes("enter");
+    assert_eq!(selection(&editor, cx), 3..7, "first reference: main on line 1");
+
+    // F2 renames: the palette starts with the current name.
+    cx.simulate_keystrokes("f2");
+    let palette = ws.read_with(cx, |ws, _| ws.palette_for_test().unwrap());
+    assert_eq!(palette.read_with(cx, |p, _| p.debug_state().0), "main");
+    cx.simulate_keystrokes("backspace backspace backspace backspace");
+    cx.simulate_input("start");
+    cx.simulate_keystrokes("enter");
+    wait_until(cx, |cx| text(&editor, cx).starts_with("fn start() {}"));
+
+    // Ctrl+. offers code actions; the first applies an edit...
+    cx.simulate_keystrokes("ctrl-.");
+    wait_until(cx, |cx| ws.read_with(cx, |ws, _| ws.palette_for_test()).is_some());
+    cx.simulate_keystrokes("enter");
+    wait_until(cx, |cx| text(&editor, cx).contains("fn helper() {};"));
+    // ...the second runs a command, and the server sends the edit back.
+    cx.simulate_keystrokes("ctrl-.");
+    wait_until(cx, |cx| ws.read_with(cx, |ws, _| ws.palette_for_test()).is_some());
+    cx.simulate_keystrokes("down enter");
+    wait_until(cx, |cx| text(&editor, cx).starts_with("// cmd\n"));
+    wait_until(cx, |_| log.lock().unwrap().iter().any(|m| m["id"] == 99));
+    let answer = log.lock().unwrap().iter().find(|m| m["id"] == 99).cloned().unwrap();
+    assert_eq!(answer["result"]["applied"], true);
+
+    // Typing "(" shows the signature with the current parameter; ")" hides it.
+    cx.simulate_keystrokes("ctrl-end");
+    cx.simulate_input("helper");
+    cx.simulate_input("(");
+    wait_until(cx, |cx| editor.read_with(cx, |e, _| e.signature_for_test()).is_some());
+    let (label, active) = editor.read_with(cx, |e, _| e.signature_for_test().unwrap());
+    assert_eq!((label.as_str(), active.as_deref()), ("fn helper(a: i32, b: i32)", Some("a: i32")));
+    cx.simulate_input(")");
+    assert!(editor.read_with(cx, |e, _| e.signature_for_test()).is_none());
 }

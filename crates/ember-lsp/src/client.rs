@@ -52,6 +52,12 @@ pub enum ServerNotification {
     Exited {
         stderr: String,
     },
+    /// The server asks the editor to apply a `WorkspaceEdit`; answer with
+    /// [`Client::respond`] and this `id`.
+    ApplyEdit {
+        id: Value,
+        params: Value,
+    },
 }
 
 type Pending = Arc<Mutex<HashMap<i64, oneshot::Sender<Result<Value, ClientError>>>>>;
@@ -75,7 +81,6 @@ fn answer_server_request(method: &str, params: &Value) -> Value {
             let n = params.get("items").and_then(Value::as_array).map_or(0, Vec::len);
             Value::Array(vec![Value::Null; n])
         }
-        "workspace/applyEdit" => json!({ "applied": false, "failureReason": "not supported yet" }),
         "workspace/workspaceFolders" => Value::Null,
         // registerCapability, workDoneProgress/create, showMessageRequest, …
         _ => Value::Null,
@@ -174,7 +179,14 @@ impl Client {
                                     let _ = tx.send(result);
                                 }
                             }
-                            // Request from the server.
+                            // The server wants edits applied: the editor answers.
+                            (Some(id), Some(method)) if method == "workspace/applyEdit" => {
+                                on_notification(ServerNotification::ApplyEdit {
+                                    id,
+                                    params: msg.get("params").cloned().unwrap_or(Value::Null),
+                                })
+                            }
+                            // Other requests from the server.
                             (Some(id), Some(method)) => {
                                 let params = msg.get("params").cloned().unwrap_or(Value::Null);
                                 let reply = json!({"jsonrpc": "2.0", "id": id, "result": answer_server_request(&method, &params)});
@@ -237,6 +249,11 @@ impl Client {
         }
     }
 
+    /// Answers a request the server sent (see [`ServerNotification::ApplyEdit`]).
+    pub fn respond(&self, id: Value, result: Value) {
+        let _ = self.send(&json!({"jsonrpc": "2.0", "id": id, "result": result}));
+    }
+
     pub fn notify<N: Notification>(&self, params: N::Params) {
         if let Ok(p) = serde_json::to_value(params) {
             let _ = self.send(&json!({"jsonrpc": "2.0", "method": N::METHOD, "params": p}));
@@ -277,6 +294,46 @@ impl Client {
                         ..Default::default()
                     }),
                     publish_diagnostics: Some(PublishDiagnosticsClientCapabilities::default()),
+                    references: Some(lsp_types::DynamicRegistrationClientCapabilities::default()),
+                    rename: Some(lsp_types::RenameClientCapabilities::default()),
+                    signature_help: Some(lsp_types::SignatureHelpClientCapabilities {
+                        signature_information: Some(lsp_types::SignatureInformationSettings {
+                            documentation_format: Some(vec![MarkupKind::PlainText, MarkupKind::Markdown]),
+                            parameter_information: Some(lsp_types::ParameterInformationSettings {
+                                label_offset_support: Some(true),
+                            }),
+                            active_parameter_support: Some(true),
+                        }),
+                        ..Default::default()
+                    }),
+                    code_action: Some(lsp_types::CodeActionClientCapabilities {
+                        code_action_literal_support: Some(lsp_types::CodeActionLiteralSupport {
+                            code_action_kind: lsp_types::CodeActionKindLiteralSupport {
+                                value_set: [
+                                    "",
+                                    "quickfix",
+                                    "refactor",
+                                    "refactor.extract",
+                                    "refactor.inline",
+                                    "refactor.rewrite",
+                                    "source",
+                                    "source.organizeImports",
+                                ]
+                                .iter()
+                                .map(|k| k.to_string())
+                                .collect(),
+                            },
+                        }),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+                workspace: Some(lsp_types::WorkspaceClientCapabilities {
+                    apply_edit: Some(true),
+                    workspace_edit: Some(lsp_types::WorkspaceEditClientCapabilities {
+                        document_changes: Some(true),
+                        ..Default::default()
+                    }),
                     ..Default::default()
                 }),
                 window: Some(WindowClientCapabilities { work_done_progress: Some(true), ..Default::default() }),
