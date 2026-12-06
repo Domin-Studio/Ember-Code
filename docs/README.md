@@ -11,6 +11,9 @@ All Ember Code documentation lives here, in the main repository, so it's version
 - [Plugin SDK overview](../PLUGIN_SDK.md) *(design stage)*
 - [Marketplace](../MARKETPLACE.md) *(design stage)*
 
+## Maintainers
+- [Releasing and the update signing key](maintainers/releasing.md)
+
 ## Architecture & decisions
 - [Architecture](../ARCHITECTURE.md)
 - [Architecture decision records](adr/)

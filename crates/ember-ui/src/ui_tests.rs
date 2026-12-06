@@ -107,3 +107,35 @@ fn open_folder_quick_open_edit_and_save(cx: &mut TestAppContext) {
     let saved = std::fs::read_to_string(root.join("src/lib.rs")).unwrap();
     assert_eq!(saved, "pub fn a() {}\r\n// end");
 }
+
+#[gpui::test]
+fn check_for_updates_explains_why_a_dev_build_cannot_update(cx: &mut TestAppContext) {
+    init(cx);
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    cx.update(|window, cx| window.focus(&ws.focus_handle(cx)));
+    cx.dispatch_action(actions::CheckForUpdates);
+    cx.run_until_parked();
+    let notices = ws.read_with(cx, |ws, _| ws.notices_for_test());
+    // Test builds are never official release builds, so nothing is downloaded.
+    assert!(
+        notices.iter().any(|n| n.contains("can't update itself: this is not an official release build")
+            || n.contains("no data folder")),
+        "{notices:?}"
+    );
+}
+
+#[gpui::test]
+fn check_for_updates_respects_channel_none(cx: &mut TestAppContext) {
+    init(cx);
+    cx.update(|cx| {
+        let mut settings = ember_settings::Settings::default();
+        settings.update.channel = ember_settings::UpdateChannel::None;
+        cx.set_global(SettingsState(settings));
+    });
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    cx.update(|window, cx| window.focus(&ws.focus_handle(cx)));
+    cx.dispatch_action(actions::CheckForUpdates);
+    cx.run_until_parked();
+    let notices = ws.read_with(cx, |ws, _| ws.notices_for_test());
+    assert!(notices.iter().any(|n| n.contains("turned off")), "{notices:?}");
+}

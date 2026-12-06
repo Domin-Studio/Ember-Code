@@ -67,6 +67,9 @@ actions!(
         QuickOpen,
         SelectTheme,
         Quit,
+        CheckForUpdates,
+        RestartToUpdate,
+        ShowReleaseNotes,
     ]
 );
 
@@ -108,6 +111,9 @@ pub fn commands() -> Vec<Command> {
         cmd!("Selection: Add Cursor Below", Some("ctrl-alt-down"), AddCursorBelow),
         cmd!("Indent Line", Some("tab"), Indent),
         cmd!("Outdent Line", Some("shift-tab"), Outdent),
+        cmd!("Ember Code: Check for Updates", None, CheckForUpdates),
+        cmd!("Ember Code: Restart to Update", None, RestartToUpdate),
+        cmd!("Ember Code: Release Notes", None, ShowReleaseNotes),
         cmd!("Ember Code: Quit", Some("ctrl-q"), Quit),
     ]
 }

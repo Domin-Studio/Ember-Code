@@ -11,3 +11,8 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
   Go to File, three themes, layered settings, unsaved-changes protection.
 - CI on Windows and Linux; 56 unit and headless UI tests.
 - Documentation consolidated in `docs/` (no separate website or documentation repository).
+- In-app updates (`ember-updater`): checks GitHub Releases 10 s after launch and every 6 h,
+  verifies an ed25519-signed update manifest and the package's SHA-256, resumes interrupted
+  downloads, installs on *Restart to Update*, and rolls back automatically if the new version
+  fails to start. Commands: *Check for Updates*, *Restart to Update*, *Release Notes*.
+- `ember-release` tool and a release workflow that builds signed **draft** releases.

@@ -6,6 +6,7 @@ use crate::editor::{Editor, EditorEvent};
 use crate::explorer::{Explorer, ExplorerEvent};
 use crate::palette::{Palette, PaletteEvent, PaletteMode};
 use crate::theme::{ActiveTheme, SettingsState, ThemeState, c};
+use crate::updates::{UpdateStatus, Updates, UpdatesNotice};
 use ember_project::Root;
 use ember_text::Buffer;
 use gpui::{
@@ -34,6 +35,7 @@ pub struct Workspace {
     files_task: Option<Task<()>>,
     notices: Vec<Notice>,
     next_notice: usize,
+    updates: Entity<Updates>,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -45,6 +47,10 @@ impl Workspace {
             ExplorerEvent::OpenFile(path) => this.open_file(path.clone(), window, cx),
             ExplorerEvent::Error(msg) => this.notify(msg.clone(), true, cx),
         });
+        let updates = cx.new(Updates::new);
+        let updates_notice =
+            cx.subscribe(&updates, |this, _, n: &UpdatesNotice, cx| this.notify(n.message.clone(), n.is_error, cx));
+        let updates_changed = cx.observe(&updates, |_, _, cx| cx.notify());
         Self {
             root: None,
             explorer,
@@ -57,8 +63,9 @@ impl Workspace {
             files_task: None,
             notices: Vec::new(),
             next_notice: 0,
+            updates,
             focus_handle: cx.focus_handle(),
-            _subscriptions: vec![sub],
+            _subscriptions: vec![sub, updates_notice, updates_changed],
         }
     }
 
@@ -216,6 +223,11 @@ impl Workspace {
     #[cfg(test)]
     pub(crate) fn files_for_test(&self) -> Option<usize> {
         self.files.as_ref().map(|f| f.len())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn notices_for_test(&self) -> Vec<String> {
+        self.notices.iter().map(|n| n.message.to_string()).collect()
     }
 
     #[cfg(test)]
@@ -466,6 +478,39 @@ impl Workspace {
         cx.spawn(async move |_, cx| {
             if answer.await == Ok(0) {
                 cx.update(|cx| cx.quit()).ok();
+            }
+        })
+        .detach();
+    }
+
+    fn on_check_for_updates(&mut self, _: &CheckForUpdates, _: &mut Window, cx: &mut Context<Self>) {
+        self.updates.update(cx, |u, cx| u.check(true, cx));
+    }
+
+    fn on_show_release_notes(&mut self, _: &ShowReleaseNotes, _: &mut Window, cx: &mut Context<Self>) {
+        let url = self.updates.read(cx).release_url();
+        cx.open_url(&url);
+    }
+
+    fn on_restart_to_update(&mut self, _: &RestartToUpdate, window: &mut Window, cx: &mut Context<Self>) {
+        // Reopen the same folder after the restart.
+        let args: Vec<std::ffi::OsString> = self.root.iter().map(|r| r.path.as_os_str().to_owned()).collect();
+        let dirty = self.dirty_count(cx);
+        if dirty == 0 {
+            self.updates.update(cx, |u, cx| u.install_and_restart(args, cx));
+            return;
+        }
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &format!("You have unsaved changes in {dirty} file{}.", if dirty == 1 { "" } else { "s" }),
+            Some("Restarting to update will discard them."),
+            &["Restart Without Saving", "Cancel"],
+            cx,
+        );
+        let updates = self.updates.clone();
+        cx.spawn(async move |_, cx| {
+            if answer.await == Ok(0) {
+                updates.update(cx, |u, cx| u.install_and_restart(args, cx)).ok();
             }
         })
         .detach();
@@ -733,9 +778,45 @@ impl Workspace {
                 div()
                     .flex()
                     .items_center()
-                    .child(item(self.root.as_ref().map(|r| r.name()).unwrap_or_else(|| "No folder".into()))),
+                    .child(item(self.root.as_ref().map(|r| r.name()).unwrap_or_else(|| "No folder".into())))
+                    .children(self.update_item(cx)),
             )
             .child(div().flex().items_center().children(right))
+    }
+
+    /// Status-bar entry for an available / downloading / ready update.
+    fn update_item(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let ui = cx.theme().ui.clone();
+        let (label, clickable) = match &self.updates.read(cx).status {
+            UpdateStatus::Available(o) => (format!("Update to {} available", o.version), true),
+            UpdateStatus::Downloading { received, total, .. } => {
+                (format!("Downloading update… {}%", received * 100 / (*total).max(1)), false)
+            }
+            UpdateStatus::Ready { offer, .. } => (format!("Restart to update to {}", offer.version), true),
+            _ => return None,
+        };
+        Some(
+            div()
+                .id("update-status")
+                .flex()
+                .items_center()
+                .gap_1()
+                .px_2()
+                .h_full()
+                .text_color(c(ui.accent))
+                .when(clickable, |d| d.cursor_pointer().hover(|s| s.bg(c(ui.hover))))
+                .child(svg().path("icons/refresh.svg").size(px(12.)).text_color(c(ui.accent)))
+                .child(label)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    let status = this.updates.read(cx).status.clone();
+                    match status {
+                        UpdateStatus::Available(_) => this.updates.update(cx, |u, cx| u.download(cx)),
+                        UpdateStatus::Ready { .. } => this.on_restart_to_update(&RestartToUpdate, window, cx),
+                        _ => {}
+                    }
+                }))
+                .into_any_element(),
+        )
     }
 
     fn notices(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -832,6 +913,9 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_quick_open))
             .on_action(cx.listener(Self::on_select_theme))
             .on_action(cx.listener(Self::on_quit))
+            .on_action(cx.listener(Self::on_check_for_updates))
+            .on_action(cx.listener(Self::on_restart_to_update))
+            .on_action(cx.listener(Self::on_show_release_notes))
             .relative()
             .flex()
             .flex_col()

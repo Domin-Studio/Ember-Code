@@ -210,6 +210,23 @@ pub fn config_dir() -> Option<PathBuf> {
     })
 }
 
+/// Per-user data that isn't configuration (downloads, caches, update state):
+/// `%LOCALAPPDATA%\Ember Code`, `~/Library/Application Support/Ember Code`,
+/// or `$XDG_DATA_HOME/ember-code` (default `~/.local/share/ember-code`).
+pub fn data_dir() -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    #[cfg(target_os = "macos")]
+    let base = std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Application Support"));
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let base = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")));
+    base.map(|b| {
+        b.join(if cfg!(any(target_os = "windows", target_os = "macos")) { "Ember Code" } else { "ember-code" })
+    })
+}
+
 /// Sets one key (e.g. `["workbench", "theme"]`) in a settings file, keeping
 /// the user's comments and formatting. Creates the file and parent
 /// directories if needed. Refuses to touch a file that doesn't parse.

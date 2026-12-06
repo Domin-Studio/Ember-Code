@@ -133,8 +133,11 @@ Users update from inside Ember Code; they never need to re-download the installe
 2. **Select.** Each release carries an `update-manifest.json` asset: version, minimum version it can update from, and per-platform package name + SHA-256 + size. A release is offered only if its SemVer is newer than the running version.
 3. **Verify.** The manifest has an ed25519 signature (`update-manifest.json.sig`). The public key is compiled into the app, and the private key is held only by the release owner. A package is used only if the signature verifies **and** the downloaded file matches the SHA-256. Anything else is discarded and reported. Downloading over HTTPS alone is not trusted.
 4. **Stage.** The package downloads in the background (resumable) into the app's data directory.
-5. **Apply.** The user chooses *Restart to update* or *Update on next launch*; we never restart without asking. On Windows the running `.exe` is renamed aside (Windows allows renaming a running executable), the new one is moved into place, and the old one is deleted on the next start. If the new version fails to start twice, the updater rolls back automatically.
-6. **Controls.** Settings: `update.channel = "stable" | "preview" | "none"` and `update.auto_download = true|false`. Release notes from the GitHub release are shown in-app.
+5. **Apply.** Only when the user clicks *Restart to Update* (after a prompt if files are unsaved). The running executable is renamed to `<exe>.old` (Windows allows renaming a running executable), the new one is copied into place, and the app restarts into the same folder. The new version counts its launches; running for 10 s or quitting cleanly confirms it and deletes the backup. After 2 unconfirmed launches, the next launch restores the backup, restarts into it and tells the user.
+6. **Controls.** Settings: `update.channel = "stable" | "preview" | "none"` and `update.auto_download = true|false`. Commands: *Check for Updates*, *Restart to Update*, *Release Notes* (opens the GitHub release).
+7. **Who updates.** Only official builds (compiled by the release workflow with `EMBER_OFFICIAL_BUILD=1`) replace themselves; builds from source never do.
+
+The HTTP client is `ureq` on rustls with the `ring` provider (the same TLS stack GPUI already links), with certificates checked by the OS verifier. Maintainer steps: [`docs/maintainers/releasing.md`](docs/maintainers/releasing.md).
 
 Publishing a release (which is what makes an update available) always stays a manual, owner-approved step. CI only builds and signs release *drafts*.
 

@@ -23,7 +23,7 @@ Each milestone ships as reviewed pull requests. Nothing is called "supported" un
 - ⏳ In-file find & replace (UI), cursor blink, word wrap, minimap
 - ⏳ File watcher (explorer currently has a refresh button)
 - ⏳ Split editors / editor groups, keybinding editor, settings UI
-- ⏳ **In-app updater** (`ember-updater`): GitHub Releases check, signed manifest, SHA-256 verify, staged apply with rollback. Pulled forward from Phase 7 so early testers never need to re-download.
+- ✅ **In-app updater** (`ember-updater`): GitHub Releases check, signed manifest, SHA-256 verify, resumable download, apply with automatic rollback, draft-release workflow ([releasing](docs/maintainers/releasing.md)). Needs the owner's signing key before the first release. Pulled forward from Phase 7 so early testers never need to re-download.
 
 ## Phase 3 — Essential developer tools
 - ⏳ Integrated terminal (ConPTY / pty), profiles for PowerShell, CMD, Git Bash, WSL

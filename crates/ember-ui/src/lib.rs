@@ -7,6 +7,7 @@ mod editor;
 mod explorer;
 mod palette;
 mod theme;
+mod updates;
 mod workspace;
 
 #[cfg(test)]
@@ -32,6 +33,9 @@ pub(crate) fn load_settings(workspace_root: Option<&Path>) -> (Settings, Vec<Set
 
 /// Starts the application. `paths` are folders or files from the command line.
 pub fn run(paths: Vec<PathBuf>) {
+    // May restart into the previous version if a fresh update keeps failing.
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let update_startup = updates::early_startup(&args);
     Application::new().with_assets(assets::Assets).run(move |cx: &mut App| {
         let (settings, errors) = load_settings(None);
         cx.set_global(ThemeState(ember_theme::builtin_theme(&settings.workbench.theme)));
@@ -56,6 +60,9 @@ pub fn run(paths: Vec<PathBuf>) {
                     let mut ws = Workspace::new(window, cx);
                     for e in errors {
                         ws.notify(e.to_string(), true, cx);
+                    }
+                    if let Some((msg, is_error)) = update_startup.as_ref().and_then(updates::startup_message) {
+                        ws.notify(msg, is_error, cx);
                     }
                     for p in paths {
                         ws.open_path(p, window, cx);

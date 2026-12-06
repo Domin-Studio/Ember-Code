@@ -14,6 +14,7 @@ ember-theme.workspace = true
 ember-settings.workspace = true
 ember-project.workspace = true
 ember-core.workspace = true
+ember-updater.workspace = true
 
 [lints]
 workspace = true

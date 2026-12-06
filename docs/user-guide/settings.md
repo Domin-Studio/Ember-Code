@@ -29,8 +29,8 @@ sidebar_width = 260
 exclude = ["**/.git", "**/.DS_Store", "**/Thumbs.db"]   # gitignore syntax; hidden everywhere
 
 [update]
-channel = "stable"         # "preview", "none" (the updater itself is not built yet)
-auto_download = true
+channel = "stable"         # "preview" includes pre-releases; "none" turns update checks off
+auto_download = true       # download in the background; installing always waits for "Restart to Update"
 
 [telemetry]
 crash_reports = false      # off by default; nothing is collected today
