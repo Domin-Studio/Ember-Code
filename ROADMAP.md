@@ -51,7 +51,8 @@ Each milestone ships as reviewed pull requests. Nothing is called "supported" un
 
 ## Phase 5 — Official plugins
 - ⏳ Discord Rich Presence (privacy-first defaults)
-- ⏳ Claude assistant: chat, diffs, agent mode, tool approval
+- ✅ Claude Code inside Ember: *Claude: Open Claude Code* runs Anthropic's Claude Code in a terminal tab (sign-in with your Claude account happens there)
+- ⏳ Claude assistant panel (Console sign-in): chat, diffs, tool approval
 - ⏳ Multi-account management + failover on hard quota
 - ⏳ Additional providers: OpenAI, Gemini, OpenRouter, Ollama
 

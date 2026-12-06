@@ -4,6 +4,7 @@
 //! requests.
 
 use crate::editor::{CompletionEntry, DiagnosticMark, Editor, EditorEvent, Severity, strip_snippet};
+use ember_i18n::{t, tf};
 use ember_lsp::lsp_types::{self as lsp, notification as notif, request as req};
 use ember_lsp::{Client, Encoding, ServerConfig, ServerNotification, char_to_position, path_to_uri, position_to_char};
 use gpui::{App, Context, Entity, EventEmitter, Subscription, Task, WeakEntity};
@@ -209,7 +210,7 @@ impl LspStore {
                 // Missing servers are normal (the language just has no smart features);
                 // only say something if one was found but couldn't start.
                 if e.kind() != std::io::ErrorKind::NotFound {
-                    cx.emit(LspEvent::Notice(format!("Couldn't start {}: {e}", config.name), true));
+                    cx.emit(LspEvent::Notice(tf("lsp.couldnt_start", &[("name", &config.name), ("error", &e)]), true));
                 }
                 return;
             }
@@ -245,7 +246,7 @@ impl LspStore {
                 }
                 Err(e) => {
                     this.servers.insert(name.clone(), Server::Failed);
-                    cx.emit(LspEvent::Notice(format!("{name} couldn't start: {e}"), true));
+                    cx.emit(LspEvent::Notice(tf("lsp.couldnt_start", &[("name", &name), ("error", &e)]), true));
                     cx.notify();
                 }
             })
@@ -368,7 +369,7 @@ impl LspStore {
 
     fn definition(&mut self, path: &Path, editor: Entity<Editor>, offset: usize, cx: &mut Context<Self>) {
         let Some((client, pos)) = self.prepare(path, &editor, offset, cx) else {
-            cx.emit(LspEvent::Notice("No language server for this file.".into(), false));
+            cx.emit(LspEvent::Notice(t("lsp.no_server").into(), false));
             return;
         };
         let encoding = client.encoding;
@@ -388,7 +389,7 @@ impl LspStore {
             };
             this.update(cx, |_, cx| match target.and_then(|(u, r)| ember_lsp::uri_to_path(&u).map(|p| (p, r))) {
                 Some((path, range)) => cx.emit(LspEvent::Open { path, range, encoding }),
-                None => cx.emit(LspEvent::Notice("No definition found.".into(), false)),
+                None => cx.emit(LspEvent::Notice(t("lsp.no_definition").into(), false)),
             })
             .ok();
         })
@@ -423,7 +424,7 @@ impl LspStore {
     fn format(&mut self, path: &Path, editor: Entity<Editor>, cx: &mut Context<Self>) {
         self.sync(path, cx);
         let Some(client) = self.docs.get(path).and_then(|d| self.client(&d.server)) else {
-            cx.emit(LspEvent::Notice("No language server can format this file.".into(), false));
+            cx.emit(LspEvent::Notice(t("lsp.no_formatter").into(), false));
             return;
         };
         let tab_size = editor.read(cx).state.tab_size as u32;
@@ -456,7 +457,7 @@ impl LspStore {
                     });
                 }
                 Ok(_) => {}
-                Err(e) => cx.emit(LspEvent::Notice(format!("Formatting failed: {e}"), true)),
+                Err(e) => cx.emit(LspEvent::Notice(tf("lsp.format_failed", &[("error", &e)]), true)),
             })
             .ok();
         })
@@ -506,8 +507,8 @@ impl LspStore {
                 self.servers.insert(server.to_string(), Server::Failed);
                 self.progress.remove(server);
                 let why = stderr.lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or("it exited").to_string();
-                let verb = if was_ready { "stopped" } else { "couldn't start" };
-                cx.emit(LspEvent::Notice(format!("{server} {verb}: {why}"), true));
+                let key = if was_ready { "lsp.stopped" } else { "lsp.couldnt_start" };
+                cx.emit(LspEvent::Notice(tf(key, &[("name", &server), ("error", &why)]), true));
                 cx.notify();
             }
         }
