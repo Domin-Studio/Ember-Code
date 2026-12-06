@@ -804,8 +804,13 @@ fn git_status_markers_and_commit(cx: &mut TestAppContext) {
 }
 
 /// Pumps the executor until `done` holds (real threads deliver LSP replies).
-fn wait_until(cx: &mut VisualTestContext, mut done: impl FnMut(&mut VisualTestContext) -> bool) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+fn wait_until(cx: &mut VisualTestContext, done: impl FnMut(&mut VisualTestContext) -> bool) {
+    wait_until_for(cx, 10, done)
+}
+
+/// [`wait_until`] with a longer limit, for real processes such as shells.
+fn wait_until_for(cx: &mut VisualTestContext, seconds: u64, mut done: impl FnMut(&mut VisualTestContext) -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
     loop {
         cx.run_until_parked();
         if done(cx) {
@@ -1270,14 +1275,12 @@ fn terminal_output_links_point_at_files_and_addresses(cx: &mut TestAppContext) {
         cx.set_global(SettingsState(settings));
     });
     let dir = tempfile::tempdir().unwrap();
-    std::fs::write(
-        dir.path().join("a.txt"),
-        "1
-2
-3
-",
-    )
-    .unwrap();
+    std::fs::write(dir.path().join("a.txt"), "1\n2\n3\n").unwrap();
+    // Opening the folder reloads settings: pin the quick shell there too
+    // (PowerShell can take longer than the test's patience to start on CI).
+    std::fs::create_dir(dir.path().join(".ember")).unwrap();
+    let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
+    std::fs::write(dir.path().join(".ember/settings.toml"), format!("[terminal]\nshell = \"{shell}\"\n")).unwrap();
     let (ws, cx) = cx.add_window_view(Workspace::new);
     cx.update(|window, cx| window.focus(&ws.focus_handle(cx)));
     cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_folder(dir.path().to_path_buf(), window, cx)));
@@ -1297,7 +1300,7 @@ fn terminal_output_links_point_at_files_and_addresses(cx: &mut TestAppContext) {
             .find(|(_, l)| l.contains("a.txt:3 missing") && !l.contains("echo"))
             .map(|(i, l)| (i, l.to_string()))
     };
-    wait_until(cx, |cx| line(cx).is_some());
+    wait_until_for(cx, 30, |cx| line(cx).is_some());
     let (r, text) = line(cx).unwrap();
     let col = |needle: &str| text[..text.find(needle).unwrap()].chars().count() + 1;
     let target = view.read_with(cx, |v, _| v.link_target_for_test(r, col("a.txt"))).expect("the file link");
