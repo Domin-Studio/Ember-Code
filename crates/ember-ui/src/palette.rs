@@ -3,6 +3,7 @@
 use crate::actions::{self, Confirm, DeleteChar, Dismiss, SelectNext, SelectPrev, display_keys};
 use crate::theme::{ActiveTheme, c};
 use ember_core::fuzzy::fuzzy_match;
+use ember_i18n::t;
 use gpui::{
     Action, App, Bounds, Context, ElementInputHandler, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
     IntoElement, Pixels, Point, Render, ScrollStrategy, SharedString, UTF16Selection, UniformListScrollHandle, Window,
@@ -18,6 +19,7 @@ pub enum PaletteMode {
     Files,
     Themes,
     Branches,
+    Languages,
 }
 
 pub enum PaletteEvent {
@@ -28,6 +30,7 @@ pub enum PaletteEvent {
     ChooseTheme(String),
     ChooseBranch(ember_git::Branch),
     RunPlugin { plugin_id: String, command: String },
+    ChooseLanguage(String),
 }
 
 impl EventEmitter<PaletteEvent> for Palette {}
@@ -39,6 +42,7 @@ enum Payload {
     Theme(String),
     Branch(ember_git::Branch),
     Plugin(String, String),
+    Language(String),
 }
 
 struct Item {
@@ -113,6 +117,21 @@ impl Palette {
             })
             .collect();
         Self::with_items(PaletteMode::Branches, items, cx)
+    }
+
+    /// "Automatic" plus every bundled language, by its own name.
+    pub fn languages(cx: &mut Context<Self>) -> Self {
+        let mut items = vec![Item {
+            label: t("palette.automatic").into(),
+            detail: ember_i18n::system_locale(),
+            payload: Payload::Language("auto".into()),
+        }];
+        items.extend(ember_i18n::LANGUAGES.iter().map(|(code, name, _)| Item {
+            label: (*name).into(),
+            detail: Some((*code).into()),
+            payload: Payload::Language((*code).into()),
+        }));
+        Self::with_items(PaletteMode::Languages, items, cx)
     }
 
     pub fn files(root: Option<&Path>, files: Option<Arc<Vec<PathBuf>>>, cx: &mut Context<Self>) -> Self {
@@ -207,6 +226,7 @@ impl Palette {
             Payload::Theme(t) => PaletteEvent::ChooseTheme(t),
             Payload::Branch(b) => PaletteEvent::ChooseBranch(b),
             Payload::Plugin(plugin_id, command) => PaletteEvent::RunPlugin { plugin_id, command },
+            Payload::Language(code) => PaletteEvent::ChooseLanguage(code),
         };
         cx.emit(event);
     }
@@ -243,10 +263,11 @@ impl Palette {
 
     fn placeholder(&self) -> &'static str {
         match self.mode {
-            PaletteMode::Commands => "Type a command",
-            PaletteMode::Files => "Search files by name",
-            PaletteMode::Themes => "Select a color theme (↑↓ to preview)",
-            PaletteMode::Branches => "Switch to branch",
+            PaletteMode::Commands => t("palette.commands"),
+            PaletteMode::Files => t("palette.files"),
+            PaletteMode::Themes => t("palette.themes"),
+            PaletteMode::Branches => t("palette.branches"),
+            PaletteMode::Languages => t("palette.languages"),
         }
     }
 }
@@ -326,9 +347,9 @@ impl Render for Palette {
         let ui = cx.theme().ui.clone();
         let query_empty = self.query.is_empty();
         let status: Option<SharedString> = if self.loading {
-            Some("Indexing files…".into())
+            Some(t("palette.indexing").into())
         } else if self.matches.is_empty() {
-            Some("No matching results".into())
+            Some(t("palette.no_match").into())
         } else {
             None
         };

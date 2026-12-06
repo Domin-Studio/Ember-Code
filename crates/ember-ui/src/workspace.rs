@@ -13,6 +13,7 @@ use crate::search::{SearchEvent, SearchPanel};
 use crate::terminal::{TerminalPanel, TerminalPanelEvent};
 use crate::theme::{ActiveTheme, SettingsState, ThemeState, c};
 use crate::updates::{UpdateStatus, Updates, UpdatesNotice};
+use ember_i18n::{t, tf};
 use ember_project::Root;
 use ember_text::Buffer;
 use gpui::{
@@ -129,15 +130,15 @@ impl Workspace {
             PluginEvent::Notice(msg, is_error) => this.notify(msg.clone(), *is_error, cx),
             PluginEvent::NeedsApproval { id, name, permissions } => {
                 let detail = if permissions.is_empty() {
-                    "It asks for no permissions.".to_string()
+                    t("prompt.plugin_no_permissions").to_string()
                 } else {
-                    format!("It will be able to:\n• {}", permissions.join("\n• "))
+                    tf("prompt.plugin_permissions", &[("list", &permissions.join("\n• "))])
                 };
                 let answer = window.prompt(
                     PromptLevel::Info,
-                    &format!("Allow the plugin \"{name}\" to run?"),
+                    &tf("prompt.plugin_allow", &[("name", name)]),
                     Some(&detail),
-                    &["Allow", "Don't Allow"],
+                    &[t("common.allow"), t("common.dont_allow")],
                     cx,
                 );
                 let (store, id) = (store.clone(), id.clone());
@@ -304,16 +305,9 @@ impl Workspace {
                         this.add_editor(buffer, Some(path.clone()), window, cx);
                         this.explorer.update(cx, |e, cx| e.reveal(&path, cx));
                     }
-                    Err(_) => this.notify(
-                        format!(
-                            "{} isn't UTF-8 text. Other encodings and binary files aren't supported yet.",
-                            path.display()
-                        ),
-                        true,
-                        cx,
-                    ),
+                    Err(_) => this.notify(tf("notice.not_utf8", &[("path", &path.display())]), true, cx),
                 },
-                Err(e) => this.notify(format!("Couldn't open {}: {e}", path.display()), true, cx),
+                Err(e) => this.notify(tf("notice.couldnt_open", &[("path", &path.display()), ("error", &e)]), true, cx),
             })
             .ok();
         })
@@ -377,7 +371,7 @@ impl Workspace {
         self._subscriptions.push(cx.subscribe_in(&editor, window, |this, _, ev: &EditorEvent, window, cx| match ev {
             EditorEvent::Saved(path) => {
                 this.notify(
-                    format!("Saved {}", path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()),
+                    tf("notice.saved", &[("name", &path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default())]),
                     false,
                     cx,
                 );
@@ -462,7 +456,7 @@ impl Workspace {
         }) {
             Ok(w) => w,
             Err(e) => {
-                self.notify(format!("Not watching {} for changes: {e}", root.name()), true, cx);
+                self.notify(tf("notice.not_watching", &[("name", &root.name()), ("error", &e)]), true, cx);
                 return;
             }
         };
@@ -507,11 +501,7 @@ impl Workspace {
                 for (editor, text, path) in texts {
                     if !editor.update(cx, |e, cx| e.apply_disk_text(&text, cx)) {
                         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                        this.notify(
-                            format!("{name} changed on disk, but you have unsaved changes. Saving will overwrite it."),
-                            true,
-                            cx,
-                        );
+                        this.notify(tf("notice.changed_on_disk", &[("name", &name)]), true, cx);
                     }
                 }
             })
@@ -547,7 +537,7 @@ impl Workspace {
 
     fn on_git_switch_branch(&mut self, _: &GitSwitchBranch, window: &mut Window, cx: &mut Context<Self>) {
         let Some(repo) = self.git.read(cx).repo.clone() else {
-            self.notify("This folder isn't a Git repository.", false, cx);
+            self.notify(t("git.not_repo"), false, cx);
             return;
         };
         cx.spawn_in(window, async move |this, cx| {
@@ -565,15 +555,15 @@ impl Workspace {
     }
 
     fn on_git_pull(&mut self, _: &GitPull, _: &mut Window, cx: &mut Context<Self>) {
-        self.git.update(cx, |g, cx| g.run("Pull", |r| r.pull().map(|_| Some("Pulled.".into())), cx));
+        self.git.update(cx, |g, cx| g.run(t("git.pull"), |r| r.pull().map(|_| Some(t("git.pulled").into())), cx));
     }
 
     fn on_git_push(&mut self, _: &GitPush, _: &mut Window, cx: &mut Context<Self>) {
-        self.git.update(cx, |g, cx| g.run("Push", |r| r.push().map(|_| Some("Pushed.".into())), cx));
+        self.git.update(cx, |g, cx| g.run(t("git.push"), |r| r.push().map(|_| Some(t("git.pushed").into())), cx));
     }
 
     fn on_git_fetch(&mut self, _: &GitFetch, _: &mut Window, cx: &mut Context<Self>) {
-        self.git.update(cx, |g, cx| g.run("Fetch", |r| r.fetch().map(|_| Some("Fetched.".into())), cx));
+        self.git.update(cx, |g, cx| g.run(t("git.fetch"), |r| r.fetch().map(|_| Some(t("git.fetched").into())), cx));
     }
 
     fn on_git_refresh(&mut self, _: &GitRefresh, _: &mut Window, cx: &mut Context<Self>) {
@@ -597,7 +587,7 @@ impl Workspace {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("Install Plugin".into()),
+            prompt: Some(t("plugins.install_title").into()),
         });
         let plugins = self.plugins.clone();
         cx.spawn_in(window, async move |_, cx| {
@@ -826,9 +816,9 @@ impl Workspace {
             let name = editor.read(cx).title();
             let answer = window.prompt(
                 PromptLevel::Warning,
-                &format!("Save changes to {name} before closing?"),
-                Some("Your changes will be lost if you don't save them."),
-                &["Save", "Don't Save", "Cancel"],
+                &tf("prompt.save_before_close", &[("name", &name)]),
+                Some(t("prompt.changes_lost")),
+                &[t("common.save"), t("common.dont_save"), t("common.cancel")],
                 cx,
             );
             cx.spawn_in(window, async move |this, cx| {
@@ -908,7 +898,7 @@ impl Workspace {
             }
             PaletteMode::Files => {
                 if self.root.is_none() && self.editors.is_empty() {
-                    self.notify("Open a folder first to search its files (Ctrl+K Ctrl+O).", false, cx);
+                    self.notify(t("notice.open_folder_first"), false, cx);
                     return;
                 }
                 let root = self.root.as_ref().map(|r| r.path.clone());
@@ -921,6 +911,7 @@ impl Workspace {
                 cx.new(|cx| Palette::files(root.as_deref(), files, cx))
             }
             PaletteMode::Branches => return self.on_git_switch_branch(&GitSwitchBranch, window, cx),
+            PaletteMode::Languages => cx.new(Palette::languages),
         };
         self.attach_palette(palette, window, cx);
     }
@@ -953,6 +944,11 @@ impl Workspace {
                 this.apply_theme(name.clone(), cx);
                 this.close_palette(window, cx);
             }
+            PaletteEvent::ChooseLanguage(code) => {
+                let code = code.clone();
+                this.close_palette(window, cx);
+                this.apply_language(code, cx);
+            }
             PaletteEvent::RunPlugin { plugin_id, command } => {
                 let (plugin_id, command) = (plugin_id.clone(), command.clone());
                 this.close_palette(window, cx);
@@ -962,9 +958,9 @@ impl Workspace {
                 let branch = branch.clone();
                 this.close_palette(window, cx);
                 if !branch.is_current {
-                    let label = format!("Switched to {}.", branch.name);
+                    let label = tf("git.switched", &[("branch", &branch.name)]);
                     this.git.update(cx, |g, cx| {
-                        g.run("Switch branch", move |r| r.checkout(&branch).map(|_| Some(label)), cx)
+                        g.run(t("git.switch_branch"), move |r| r.checkout(&branch).map(|_| Some(label)), cx)
                     });
                 }
             }
@@ -991,10 +987,10 @@ impl Workspace {
         match crate::user_settings_path() {
             Some(path) => {
                 if let Err(e) = ember_settings::set_value(&path, &["workbench", "theme"], name) {
-                    self.notify(format!("Theme applied, but couldn't save it: {e}"), true, cx);
+                    self.notify(tf("notice.theme_not_saved", &[("error", &e)]), true, cx);
                 }
             }
-            None => self.notify("Theme applied for this session (no config directory found).", false, cx),
+            None => self.notify(t("notice.theme_session"), false, cx),
         }
         cx.refresh_windows();
     }
@@ -1063,6 +1059,22 @@ impl Workspace {
         self.show_palette(PaletteMode::Files, window, cx);
     }
 
+    fn on_select_language(&mut self, _: &SelectLanguage, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_palette(PaletteMode::Languages, window, cx);
+    }
+
+    /// Switches the UI language now and remembers it in the user settings.
+    fn apply_language(&mut self, code: String, cx: &mut Context<Self>) {
+        let applied = ember_i18n::set_language(&code);
+        cx.update_global::<SettingsState, _>(|s, _| s.0.workbench.language = code.clone());
+        if let Some(path) = crate::user_settings_path() {
+            let _ = ember_settings::set_value(&path, &["workbench", "language"], code.as_str());
+        }
+        let name = ember_i18n::LANGUAGES.iter().find(|(c, _, _)| *c == applied).map_or(applied, |(_, n, _)| n);
+        self.notify(tf("notice.language_set", &[("language", &name)]), false, cx);
+        cx.refresh_windows();
+    }
+
     fn on_select_theme(&mut self, _: &SelectTheme, window: &mut Window, cx: &mut Context<Self>) {
         self.show_palette(PaletteMode::Themes, window, cx);
     }
@@ -1075,9 +1087,9 @@ impl Workspace {
         }
         let answer = window.prompt(
             PromptLevel::Warning,
-            &format!("You have unsaved changes in {dirty} file{}.", if dirty == 1 { "" } else { "s" }),
-            Some("Quit anyway and lose them?"),
-            &["Quit Without Saving", "Cancel"],
+            &tf("prompt.unsaved_files", &[("count", &dirty)]),
+            Some(t("prompt.quit_anyway")),
+            &[t("prompt.quit_without_saving"), t("common.cancel")],
             cx,
         );
         cx.spawn(async move |_, cx| {
@@ -1107,9 +1119,9 @@ impl Workspace {
         }
         let answer = window.prompt(
             PromptLevel::Warning,
-            &format!("You have unsaved changes in {dirty} file{}.", if dirty == 1 { "" } else { "s" }),
-            Some("Restarting to update will discard them."),
-            &["Restart Without Saving", "Cancel"],
+            &tf("prompt.unsaved_files", &[("count", &dirty)]),
+            Some(t("prompt.restart_discards")),
+            &[t("prompt.restart_without_saving"), t("common.cancel")],
             cx,
         );
         let updates = self.updates.clone();
@@ -1282,9 +1294,9 @@ impl Workspace {
                     .gap_3()
                     .p_4()
                     .text_sm()
-                    .child(div().text_color(c(ui.text_muted)).child("No folder opened."))
+                    .child(div().text_color(c(ui.text_muted)).child(t("sidebar.no_folder")))
                     .child(
-                        primary_button("sidebar-open", "Open Folder", &ui)
+                        primary_button("sidebar-open", t("welcome.open_folder"), &ui)
                             .on_click(cx.listener(|this, _, window, cx| this.on_open_folder(&OpenFolder, window, cx))),
                     )
             }
@@ -1377,11 +1389,11 @@ impl Workspace {
                     .flex()
                     .flex_col()
                     .text_sm()
-                    .child(row("Open Folder", "ctrl-k ctrl-o"))
-                    .child(row("Open File", "ctrl-o"))
-                    .child(row("Go to File", "ctrl-p"))
-                    .child(row("Command Palette", "ctrl-shift-p"))
-                    .child(row("Color Theme", "ctrl-k ctrl-t")),
+                    .child(row(t("welcome.open_folder"), "ctrl-k ctrl-o"))
+                    .child(row(t("welcome.open_file"), "ctrl-o"))
+                    .child(row(t("welcome.go_to_file"), "ctrl-p"))
+                    .child(row(t("welcome.command_palette"), "ctrl-shift-p"))
+                    .child(row(t("welcome.color_theme"), "ctrl-k ctrl-t")),
             )
     }
 
@@ -1396,16 +1408,16 @@ impl Workspace {
             let e = editor.read(cx);
             let sels = e.state.selections();
             let (line, col) = e.state.buffer.line_col(sels.primary().head);
-            let mut pos = format!("Ln {}, Col {}", line + 1, col + 1);
+            let mut pos = tf("status.position", &[("line", &(line + 1)), ("col", &(col + 1))]);
             if sels.len() > 1 {
-                pos.push_str(&format!(" ({} selections)", sels.len()));
+                pos.push_str(&tf("status.selections", &[("count", &sels.len())]));
             } else if !sels.primary().is_empty() {
-                pos.push_str(&format!(" ({} selected)", sels.primary().range().len()));
+                pos.push_str(&tf("status.selected", &[("count", &sels.primary().range().len())]));
             }
             let indent = if e.state.insert_spaces {
-                format!("Spaces: {}", e.state.tab_size)
+                tf("status.spaces", &[("n", &e.state.tab_size)])
             } else {
-                format!("Tab Size: {}", e.state.tab_size)
+                tf("status.tab_size", &[("n", &e.state.tab_size)])
             };
             right.push(item(pos).into_any_element());
             right.push(item(indent).into_any_element());
@@ -1429,7 +1441,7 @@ impl Workspace {
                 div()
                     .flex()
                     .items_center()
-                    .child(item(self.root.as_ref().map(|r| r.name()).unwrap_or_else(|| "No folder".into())))
+                    .child(item(self.root.as_ref().map(|r| r.name()).unwrap_or_else(|| t("status.no_folder").into())))
                     .children(self.git.read(cx).branch_label().map(|label| {
                         div()
                             .id("status-branch")
@@ -1478,11 +1490,11 @@ impl Workspace {
     fn update_item(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let ui = cx.theme().ui.clone();
         let (label, clickable) = match &self.updates.read(cx).status {
-            UpdateStatus::Available(o) => (format!("Update to {} available", o.version), true),
+            UpdateStatus::Available(o) => (tf("status.update_available", &[("version", &o.version)]), true),
             UpdateStatus::Downloading { received, total, .. } => {
-                (format!("Downloading update… {}%", received * 100 / (*total).max(1)), false)
+                (tf("status.downloading", &[("percent", &(received * 100 / (*total).max(1)))]), false)
             }
-            UpdateStatus::Ready { offer, .. } => (format!("Restart to update to {}", offer.version), true),
+            UpdateStatus::Ready { offer, .. } => (tf("status.restart_update", &[("version", &offer.version)]), true),
             _ => return None,
         };
         Some(
@@ -1611,6 +1623,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_command_palette))
             .on_action(cx.listener(Self::on_quick_open))
             .on_action(cx.listener(Self::on_select_theme))
+            .on_action(cx.listener(Self::on_select_language))
             .on_action(cx.listener(Self::on_quit))
             .on_action(cx.listener(Self::on_find))
             .on_action(cx.listener(Self::on_find_replace))

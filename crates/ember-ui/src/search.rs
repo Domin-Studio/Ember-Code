@@ -2,6 +2,7 @@
 
 use crate::input::{InputEvent, TextInput};
 use crate::theme::{ActiveTheme, c};
+use ember_i18n::{t, tf};
 use ember_search::{FileMatches, Summary};
 use ember_text::SearchQuery;
 use gpui::{
@@ -73,7 +74,7 @@ impl Focusable for SearchPanel {
 
 impl SearchPanel {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let query = cx.new(|cx| TextInput::new("Search", cx));
+        let query = cx.new(|cx| TextInput::new(t("search.placeholder"), cx));
         let sub = cx.subscribe(&query, |this, _, _: &InputEvent, cx| this.schedule(cx));
         Self {
             query,
@@ -160,7 +161,7 @@ impl SearchPanel {
             }
         };
         let Some(files) = self.files.clone() else {
-            self.error = Some(if self.root.is_some() { "Indexing files…" } else { "Open a folder to search" }.into());
+            self.error = Some(if self.root.is_some() { t("search.indexing") } else { t("search.open_folder") }.into());
             cx.notify();
             return;
         };
@@ -226,18 +227,17 @@ impl SearchPanel {
 
     fn status(&self) -> (String, bool) {
         if let Some(e) = &self.error {
-            return (e.clone(), e != "Indexing files…" && e != "Open a folder to search");
+            return (e.clone(), e != t("search.indexing") && e != t("search.open_folder"));
         }
         let total: usize = self.results.iter().map(FileMatches::match_count).sum();
         let files = self.results.len();
-        let plural = |n: usize, w: &str| format!("{n} {w}{}", if n == 1 { "" } else { "s" });
         match (&self.summary, self.searching) {
-            (_, true) => (format!("Searching… {} in {}", plural(total, "result"), plural(files, "file")), false),
-            (Some(s), false) if s.matches == 0 => ("No results".into(), false),
+            (_, true) => (tf("search.searching", &[("matches", &total), ("files", &files)]), false),
+            (Some(s), false) if s.matches == 0 => (t("common.no_results").into(), false),
             (Some(s), false) => {
-                let mut msg = format!("{} in {}", plural(s.matches, "result"), plural(s.files_with_matches, "file"));
+                let mut msg = tf("search.summary", &[("matches", &s.matches), ("files", &s.files_with_matches)]);
                 if s.truncated {
-                    msg.push_str(" (stopped at the limit; refine the search)");
+                    msg.push_str(t("search.truncated"));
                 }
                 (msg, false)
             }
@@ -412,7 +412,7 @@ impl Render for SearchPanel {
                     .text_xs()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(c(ui.text_muted))
-                    .child("SEARCH"),
+                    .child(t("search.title")),
             )
             .child(
                 div()

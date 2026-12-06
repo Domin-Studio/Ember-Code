@@ -1,6 +1,7 @@
 //! The terminal panel: tabs of shells, each painted on an exact cell grid.
 
 use crate::theme::{ActiveTheme, c};
+use ember_i18n::{t, tf};
 use ember_terminal::{CellView, CursorShape, Key, Palette, Profile, Rgb, Snapshot, TermSize, Terminal, TerminalEvent};
 use gpui::{
     App, Bounds, ClipboardItem, ContentMask, Context, Corner, Element, ElementId, ElementInputHandler, Entity,
@@ -680,7 +681,7 @@ impl TerminalPanel {
         let profile =
             profile.or_else(|| ember_terminal::resolve_profile(&cx.settings().terminal.shell, &self.profiles));
         let Some(profile) = profile else {
-            cx.emit(TerminalPanelEvent::Error("No shell found on this system.".into()));
+            cx.emit(TerminalPanelEvent::Error(t("terminal.no_shell").into()));
             return;
         };
         let name = profile.name.clone();
@@ -688,7 +689,7 @@ impl TerminalPanel {
         let view = match TerminalView::spawn(profile, cwd, cx) {
             Ok(v) => v,
             Err(e) => {
-                cx.emit(TerminalPanelEvent::Error(format!("Couldn't start {name}: {e}")));
+                cx.emit(TerminalPanelEvent::Error(tf("terminal.couldnt_start", &[("name", &name), ("error", &e)])));
                 return;
             }
         };

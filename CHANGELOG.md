@@ -4,6 +4,10 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 ### Added
+- The interface follows the system display language (`workbench.language = "auto"`), with
+  translations bundled for 15 languages: English, Polish, German, French, Spanish, Italian, Portuguese
+  (Brazil), Dutch, Czech, Ukrainian, Russian, Turkish, Japanese, Korean and Simplified Chinese.
+  *Preferences: Display Language* switches it at runtime. Missing strings fall back to English.
 - Research: VS Code pain points, UI framework and plugin runtime evaluations.
 - Architecture, roadmap and ADR-0001 (GPUI) / ADR-0002 (WASM plugins).
 - First runnable editor (`ember`): open folders/files, explorer, tabs, multi-cursor editing,

@@ -27,6 +27,10 @@ use theme::{SettingsState, ThemeState};
 use workspace::Workspace;
 
 pub(crate) fn user_settings_path() -> Option<PathBuf> {
+    // Tests must never read or write the developer's real settings.
+    if cfg!(test) {
+        return None;
+    }
     ember_settings::config_dir().map(|d| d.join("settings.toml"))
 }
 
@@ -45,6 +49,7 @@ pub fn run(paths: Vec<PathBuf>) {
     let update_startup = updates::early_startup(&args);
     Application::new().with_assets(assets::Assets).run(move |cx: &mut App| {
         let (settings, errors) = load_settings(None);
+        ember_i18n::set_language(&settings.workbench.language);
         cx.set_global(ThemeState(ember_theme::builtin_theme(&settings.workbench.theme)));
         cx.set_global(SettingsState(settings));
         actions::bind_keys(cx);

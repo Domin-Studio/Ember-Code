@@ -4,6 +4,7 @@
 use crate::actions::*;
 use crate::theme::{ActiveTheme, c};
 use ember_core::language::{Language, PLAIN_TEXT, language_for_path};
+use ember_i18n::{t, tf};
 use ember_text::{Buffer, EditorState, Movement, Selection, SelectionSet};
 use gpui::{
     App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, Element, ElementId, ElementInputHandler, Entity,
@@ -320,7 +321,7 @@ impl Editor {
     pub fn title(&self) -> String {
         match &self.path {
             Some(p) => p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-            None => "Untitled".into(),
+            None => t("common.untitled").into(),
         }
     }
 
@@ -485,7 +486,10 @@ impl Editor {
                         }
                         cx.emit(EditorEvent::Saved(path));
                     }
-                    Err(e) => cx.emit(EditorEvent::Error(format!("Couldn't save {}: {e}", path.display()))),
+                    Err(e) => cx.emit(EditorEvent::Error(tf(
+                        "notice.couldnt_save",
+                        &[("name", &path.display()), ("error", &e)],
+                    ))),
                 }
                 cx.notify();
             })

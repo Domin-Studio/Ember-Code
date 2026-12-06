@@ -27,6 +27,7 @@ ember-terminal = { path = "crates/ember-terminal" }
 ember-git = { path = "crates/ember-git" }
 ember-lsp = { path = "crates/ember-lsp" }
 ember-plugin-host = { path = "crates/ember-plugin-host" }
+ember-i18n = { path = "crates/ember-i18n" }
 ropey = "1.6"
 serde = { version = "1", features = ["derive"] }
 toml = "1"

@@ -3,6 +3,7 @@
 
 use crate::input::TextInput;
 use crate::theme::{ActiveTheme, c};
+use ember_i18n::{t, tf};
 use ember_project::{Entry, Root};
 use gpui::{
     App, ClipboardItem, Context, Corner, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, KeyBinding,
@@ -260,7 +261,7 @@ impl Explorer {
             }
             self.rebuild();
         }
-        let placeholder = if kind == EditKind::NewFolder { "Folder name" } else { "File name" };
+        let placeholder = if kind == EditKind::NewFolder { t("explorer.folder_name") } else { t("explorer.file_name") };
         let input = cx.new(|cx| {
             let mut input = TextInput::new(placeholder, cx);
             input.set_text(&initial, cx);
@@ -355,13 +356,13 @@ impl Explorer {
     fn delete(&mut self, _: &Delete, window: &mut Window, cx: &mut Context<Self>) {
         let Some(path) = self.command_target().filter(|p| self.entry(p).is_some()) else { return };
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let bin = if cfg!(windows) { "Recycle Bin" } else { "Trash" };
-        let confirm = format!("Move to {bin}");
+        let bin = if cfg!(windows) { t("explorer.recycle_bin") } else { t("explorer.trash") };
+        let confirm = tf("explorer.move_to", &[("bin", &bin)]);
         let answer = window.prompt(
             PromptLevel::Warning,
-            &format!("Move \"{name}\" to the {bin}?"),
-            Some("You can restore it from there."),
-            &[confirm.as_str(), "Cancel"],
+            &tf("explorer.move_prompt", &[("name", &name), ("bin", &bin)]),
+            Some(t("explorer.restore_hint")),
+            &[confirm.as_str(), t("common.cancel")],
             cx,
         );
         cx.spawn(async move |this, cx| {
@@ -443,7 +444,7 @@ impl Explorer {
                 .when_some(keys, |d, k| d.child(div().text_color(c(ui.text_muted)).child(k)))
         };
         let separator = || div().my_1().h(px(1.)).bg(c(ui.border));
-        let reveal_label = if cfg!(windows) { "Reveal in File Explorer" } else { "Reveal in File Manager" };
+        let reveal_label = if cfg!(windows) { t("explorer.reveal_windows") } else { t("explorer.reveal_other") };
         deferred(
             anchored().position(menu.position).anchor(Corner::TopLeft).snap_to_window().child(
                 div()
@@ -463,32 +464,32 @@ impl Explorer {
                         cx.notify();
                     }))
                     .child(
-                        item("m-new-file", "New File…", None)
+                        item("m-new-file", t("explorer.new_file"), None)
                             .on_click(cx.listener(|this, _, w, cx| this.new_file(&NewFile, w, cx))),
                     )
                     .child(
-                        item("m-new-folder", "New Folder…", None)
+                        item("m-new-folder", t("explorer.new_folder"), None)
                             .on_click(cx.listener(|this, _, w, cx| this.new_folder(&NewFolder, w, cx))),
                     )
                     .child(separator())
                     .when(on_entry, |d| {
                         d.child(
-                            item("m-rename", "Rename…", Some("F2"))
+                            item("m-rename", t("explorer.rename"), Some("F2"))
                                 .on_click(cx.listener(|this, _, w, cx| this.rename(&Rename, w, cx))),
                         )
                         .child(
-                            item("m-delete", "Delete", Some("Del"))
+                            item("m-delete", t("explorer.delete"), Some("Del"))
                                 .on_click(cx.listener(|this, _, w, cx| this.delete(&Delete, w, cx))),
                         )
                         .child(separator())
                     })
                     .child(
-                        item("m-copy-path", "Copy Path", None)
+                        item("m-copy-path", t("explorer.copy_path"), None)
                             .on_click(cx.listener(|this, _, w, cx| this.copy_path(&CopyPath, w, cx))),
                     )
                     .when(on_entry, |d| {
                         d.child(
-                            item("m-copy-rel", "Copy Relative Path", None).on_click(
+                            item("m-copy-rel", t("explorer.copy_relative"), None).on_click(
                                 cx.listener(|this, _, w, cx| this.copy_relative_path(&CopyRelativePath, w, cx)),
                             ),
                         )
