@@ -198,3 +198,4 @@
 
 "cmd.claude_code" = "Claude: Открыть Claude Code"
 "claude.not_installed" = "Claude Code не установлен. Установите его с claude.com/claude-code, затем снова выполните эту команду и войдите в свою учётную запись Claude."
+"welcome.recent" = "Недавние"

@@ -62,6 +62,10 @@ pub struct Workspace {
     active: usize,
     sidebar_visible: bool,
     palette: Option<(Entity<Palette>, Subscription)>,
+    /// Bumped each time the palette opens, so its entrance animation replays.
+    palette_seq: usize,
+    /// Recently opened folders, newest first.
+    recent: Vec<PathBuf>,
     theme_before_preview: Option<String>,
     files: Option<Arc<Vec<PathBuf>>>,
     files_task: Option<Task<()>>,
@@ -170,6 +174,8 @@ impl Workspace {
             active: 0,
             sidebar_visible: cx.settings().workbench.sidebar_visible,
             palette: None,
+            palette_seq: 0,
+            recent: load_recent(),
             theme_before_preview: None,
             files: None,
             files_task: None,
@@ -241,6 +247,7 @@ impl Workspace {
         self.sidebar_visible = true;
         self.index_files(cx);
         self.watch_root(cx);
+        self.remember_folder(cx);
         let folder = self.root.as_ref().map(|r| r.path.clone());
         self.git.update(cx, |g, cx| g.open(folder.clone(), cx));
         self.lsp.update(cx, |l, cx| l.set_root(folder.clone(), cx));
@@ -443,6 +450,27 @@ impl Workspace {
         self.index_files(cx);
         self.update_title(window, cx);
         cx.notify();
+    }
+
+    /// Puts the open folder at the top of the recent list and saves it.
+    fn remember_folder(&mut self, _cx: &mut Context<Self>) {
+        let Some(root) = self.root.as_ref().map(|r| r.path.clone()) else { return };
+        self.recent.retain(|p| p != &root);
+        self.recent.insert(0, root);
+        self.recent.truncate(10);
+        if let Some(path) = recent_path() {
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            if let Ok(json) = serde_json::to_vec_pretty(&self.recent) {
+                let _ = std::fs::write(path, json);
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn recent_for_test(&self) -> Vec<PathBuf> {
+        self.recent.clone()
     }
 
     // ------------------------------------------------------------ file watching
@@ -980,6 +1008,7 @@ impl Workspace {
             }
         });
         window.focus(&palette.focus_handle(cx));
+        self.palette_seq += 1;
         self.palette = Some((palette, sub));
         cx.notify();
     }
@@ -1332,9 +1361,12 @@ impl Workspace {
                 let e = editor.read(cx);
                 let active = ix == self.active;
                 let dirty = e.state.is_dirty();
+                let title = e.title();
+                let group: SharedString = format!("tab-{ix}").into();
                 div()
                     .id(("tab", ix))
-                    .group("tab")
+                    .group(group.clone())
+                    .relative()
                     .flex()
                     .items_center()
                     .gap_2()
@@ -1346,12 +1378,19 @@ impl Workspace {
                     .border_r_1()
                     .border_color(c(ui.border))
                     .text_sm()
-                    .when(active, |d| d.bg(c(ui.tab_active)).border_t_2().border_color(c(ui.accent)))
+                    .when(active, |d| d.bg(c(ui.tab_active)))
+                    .when(!active, |d| d.hover(|s| s.bg(c(ui.hover))))
                     .text_color(c(if active { ui.text } else { ui.text_muted }))
-                    .child(e.title())
+                    // Accent bar on the active tab.
+                    .when(active, |d| d.child(div().absolute().top_0().left_0().right_0().h(px(2.)).bg(c(ui.accent))))
+                    .child(crate::ui_kit::file_icon(&title, 14.))
+                    .child(div().when(dirty, |d| d.italic()).child(title))
                     .child(
+                        // Close button: always on the active tab, on hover elsewhere.
+                        // Unsaved tabs show a dot that turns into the close button on hover.
                         div()
                             .id(("tab-close", ix))
+                            .relative()
                             .flex()
                             .items_center()
                             .justify_center()
@@ -1360,10 +1399,25 @@ impl Workspace {
                             .hover(|s| s.bg(c(ui.active)))
                             .child(
                                 svg()
-                                    .path(if dirty { "icons/dot.svg" } else { "icons/close.svg" })
+                                    .path("icons/close.svg")
                                     .size(px(14.))
-                                    .text_color(c(if dirty || active { ui.text } else { ui.text_muted })),
+                                    .text_color(c(ui.text_muted))
+                                    .when(dirty || !active, |s| {
+                                        s.invisible().group_hover(group.clone(), |s| s.visible())
+                                    }),
                             )
+                            .when(dirty, |d| {
+                                d.child(
+                                    div()
+                                        .absolute()
+                                        .inset_0()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .group_hover(group.clone(), |s| s.invisible())
+                                        .child(svg().path("icons/dot.svg").size(px(14.)).text_color(c(ui.accent))),
+                                )
+                            })
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
                                 this.close_tab_at(ix, window, cx)
@@ -1375,6 +1429,55 @@ impl Workspace {
                     )
                     .on_click(cx.listener(move |this, _, window, cx| this.activate(ix, window, cx)))
             }))
+    }
+
+    /// "folder › sub › file" for the active editor.
+    fn breadcrumbs(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let ui = cx.theme().ui.clone();
+        let path = self.active_editor()?.read(cx).path()?.to_path_buf();
+        let rel: Vec<String> = match &self.root {
+            Some(r) if path.starts_with(&r.path) => std::iter::once(r.name())
+                .chain(
+                    path.strip_prefix(&r.path).ok()?.components().map(|c| c.as_os_str().to_string_lossy().into_owned()),
+                )
+                .collect(),
+            _ => path.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect(),
+        };
+        let last = rel.len().saturating_sub(1);
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .h(px(24.))
+                .px_3()
+                .flex_none()
+                .bg(c(ui.surface))
+                .text_xs()
+                .text_color(c(ui.text_muted))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .children(rel.into_iter().enumerate().flat_map(|(i, part)| {
+                    let mut items: Vec<AnyElement> = Vec::new();
+                    if i > 0 {
+                        items.push(
+                            svg()
+                                .path("icons/chevron-right.svg")
+                                .size(px(10.))
+                                .text_color(c(ui.text_disabled))
+                                .into_any_element(),
+                        );
+                    }
+                    if i == last {
+                        items.push(crate::ui_kit::file_icon(&part, 12.).into_any_element());
+                        items.push(div().text_color(c(ui.text)).child(part).into_any_element());
+                    } else {
+                        items.push(div().child(part).into_any_element());
+                    }
+                    items
+                }))
+                .into_any_element(),
+        )
     }
 
     fn welcome(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -1409,6 +1512,55 @@ impl Workspace {
                     .child(row(t("welcome.command_palette"), "ctrl-shift-p"))
                     .child(row(t("welcome.color_theme"), "ctrl-k ctrl-t")),
             )
+            .when(!self.recent.is_empty(), |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .w(px(320.))
+                        .text_sm()
+                        .child(
+                            div()
+                                .pb_1()
+                                .text_xs()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(c(ui.text_muted))
+                                .child(t("welcome.recent")),
+                        )
+                        .children(self.recent.iter().take(6).enumerate().map(|(i, path)| {
+                            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                            let parent = path.parent().map(|p| p.display().to_string()).unwrap_or_default();
+                            let path = path.clone();
+                            div()
+                                .id(("recent", i))
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .py_1()
+                                .px_1()
+                                .rounded_sm()
+                                .cursor_pointer()
+                                .hover(|s| s.bg(c(ui.hover)))
+                                .child(
+                                    svg().path("icons/folder.svg").size(px(14.)).flex_none().text_color(c(ui.accent)),
+                                )
+                                .child(div().flex_none().text_color(c(ui.accent)).child(name))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .text_xs()
+                                        .text_color(c(ui.text_muted))
+                                        .child(parent),
+                                )
+                                .on_click(
+                                    cx.listener(move |this, _, window, cx| this.open_folder(path.clone(), window, cx)),
+                                )
+                        })),
+                )
+            })
     }
 
     fn status_bar(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -1540,7 +1692,7 @@ impl Workspace {
         div().absolute().bottom(px(34.)).right(px(12.)).flex().flex_col().gap_2().children(self.notices.iter().map(
             |n| {
                 let id = n.id;
-                div()
+                let toast = div()
                     .id(("notice", id))
                     .flex()
                     .items_start()
@@ -1563,7 +1715,8 @@ impl Workspace {
                                 this.notices.retain(|n| n.id != id);
                                 cx.notify();
                             })),
-                    )
+                    );
+                crate::ui_kit::appear(toast, ("notice-in", id))
             },
         ))
     }
@@ -1580,6 +1733,24 @@ fn claude_code_profile() -> Option<ember_terminal::Profile> {
     } else {
         ember_terminal::Profile::new("Claude Code", &path, &[])
     })
+}
+
+/// Where the recent-folders list is kept (never in tests).
+fn recent_path() -> Option<PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
+    ember_settings::data_dir().map(|d| d.join("recent.json"))
+}
+
+fn load_recent() -> Vec<PathBuf> {
+    recent_path()
+        .and_then(|p| std::fs::read(p).ok())
+        .and_then(|b| serde_json::from_slice::<Vec<PathBuf>>(&b).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|p| p.is_dir())
+        .collect()
 }
 
 fn primary_button(id: &'static str, label: &'static str, ui: &ember_theme::UiColors) -> gpui::Stateful<gpui::Div> {
@@ -1623,6 +1794,7 @@ impl Render for Workspace {
                 .flex_col()
                 .size_full()
                 .child(self.tabs(cx))
+                .children(self.breadcrumbs(cx))
                 .child(
                     div()
                         .relative()
@@ -1754,7 +1926,10 @@ impl Render for Workspace {
                                 this.close_palette(window, cx)
                             }),
                         )
-                        .child(div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(palette)),
+                        .child(crate::ui_kit::appear(
+                            div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(palette),
+                            ("palette-in", self.palette_seq),
+                        )),
                 )
             })
             .child(self.notices(cx))

@@ -323,22 +323,25 @@ impl Editor {
             out.push(
                 deferred(
                     anchored().position(h.anchor).anchor(Corner::TopLeft).snap_to_window().child(
-                        div()
-                            .id("hover")
-                            .occlude()
-                            .max_w(px(560.))
-                            .max_h(px(320.))
-                            .overflow_y_scroll()
-                            .p_2()
-                            .rounded_md()
-                            .bg(c(ui.surface_raised))
-                            .border_1()
-                            .border_color(c(ui.border))
-                            .shadow_md()
-                            .text_sm()
-                            .font_family(SharedString::from(font.clone()))
-                            .text_color(c(ui.text))
-                            .child(SharedString::from(h.text.clone())),
+                        crate::ui_kit::appear(
+                            div()
+                                .id("hover")
+                                .occlude()
+                                .max_w(px(560.))
+                                .max_h(px(320.))
+                                .overflow_y_scroll()
+                                .p_2()
+                                .rounded_md()
+                                .bg(c(ui.surface_raised))
+                                .border_1()
+                                .border_color(c(ui.border))
+                                .shadow_md()
+                                .text_sm()
+                                .font_family(SharedString::from(font.clone()))
+                                .text_color(c(ui.text))
+                                .child(SharedString::from(h.text.clone())),
+                            ("hover-in", self.hover_pos.unwrap_or(0)),
+                        ),
                     ),
                 )
                 .with_priority(2)
@@ -378,7 +381,7 @@ impl Editor {
             });
             out.push(
                 deferred(
-                    anchored().position(anchor).anchor(Corner::TopLeft).snap_to_window().child(
+                    anchored().position(anchor).anchor(Corner::TopLeft).snap_to_window().child(crate::ui_kit::appear(
                         div()
                             .id("completions")
                             .occlude()
@@ -393,7 +396,8 @@ impl Editor {
                             .font_family(SharedString::from(font))
                             .text_color(c(ui.text))
                             .children(rows),
-                    ),
+                        ("completions-in", menu.start),
+                    )),
                 )
                 .with_priority(2)
                 .into_any_element(),

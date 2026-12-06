@@ -199,3 +199,4 @@
 
 "cmd.claude_code" = "Claude: Open Claude Code"
 "claude.not_installed" = "Claude Code isn't installed. Install it from claude.com/claude-code, then run this command again and sign in with your Claude account."
+"welcome.recent" = "Recent"

@@ -99,6 +99,60 @@ impl EditorState {
         self.history.break_group();
     }
 
+    /// If the primary cursor is next to a bracket, the positions of that
+    /// bracket and its partner (the char before the cursor wins, as in other
+    /// editors). Scans at most 50 000 chars; brackets in strings or comments
+    /// are not special-cased.
+    pub fn matching_bracket(&self) -> Option<(usize, usize)> {
+        const LIMIT: usize = 50_000;
+        let pos = self.selections.primary().head;
+        let pair = |c: char| -> Option<(char, char, bool)> {
+            match c {
+                '(' => Some(('(', ')', true)),
+                '[' => Some(('[', ']', true)),
+                '{' => Some(('{', '}', true)),
+                ')' => Some(('(', ')', false)),
+                ']' => Some(('[', ']', false)),
+                '}' => Some(('{', '}', false)),
+                _ => None,
+            }
+        };
+        let candidates = [pos.checked_sub(1), Some(pos)];
+        for at in candidates.into_iter().flatten() {
+            let Some(c) = self.buffer.char_at(at) else { continue };
+            let Some((open, close, forward)) = pair(c) else { continue };
+            let mut depth = 0usize;
+            if forward {
+                let end = (at + LIMIT).min(self.buffer.len_chars());
+                for (i, ch) in self.buffer.slice(at..end).chars().enumerate() {
+                    if ch == open {
+                        depth += 1;
+                    } else if ch == close {
+                        depth -= 1;
+                        if depth == 0 {
+                            return Some((at, at + i));
+                        }
+                    }
+                }
+            } else {
+                let start = at.saturating_sub(LIMIT);
+                let chars: Vec<char> = self.buffer.slice(start..at + 1).chars().collect();
+                for (i, ch) in chars.iter().enumerate().rev() {
+                    if *ch == close {
+                        depth += 1;
+                    } else if *ch == open {
+                        depth -= 1;
+                        if depth == 0 {
+                            return Some((start + i, at));
+                        }
+                    }
+                }
+            }
+            return None;
+        }
+        None
+    }
+
     /// Selects `range` as the only selection (e.g. a search match).
     pub fn select_range(&mut self, range: Range<usize>) {
         self.set_selections(SelectionSet::single(Selection::new(range.start, range.end)));
@@ -624,6 +678,29 @@ impl EditorState {
         Some(start..end)
     }
 
+    /// What to highlight elsewhere in the view: the selected text when there
+    /// is a single one-line selection, otherwise the word under the cursor.
+    /// The flag says whether only whole-word matches count.
+    pub fn occurrence_target(&self) -> Option<(String, bool)> {
+        if self.selections.len() != 1 {
+            return None;
+        }
+        let s = self.selections.primary();
+        if s.is_empty() {
+            let r = self.word_at(s.head)?;
+            return Some((self.buffer.slice(r).to_string(), true));
+        }
+        if s.end() - s.start() > 200 {
+            return None;
+        }
+        let text = self.buffer.slice(s.range()).to_string();
+        if text.contains('\n') || text.trim().is_empty() {
+            return None;
+        }
+        let whole = text.chars().all(|c| class(c) == CharClass::Word);
+        Some((text, whole))
+    }
+
     /// Double-click.
     pub fn select_word_at(&mut self, pos: usize) {
         match self.word_at(pos) {
@@ -920,5 +997,84 @@ mod replace_tests {
         let mut ed = EditorState::from_text("abc");
         ed.select_range(1..99);
         assert_eq!(ed.selections().primary().range(), 1..3);
+    }
+}
+
+#[cfg(test)]
+mod bracket_tests {
+    use super::*;
+
+    fn at(text: &str, pos: usize) -> Option<(usize, usize)> {
+        let mut ed = EditorState::from_text(text);
+        ed.select_range(pos..pos);
+        ed.matching_bracket()
+    }
+
+    #[test]
+    fn finds_partners_in_both_directions_and_nesting() {
+        let text = "fn a() { b[(1)] }";
+        assert_eq!(at(text, 5), Some((4, 5)), "after '(' of a()");
+        assert_eq!(at(text, 7), Some((7, 16)), "before the opening brace");
+        assert_eq!(at(text, 17), Some((7, 16)), "after the closing brace");
+        assert_eq!(at(text, 11), Some((10, 14)), "after '[' — nested");
+        assert_eq!(at(text, 2), None, "not next to a bracket");
+        assert_eq!(at("((", 1), None, "unbalanced");
+    }
+}
+
+/// Char-column ranges where `needle` occurs in `line`; with `whole_word`,
+/// only matches not touching other word characters.
+pub fn occurrences_in_line(line: &str, needle: &str, whole_word: bool) -> Vec<Range<usize>> {
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    let is_word = |c: Option<char>| c.is_some_and(|c| class(c) == CharClass::Word);
+    let mut out = Vec::new();
+    let mut col = 0;
+    let mut last = 0;
+    for (byte, _) in line.match_indices(needle) {
+        if byte < last {
+            continue; // overlapping
+        }
+        col += line[last..byte].chars().count();
+        let len = needle.chars().count();
+        let ok = !whole_word
+            || (!is_word(line[..byte].chars().next_back()) && !is_word(line[byte + needle.len()..].chars().next()));
+        if ok {
+            out.push(col..col + len);
+        }
+        col += len;
+        last = byte + needle.len();
+    }
+    out
+}
+
+#[cfg(test)]
+mod occurrence_tests {
+    use super::{EditorState, occurrences_in_line};
+    use crate::{Selection, SelectionSet};
+
+    #[test]
+    fn target_is_word_or_selection() {
+        let mut ed = EditorState::from_text("let foo = foo_bar + foo;\nx");
+        ed.set_selections(SelectionSet::single(Selection::cursor(5)));
+        assert_eq!(ed.occurrence_target(), Some(("foo".into(), true)));
+        ed.set_selections(SelectionSet::single(Selection::new(8, 11)));
+        assert_eq!(ed.occurrence_target(), Some(("= f".into(), false)));
+        ed.set_selections(SelectionSet::single(Selection::new(20, 26)));
+        assert_eq!(ed.occurrence_target(), None, "multi-line selections are skipped");
+        ed.set_selections(SelectionSet::single(Selection::cursor(3)));
+        assert_eq!(ed.occurrence_target(), Some(("let".into(), true)), "cursor right after a word");
+        ed.set_selections(SelectionSet::single(Selection::new(3, 4)));
+        assert_eq!(ed.occurrence_target(), None, "whitespace-only selection");
+    }
+
+    #[test]
+    fn whole_word_matching_in_a_line() {
+        let line = "foo foo_bar barfoo (foo) é foo";
+        assert_eq!(occurrences_in_line(line, "foo", true), vec![0..3, 20..23, 27..30]);
+        assert_eq!(occurrences_in_line(line, "foo", false).len(), 5);
+        assert_eq!(occurrences_in_line("aaaa", "aa", false), vec![0..2, 2..4], "no overlaps");
+        assert!(occurrences_in_line("abc", "", false).is_empty());
     }
 }

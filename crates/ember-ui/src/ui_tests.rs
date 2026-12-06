@@ -43,6 +43,34 @@ fn typing_newline_indent_and_undo(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn dragging_the_scrollbar_scrolls(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton, point, px};
+    let long: String = (0..500).map(|i| format!("line {i}\n")).collect();
+    let (editor, cx) = editor_window(&long, cx);
+    cx.run_until_parked();
+    let (scroll, sb) = editor.read_with(cx, |e, _| e.scrollbar_for_test());
+    let track = sb.expect("a 500-line file has a scrollbar");
+    assert_eq!(scroll, 0.);
+
+    // Click near the bottom of the track: the thumb jumps there.
+    let x = track.center().x;
+    cx.simulate_mouse_down(point(x, track.bottom() - px(2.)), MouseButton::Left, Modifiers::none());
+    let (scroll, _) = editor.read_with(cx, |e, _| e.scrollbar_for_test());
+    assert!(scroll > 0., "track click scrolled ({scroll})");
+
+    // Drag back to the top (keeps dragging even far outside the editor).
+    cx.simulate_mouse_move(point(x - px(400.), track.top() - px(300.)), MouseButton::Left, Modifiers::none());
+    let (scroll, _) = editor.read_with(cx, |e, _| e.scrollbar_for_test());
+    assert_eq!(scroll, 0., "dragged to the top");
+    cx.simulate_mouse_up(point(x, track.top()), MouseButton::Left, Modifiers::none());
+
+    // A click in the text still places the cursor (not a scrollbar drag).
+    cx.simulate_click(point(track.left() - px(300.), track.top() + px(5.)), Modifiers::none());
+    let (scroll, _) = editor.read_with(cx, |e, _| e.scrollbar_for_test());
+    assert_eq!(scroll, 0.);
+}
+
+#[gpui::test]
 fn ctrl_d_renames_all_occurrences(cx: &mut TestAppContext) {
     let (editor, cx) = editor_window("let name = 1;\nprint(name);", cx);
     cx.simulate_keystrokes("right right right right right ctrl-d ctrl-d");
@@ -709,4 +737,17 @@ fn open_claude_code_explains_how_to_install_when_missing(cx: &mut TestAppContext
     let notices = ws.read_with(cx, |ws, _| ws.notices_for_test());
     assert!(notices.iter().any(|n| n.contains("claude.com/claude-code")), "{notices:?}");
     assert!(ws.read_with(cx, |ws, _| ws.terminal_for_test()).is_none(), "no terminal without Claude Code");
+}
+
+#[gpui::test]
+fn recent_folders_are_newest_first_without_duplicates(cx: &mut TestAppContext) {
+    init(cx);
+    let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    for dir in [a.path(), b.path(), a.path()] {
+        let dir = dir.to_path_buf();
+        cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_folder(dir, window, cx)));
+    }
+    let recent = ws.read_with(cx, |ws, _| ws.recent_for_test());
+    assert_eq!(recent, [a.path().to_path_buf(), b.path().to_path_buf()]);
 }

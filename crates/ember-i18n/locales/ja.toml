@@ -198,3 +198,4 @@
 
 "cmd.claude_code" = "Claude: Claude Code を開く"
 "claude.not_installed" = "Claude Code がインストールされていません。claude.com/claude-code からインストールし、このコマンドをもう一度実行して Claude アカウントでサインインしてください。"
+"welcome.recent" = "最近使用した項目"

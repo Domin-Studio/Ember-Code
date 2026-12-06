@@ -108,6 +108,8 @@ pub struct EditorColors {
     pub find_match_active: Color,
     pub indent_guide: Color,
     pub bracket_match: Color,
+    /// Other occurrences of the word or selection under the cursor.
+    pub word_highlight: Color,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -202,8 +204,9 @@ pub fn ember_dark() -> Theme {
             line_number_active: Color::rgb(0xD8CBC3),
             find_match: Color::rgba(0xF9AC1440),
             find_match_active: Color::rgba(0xF9AC1499),
-            indent_guide: Color::rgba(0xFFFFFF10),
+            indent_guide: Color::rgba(0xFFFFFF1F),
             bracket_match: Color::rgba(0xF9AC1455),
+            word_highlight: Color::rgba(0xFFFFFF1A),
         },
         syntax: syntax(&[
             ("keyword", SyntaxStyle::c(0xF07D45)),
@@ -264,8 +267,9 @@ pub fn ember_light() -> Theme {
             line_number_active: Color::rgb(0x2B201C),
             find_match: Color::rgba(0xF9AC1466),
             find_match_active: Color::rgba(0xE8641E80),
-            indent_guide: Color::rgba(0x00000014),
+            indent_guide: Color::rgba(0x00000024),
             bracket_match: Color::rgba(0xF9AC1466),
+            word_highlight: Color::rgba(0x0000001A),
         },
         syntax: syntax(&[
             ("keyword", SyntaxStyle::c(0xC2410C)),
@@ -326,8 +330,9 @@ pub fn ember_midnight() -> Theme {
             line_number_active: Color::rgb(0xC4CADB),
             find_match: Color::rgba(0xF9AC1438),
             find_match_active: Color::rgba(0xFF9A3C8C),
-            indent_guide: Color::rgba(0xFFFFFF0E),
+            indent_guide: Color::rgba(0xFFFFFF1C),
             bracket_match: Color::rgba(0xFF9A3C4D),
+            word_highlight: Color::rgba(0xFFFFFF18),
         },
         syntax: syntax(&[
             ("keyword", SyntaxStyle::c(0xFF8A4C)),

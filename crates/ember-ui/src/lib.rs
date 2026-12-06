@@ -14,6 +14,7 @@ mod plugins;
 mod search;
 mod terminal;
 mod theme;
+mod ui_kit;
 mod updates;
 mod workspace;
 

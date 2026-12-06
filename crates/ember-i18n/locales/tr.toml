@@ -198,3 +198,4 @@
 
 "cmd.claude_code" = "Claude: Claude Code'u Aç"
 "claude.not_installed" = "Claude Code yüklü değil. claude.com/claude-code adresinden yükleyin, ardından bu komutu yeniden çalıştırıp Claude hesabınızla oturum açın."
+"welcome.recent" = "Son açılanlar"

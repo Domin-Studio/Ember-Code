@@ -19,6 +19,10 @@ pub struct EditorSettings {
     pub line_numbers: bool,
     pub highlight_current_line: bool,
     pub cursor_blink: bool,
+    /// Glide the caret to its new position when it moves (not while typing).
+    pub smooth_caret: bool,
+    /// Highlight other occurrences of the word or selection under the cursor.
+    pub occurrence_highlight: bool,
     pub word_wrap: bool,
     pub minimap: bool,
 }
@@ -34,6 +38,8 @@ impl Default for EditorSettings {
             line_numbers: true,
             highlight_current_line: true,
             cursor_blink: true,
+            smooth_caret: true,
+            occurrence_highlight: true,
             word_wrap: false,
             minimap: false,
         }
