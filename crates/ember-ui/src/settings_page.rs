@@ -68,9 +68,13 @@ const SPECS: &[Spec] = &[
     spec("terminal", "scrollback", num(1000., 100_000., 1000.)),
     spec("update", "channel", Kind::Choice),
     spec("update", "auto_download", Kind::Bool),
+    spec("discord", "enabled", Kind::Bool),
+    spec("discord", "client_id", Kind::Text),
+    spec("discord", "show_file_name", Kind::Bool),
+    spec("discord", "show_project", Kind::Bool),
 ];
 
-const SECTIONS: &[&str] = &["editor", "workbench", "files", "terminal", "update"];
+const SECTIONS: &[&str] = &["editor", "workbench", "files", "terminal", "update", "discord"];
 
 /// Typed values are saved after this pause.
 const SAVE_DELAY: Duration = Duration::from_millis(500);

@@ -59,7 +59,7 @@ Each milestone ships as reviewed pull requests. Nothing is called "supported" un
 - ⏳ Rust plugin SDK + `ember-plugin` CLI + example plugin
 
 ## Phase 5 — Official plugins
-- ⏳ Discord Rich Presence (privacy-first defaults)
+- ✅ Discord Rich Presence: built in (plugins can't open local sockets), off by default, file/folder names opt-in; needs the owner's Discord application ID
 - ✅ Claude Code inside Ember: *Claude: Open Claude Code* runs Anthropic's Claude Code in a terminal tab (sign-in with your Claude account happens there)
 - ⏳ Claude assistant panel (Console sign-in): chat, diffs, tool approval
 - ⏳ Multi-account management + failover on hard quota

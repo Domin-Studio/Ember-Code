@@ -1202,7 +1202,7 @@ fn settings_page_changes_apply_at_once(cx: &mut TestAppContext) {
     cx.update(|window, cx| window.focus(&ws.focus_handle(cx)));
     cx.simulate_keystrokes("ctrl-,");
     let page = ws.read_with(cx, |ws, _| ws.settings_page_for_test()).expect("settings tab is shown");
-    assert_eq!(page.read_with(cx, |p, cx| p.visible_for_test(cx)), 25);
+    assert_eq!(page.read_with(cx, |p, cx| p.visible_for_test(cx)), 29);
 
     // Search narrows the list (labels, descriptions and keys).
     cx.update(|_, cx| page.update(cx, |p, cx| p.set_search_for_test("minimap", cx)));
@@ -1368,4 +1368,42 @@ fn run_task_types_the_command_into_a_new_terminal(cx: &mut TestAppContext) {
     let sent: Vec<u8> = view.read_with(cx, |v, _| v.sent.concat());
     assert_eq!(sent, b"echo ember-task\r");
     cx.update(|_, cx| panel.update(cx, |p, cx| p.kill_active(cx)));
+}
+
+#[gpui::test]
+fn discord_presence_is_off_by_default_and_private(cx: &mut TestAppContext) {
+    init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("secret-project");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("plans.txt"), "x").unwrap();
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_folder(folder.clone(), window, cx)));
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(folder.join("plans.txt"), window, cx)));
+    cx.run_until_parked();
+    let state = |cx: &mut VisualTestContext| ws.read_with(cx, |ws, cx| ws.presence_for_test(cx));
+    assert!(!state(cx).0, "nothing runs until it is switched on");
+
+    let set = |cx: &mut VisualTestContext, f: &dyn Fn(&mut ember_settings::DiscordSettings)| {
+        cx.update(|_, cx| {
+            let mut s = crate::theme::ActiveTheme::settings(&*cx).clone();
+            f(&mut s.discord);
+            cx.set_global(SettingsState(s));
+        });
+        cx.update(|_, cx| ws.update(cx, |ws, cx| ws.sync_presence(cx)));
+    };
+    set(cx, &|d| d.enabled = true);
+    assert!(!state(cx).0, "no application id: still off");
+    set(cx, &|d| d.client_id = "1234".into());
+    let (on, activity) = state(cx);
+    assert!(on);
+    assert_eq!((activity.details.as_str(), activity.state.as_str()), ("Editing", ""), "no names by default");
+    set(cx, &|d| {
+        d.show_file_name = true;
+        d.show_project = true;
+    });
+    let (_, activity) = state(cx);
+    assert_eq!((activity.details.as_str(), activity.state.as_str()), ("Editing plans.txt", "in secret-project"));
+    set(cx, &|d| d.enabled = false);
+    assert!(!state(cx).0, "switching it off stops it");
 }

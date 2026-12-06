@@ -11,6 +11,9 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 - Editor: indent guides, matching-bracket highlight, occurrence highlight for the word or selection
   under the cursor (`editor.occurrence_highlight`), rounded selections, and a smooth caret that
   glides on cursor moves but never while typing (`editor.smooth_caret`).
+- Discord Rich Presence (`ember-discord`), off by default: Settings → Discord. Shows "Editing" and the session
+  time through the local Discord app; the file and folder names only if you turn them on. Needs an
+  application ID from the Discord Developer Portal (see `docs/user-guide/discord.md`).
 - Tasks: *Tasks: Run Task…* (`Ctrl+Shift+B`) lists the folder's tasks — your own from `.ember/tasks.toml`
   first, then `cargo build/run/test/check/clippy` and `package.json` scripts (via pnpm/yarn when their
   lockfile is present) — and runs the chosen one in a new terminal tab with your shell. *Rerun Last Task*.
