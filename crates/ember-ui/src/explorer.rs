@@ -524,9 +524,10 @@ impl Render for Explorer {
         let ui = cx.theme().ui.clone();
         let title: SharedString = self.root.as_ref().map(|r| r.name().to_uppercase()).unwrap_or_default().into();
         let row_count = self.rows.len() + usize::from(matches!(self.edit_slot(), Some(EditSlot::Insert(..))));
-        let header_button = |id: &'static str, icon: &'static str| {
+        let header_button = |id: &'static str, icon: &'static str, tip: &'static str| {
             div()
                 .id(id)
+                .tooltip(crate::ui_kit::tooltip(t(tip), None))
                 .px_1()
                 .rounded_sm()
                 .cursor_pointer()
@@ -564,15 +565,15 @@ impl Render for Explorer {
                                 .flex()
                                 .gap_0p5()
                                 .child(
-                                    header_button("new-file", "icons/file-plus.svg")
+                                    header_button("new-file", "icons/file-plus.svg", "explorer.new_file")
                                         .on_click(cx.listener(|this, _, w, cx| this.new_file(&NewFile, w, cx))),
                                 )
                                 .child(
-                                    header_button("new-folder", "icons/folder-plus.svg")
+                                    header_button("new-folder", "icons/folder-plus.svg", "explorer.new_folder")
                                         .on_click(cx.listener(|this, _, w, cx| this.new_folder(&NewFolder, w, cx))),
                                 )
                                 .child(
-                                    header_button("refresh", "icons/refresh.svg")
+                                    header_button("refresh", "icons/refresh.svg", "tip.refresh")
                                         .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
                                 ),
                         )

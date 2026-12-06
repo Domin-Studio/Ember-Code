@@ -166,6 +166,27 @@ fn check_for_updates_explains_why_a_dev_build_cannot_update(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn ctrl_shift_e_shows_and_focuses_the_explorer(cx: &mut TestAppContext) {
+    init(cx);
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    cx.update(|window, cx| window.focus(&ws.focus_handle(cx)));
+    // No folder, so no repository: Source Control shows a message and no
+    // commit box. Regression: focus went to the hidden box and Ctrl+B died.
+    cx.simulate_keystrokes("ctrl-shift-g");
+    assert_eq!(ws.read_with(cx, |ws, _| ws.sidebar_for_test()), (true, false));
+    cx.simulate_keystrokes("ctrl-b");
+    assert_eq!(ws.read_with(cx, |ws, _| ws.sidebar_for_test()), (false, false));
+    // Without a folder the explorer isn't shown either (regression: focus
+    // went to it anyway), so the next shortcut must still work.
+    cx.simulate_keystrokes("ctrl-shift-e");
+    assert_eq!(ws.read_with(cx, |ws, _| ws.sidebar_for_test()), (true, true));
+    cx.simulate_keystrokes("ctrl-shift-f");
+    assert_eq!(ws.read_with(cx, |ws, _| ws.sidebar_for_test()), (true, false));
+    cx.simulate_keystrokes("ctrl-b");
+    assert_eq!(ws.read_with(cx, |ws, _| ws.sidebar_for_test()), (false, false));
+}
+
+#[gpui::test]
 fn check_for_updates_respects_channel_none(cx: &mut TestAppContext) {
     init(cx);
     cx.update(|cx| {
@@ -763,4 +784,25 @@ fn recent_folders_are_newest_first_without_duplicates(cx: &mut TestAppContext) {
     }
     let recent = ws.read_with(cx, |ws, _| ws.recent_for_test());
     assert_eq!(recent, [a.path().to_path_buf(), b.path().to_path_buf()]);
+}
+
+#[gpui::test]
+fn ctrl_shift_e_focuses_the_explorer_of_an_open_folder(cx: &mut TestAppContext) {
+    init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.txt"), "a").unwrap();
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    let root = dir.path().to_path_buf();
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_folder(root, window, cx)));
+    cx.update(|window, cx| window.focus(&ws.focus_handle(cx)));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("ctrl-shift-f");
+    assert_eq!(ws.read_with(cx, |ws, _| ws.sidebar_for_test()), (true, false));
+    cx.simulate_keystrokes("ctrl-shift-e");
+    assert_eq!(ws.read_with(cx, |ws, _| ws.sidebar_for_test()), (true, true));
+    let explorer = ws.read_with(cx, |ws, _| ws.explorer_for_test());
+    assert!(cx.update(|window, cx| explorer.focus_handle(cx).is_focused(window)));
+    // Hiding the sidebar hands focus back to the workbench, so shortcuts work.
+    cx.simulate_keystrokes("ctrl-b ctrl-b");
+    assert_eq!(ws.read_with(cx, |ws, _| ws.sidebar_for_test()), (true, true));
 }

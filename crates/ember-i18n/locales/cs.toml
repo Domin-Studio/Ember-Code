@@ -8,6 +8,7 @@
 "cmd.go_to_file" = "Přejít na soubor…"
 "cmd.toggle_sidebar" = "Zobrazení: Zobrazit/skrýt postranní panel"
 "cmd.toggle_minimap" = "Zobrazení: Zobrazit/skrýt minimapu"
+"cmd.explorer" = "Zobrazení: Průzkumník"
 "cmd.next_editor" = "Zobrazení: Další editor"
 "cmd.prev_editor" = "Zobrazení: Předchozí editor"
 "cmd.color_theme" = "Předvolby: Barevný motiv"
@@ -200,3 +201,9 @@
 "cmd.claude_code" = "Claude: Otevřít Claude Code"
 "claude.not_installed" = "Claude Code není nainstalovaný. Nainstalujte ho ze stránky claude.com/claude-code, pak tento příkaz spusťte znovu a přihlaste se účtem Claude."
 "welcome.recent" = "Nedávné"
+
+"tip.explorer" = "Průzkumník"
+"tip.search" = "Hledat"
+"tip.source_control" = "Správa zdrojového kódu"
+"tip.close" = "Zavřít"
+"tip.refresh" = "Obnovit"

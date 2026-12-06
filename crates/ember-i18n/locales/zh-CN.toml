@@ -8,6 +8,7 @@
 "cmd.go_to_file" = "转到文件…"
 "cmd.toggle_sidebar" = "视图：切换侧边栏"
 "cmd.toggle_minimap" = "视图：切换小地图"
+"cmd.explorer" = "视图：资源管理器"
 "cmd.next_editor" = "视图：下一个编辑器"
 "cmd.prev_editor" = "视图：上一个编辑器"
 "cmd.color_theme" = "首选项：颜色主题"
@@ -200,3 +201,9 @@
 "cmd.claude_code" = "Claude：打开 Claude Code"
 "claude.not_installed" = "未安装 Claude Code。请从 claude.com/claude-code 安装，然后重新运行此命令并使用你的 Claude 帐户登录。"
 "welcome.recent" = "最近打开"
+
+"tip.explorer" = "资源管理器"
+"tip.search" = "搜索"
+"tip.source_control" = "源代码管理"
+"tip.close" = "关闭"
+"tip.refresh" = "刷新"

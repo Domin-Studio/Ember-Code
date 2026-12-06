@@ -8,6 +8,7 @@
 "cmd.go_to_file" = "Vai al file…"
 "cmd.toggle_sidebar" = "Visualizza: Mostra/nascondi barra laterale"
 "cmd.toggle_minimap" = "Visualizza: Mostra/nascondi minimappa"
+"cmd.explorer" = "Visualizza: Esplora risorse"
 "cmd.next_editor" = "Visualizza: Editor successivo"
 "cmd.prev_editor" = "Visualizza: Editor precedente"
 "cmd.color_theme" = "Preferenze: Tema colori"
@@ -200,3 +201,9 @@
 "cmd.claude_code" = "Claude: Apri Claude Code"
 "claude.not_installed" = "Claude Code non è installato. Installalo da claude.com/claude-code, poi esegui di nuovo questo comando e accedi con il tuo account Claude."
 "welcome.recent" = "Recenti"
+
+"tip.explorer" = "Esplora risorse"
+"tip.search" = "Cerca"
+"tip.source_control" = "Controllo del codice sorgente"
+"tip.close" = "Chiudi"
+"tip.refresh" = "Aggiorna"

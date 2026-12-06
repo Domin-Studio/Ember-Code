@@ -8,6 +8,7 @@
 "cmd.go_to_file" = "Ga naar bestand…"
 "cmd.toggle_sidebar" = "Beeld: Zijbalk weergeven/verbergen"
 "cmd.toggle_minimap" = "Beeld: Minimap weergeven/verbergen"
+"cmd.explorer" = "Beeld: Verkenner"
 "cmd.next_editor" = "Beeld: Volgende editor"
 "cmd.prev_editor" = "Beeld: Vorige editor"
 "cmd.color_theme" = "Voorkeuren: Kleurenthema"
@@ -200,3 +201,9 @@
 "cmd.claude_code" = "Claude: Claude Code openen"
 "claude.not_installed" = "Claude Code is niet geïnstalleerd. Installeer het via claude.com/claude-code, voer deze opdracht opnieuw uit en meld u aan met uw Claude-account."
 "welcome.recent" = "Recent"
+
+"tip.explorer" = "Verkenner"
+"tip.search" = "Zoeken"
+"tip.source_control" = "Broncodebeheer"
+"tip.close" = "Sluiten"
+"tip.refresh" = "Vernieuwen"

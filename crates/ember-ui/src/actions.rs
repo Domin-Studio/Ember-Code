@@ -74,6 +74,7 @@ actions!(
         FindInFiles,
         ToggleTerminal,
         ShowSourceControl,
+        ShowExplorer,
         OpenClaudeCode,
         InstallPluginFromFolder,
         ShowPlugins,
@@ -126,6 +127,7 @@ pub fn commands() -> Vec<Command> {
         cmd!("cmd.replace", Some("ctrl-h"), FindReplace),
         cmd!("cmd.find_in_files", Some("ctrl-shift-f"), FindInFiles),
         cmd!("cmd.toggle_terminal", Some("ctrl-`"), ToggleTerminal),
+        cmd!("cmd.explorer", Some("ctrl-shift-e"), ShowExplorer),
         cmd!("cmd.source_control", Some("ctrl-shift-g"), ShowSourceControl),
         cmd!("cmd.claude_code", None, OpenClaudeCode),
         cmd!("cmd.plugin_install", None, InstallPluginFromFolder),
@@ -180,6 +182,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-f", FindInFiles, None),
         KeyBinding::new("ctrl-`", ToggleTerminal, None),
         KeyBinding::new("ctrl-shift-g", ShowSourceControl, None),
+        KeyBinding::new("ctrl-shift-e", ShowExplorer, None),
         KeyBinding::new("ctrl-shift-`", NewTerminal, None),
         // Editor
         KeyBinding::new("left", MoveLeft, e),

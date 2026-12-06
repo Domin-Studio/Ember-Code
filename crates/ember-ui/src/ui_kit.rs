@@ -1,7 +1,11 @@
 //! Small shared pieces of the visual language: file-type icons and the
 //! entrance animations used by popups, toasts and panels.
 
-use gpui::{Animation, AnimationExt, ElementId, IntoElement, Styled, Svg, ease_out_quint, px, svg};
+use crate::theme::{ActiveTheme, c};
+use gpui::{
+    Animation, AnimationExt, AnyView, App, AppContext, Context, ElementId, IntoElement, ParentElement, Render,
+    SharedString, Styled, Svg, Window, div, ease_out_quint, px, svg,
+};
 use std::path::Path;
 use std::time::Duration;
 
@@ -60,6 +64,47 @@ pub fn appear<E: IntoElement + Styled + 'static>(el: E, id: impl Into<ElementId>
     el.with_animation(id, Animation::new(APPEAR).with_easing(ease_out_quint()), |el, t| {
         el.opacity(t).mt(px((1.0 - t) * 6.0))
     })
+}
+
+/// A tooltip: a label and, when the action has one, its shortcut.
+pub struct Tooltip {
+    text: SharedString,
+    keys: Option<SharedString>,
+}
+
+impl Render for Tooltip {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let ui = cx.theme().ui.clone();
+        appear(
+            div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .px_2()
+                .py_1()
+                .rounded_md()
+                .bg(c(ui.surface_raised))
+                .border_1()
+                .border_color(c(ui.border))
+                .shadow_md()
+                .text_xs()
+                .text_color(c(ui.text))
+                .child(self.text.clone())
+                .children(self.keys.clone().map(|k| div().text_color(c(ui.text_muted)).child(k))),
+            "tooltip-in",
+        )
+    }
+}
+
+/// Builds a `.tooltip(...)` callback; `keys` is a GPUI keystroke string
+/// such as `"ctrl-shift-e"`, shown as `Ctrl+Shift+E`.
+pub fn tooltip(
+    text: impl Into<SharedString>,
+    keys: Option<&str>,
+) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let text = text.into();
+    let keys: Option<SharedString> = keys.map(|k| crate::actions::display_keys(k).into());
+    move |_, cx| cx.new(|_| Tooltip { text: text.clone(), keys: keys.clone() }).into()
 }
 
 #[cfg(test)]

@@ -283,25 +283,6 @@ impl FindBar {
     }
 }
 
-/// A plain text tooltip.
-struct Tip(SharedString);
-
-impl Render for Tip {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let ui = cx.theme().ui.clone();
-        div()
-            .px_2()
-            .py_1()
-            .rounded_md()
-            .bg(c(ui.surface_raised))
-            .border_1()
-            .border_color(c(ui.border))
-            .text_xs()
-            .text_color(c(ui.text))
-            .child(self.0.clone())
-    }
-}
-
 impl Render for FindBar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ui = cx.theme().ui.clone();
@@ -321,7 +302,7 @@ impl Render for FindBar {
                 .when(on, |d| d.bg(c(ui.accent)).text_color(c(ui.accent_text)))
                 .when(!on, |d| d.text_color(c(ui.text_muted)).hover(|s| s.bg(c(ui.hover))))
                 .child(label)
-                .tooltip(move |_, cx| cx.new(|_| Tip(tip.into())).into())
+                .tooltip(crate::ui_kit::tooltip(tip, None))
         };
         let button = |id: &'static str, label: &'static str| {
             div()

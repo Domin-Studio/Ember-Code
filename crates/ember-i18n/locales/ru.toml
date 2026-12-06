@@ -8,6 +8,7 @@
 "cmd.go_to_file" = "Перейти к файлу…"
 "cmd.toggle_sidebar" = "Вид: Показать/скрыть боковую панель"
 "cmd.toggle_minimap" = "Вид: Показать/скрыть миникарту"
+"cmd.explorer" = "Вид: Проводник"
 "cmd.next_editor" = "Вид: Следующий редактор"
 "cmd.prev_editor" = "Вид: Предыдущий редактор"
 "cmd.color_theme" = "Настройки: Цветовая тема"
@@ -200,3 +201,9 @@
 "cmd.claude_code" = "Claude: Открыть Claude Code"
 "claude.not_installed" = "Claude Code не установлен. Установите его с claude.com/claude-code, затем снова выполните эту команду и войдите в свою учётную запись Claude."
 "welcome.recent" = "Недавние"
+
+"tip.explorer" = "Проводник"
+"tip.search" = "Поиск"
+"tip.source_control" = "Управление версиями"
+"tip.close" = "Закрыть"
+"tip.refresh" = "Обновить"
