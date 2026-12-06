@@ -54,7 +54,10 @@ impl Root {
     }
 
     pub fn name(&self) -> String {
-        self.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| self.path.display().to_string())
+        self.path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| self.path.display().to_string())
     }
 
     fn is_excluded(&self, path: &Path, is_dir: bool) -> bool {
@@ -155,7 +158,11 @@ pub fn create_file(dir: &Path, name: &str) -> Result<PathBuf, ProjectError> {
     validate_name(name)?;
     let path = dir.join(name);
     std::fs::OpenOptions::new().write(true).create_new(true).open(&path).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::AlreadyExists { ProjectError::AlreadyExists(path.clone()) } else { io(&path)(e) }
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            ProjectError::AlreadyExists(path.clone())
+        } else {
+            io(&path)(e)
+        }
     })?;
     Ok(path)
 }

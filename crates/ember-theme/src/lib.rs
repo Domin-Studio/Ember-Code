@@ -51,7 +51,8 @@ impl Serialize for Color {
 impl<'de> Deserialize<'de> for Color {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let s = String::deserialize(d)?;
-        Color::parse(&s).ok_or_else(|| serde::de::Error::custom(format!("invalid color `{s}`, expected #RRGGBB or #RRGGBBAA")))
+        Color::parse(&s)
+            .ok_or_else(|| serde::de::Error::custom(format!("invalid color `{s}`, expected #RRGGBB or #RRGGBBAA")))
     }
 }
 

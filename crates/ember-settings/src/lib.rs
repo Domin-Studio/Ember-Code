@@ -167,7 +167,9 @@ pub fn resolve(layers: &[(Layer, &Path, &str)]) -> (Settings, Vec<SettingsError>
         // Validate this layer in isolation so one bad key can't poison the others.
         match candidate.clone().try_into::<Settings>() {
             Ok(_) => table = candidate,
-            Err(e) => errors.push(SettingsError::Invalid { layer: *layer, path: path.to_path_buf(), message: e.to_string() }),
+            Err(e) => {
+                errors.push(SettingsError::Invalid { layer: *layer, path: path.to_path_buf(), message: e.to_string() })
+            }
         }
     }
     let settings = table.try_into().unwrap_or_default();
@@ -203,7 +205,48 @@ pub fn config_dir() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
-    base.map(|b| b.join(if cfg!(any(target_os = "windows", target_os = "macos")) { "Ember Code" } else { "ember-code" }))
+    base.map(|b| {
+        b.join(if cfg!(any(target_os = "windows", target_os = "macos")) { "Ember Code" } else { "ember-code" })
+    })
+}
+
+/// Sets one key (e.g. `["workbench", "theme"]`) in a settings file, keeping
+/// the user's comments and formatting. Creates the file and parent
+/// directories if needed. Refuses to touch a file that doesn't parse.
+pub fn set_value(path: &Path, key: &[&str], value: impl Into<toml_edit::Value>) -> Result<(), SettingsError> {
+    let (last, tables) = key.split_last().expect("key must not be empty");
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(source) => return Err(SettingsError::Io { layer: Layer::User, path: path.to_path_buf(), source }),
+    };
+    let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| SettingsError::Invalid {
+        layer: Layer::User,
+        path: path.to_path_buf(),
+        message: e.to_string(),
+    })?;
+    let mut table = doc.as_table_mut();
+    for name in tables {
+        let entry = table.entry(name).or_insert_with(|| toml_edit::Item::Table(toml_edit::Table::new()));
+        table = entry.as_table_mut().ok_or_else(|| SettingsError::Invalid {
+            layer: Layer::User,
+            path: path.to_path_buf(),
+            message: format!("`{name}` is not a table"),
+        })?;
+    }
+    table[last] = toml_edit::value(value);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|source| SettingsError::Io {
+            layer: Layer::User,
+            path: path.to_path_buf(),
+            source,
+        })?;
+    }
+    std::fs::write(path, doc.to_string()).map_err(|source| SettingsError::Io {
+        layer: Layer::User,
+        path: path.to_path_buf(),
+        source,
+    })
 }
 
 /// `<workspace>/.ember/settings.toml`
@@ -255,6 +298,25 @@ mod tests {
         assert_eq!(s.workbench.theme, "Ember Light");
         assert_eq!(s.editor.tab_size, 4);
         assert_eq!(errs.len(), 3);
+    }
+
+    #[test]
+    fn set_value_preserves_comments_and_creates_tables() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("sub").join("settings.toml");
+        set_value(&file, &["workbench", "theme"], "Ember Light").unwrap();
+        std::fs::write(
+            &file,
+            "# my settings\n[editor] # editor stuff\ntab_size = 2\n\n[workbench]\ntheme = \"Ember Light\"\n",
+        )
+        .unwrap();
+        set_value(&file, &["workbench", "theme"], "Ember Midnight").unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("# my settings") && text.contains("# editor stuff"), "{text}");
+        let (s, errs) = load(&file, None);
+        assert!(errs.is_empty());
+        assert_eq!(s.workbench.theme, "Ember Midnight");
+        assert_eq!(s.editor.tab_size, 2);
     }
 
     #[test]

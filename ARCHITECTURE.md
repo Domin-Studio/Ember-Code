@@ -152,7 +152,8 @@ Publishing a release (which is what makes an update available) always stays a ma
 |---|---|
 | `Ember-Code` | the IDE and plugin SDK |
 | `Ember-Code-Plugins` | official plugin sources, registry index, manifest schema |
-| `Ember-Code-Website` | product site, downloads, marketplace web view |
 | `Ember-Code-Documentation` | user guide, plugin SDK guide, API reference |
+
+**Ember Code lives on GitHub only.** There is no separate website: downloads are GitHub Releases on `Ember-Code` (which also feed the in-app updater), the marketplace is the `Ember-Code-Plugins` registry browsed inside the IDE, and documentation is read on GitHub.
 
 The plugin SDK stays in `Ember-Code` (not its own repo) so the WIT API and the host change in the same PR. It can be split out later if third-party release cadence requires it.

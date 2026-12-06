@@ -56,12 +56,13 @@ pub fn fuzzy_match(query: &str, candidate: &str) -> Option<Match> {
     for k in 0..positions.len() {
         let lo = if k == 0 { 0 } else { positions[k - 1] + 1 };
         let hi = if k + 1 < positions.len() { positions[k + 1] } else { chars.len() };
-        if !is_boundary(positions[k].checked_sub(1).map(|p| chars[p]), chars[positions[k]]) {
-            if let Some(b) = (lo..hi).find(|&j| lower[j] == query[k] && is_boundary(j.checked_sub(1).map(|p| chars[p]), chars[j])) {
-                // Only move if it keeps the following match order valid.
-                if k + 1 == positions.len() || b < positions[k + 1] {
-                    positions[k] = b;
-                }
+        if !is_boundary(positions[k].checked_sub(1).map(|p| chars[p]), chars[positions[k]])
+            && let Some(b) =
+                (lo..hi).find(|&j| lower[j] == query[k] && is_boundary(j.checked_sub(1).map(|p| chars[p]), chars[j]))
+        {
+            // Only move if it keeps the following match order valid.
+            if k + 1 == positions.len() || b < positions[k + 1] {
+                positions[k] = b;
             }
         }
     }
@@ -95,8 +96,9 @@ pub fn fuzzy_match(query: &str, candidate: &str) -> Option<Match> {
 
 /// Filters and sorts `candidates` by score (best first, stable for ties).
 pub fn rank<'a, T>(query: &str, candidates: &'a [T], key: impl Fn(&T) -> &str) -> Vec<(&'a T, Match)> {
-    let mut out: Vec<(&T, Match)> = candidates.iter().filter_map(|c| fuzzy_match(query, key(c)).map(|m| (c, m))).collect();
-    out.sort_by(|a, b| b.1.score.cmp(&a.1.score));
+    let mut out: Vec<(&T, Match)> =
+        candidates.iter().filter_map(|c| fuzzy_match(query, key(c)).map(|m| (c, m))).collect();
+    out.sort_by_key(|(_, m)| std::cmp::Reverse(m.score));
     out
 }
 

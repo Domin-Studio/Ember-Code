@@ -153,11 +153,8 @@ impl Buffer {
             return Vec::new();
         }
         let hay = self.rope.to_string();
-        let (hay, needle) = if case_sensitive {
-            (hay, needle.to_string())
-        } else {
-            (hay.to_lowercase(), needle.to_lowercase())
-        };
+        let (hay, needle) =
+            if case_sensitive { (hay, needle.to_string()) } else { (hay.to_lowercase(), needle.to_lowercase()) };
         // Lowercasing can change byte lengths, so convert byte offsets through the
         // searched string itself and only trust results when char counts match.
         if hay.chars().count() != self.rope.len_chars() {

@@ -1,0 +1,23 @@
+[package]
+name = "ember-ui"
+description = "GPUI workbench for Ember Code: workspace, editor view, explorer, palette"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+gpui.workspace = true
+anyhow.workspace = true
+ember-text.workspace = true
+ember-theme.workspace = true
+ember-settings.workspace = true
+ember-project.workspace = true
+ember-core.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true

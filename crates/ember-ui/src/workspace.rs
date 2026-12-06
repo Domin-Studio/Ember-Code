@@ -1,0 +1,882 @@
+//! The workbench window: title bar, activity bar, explorer, tabs, editor,
+//! status bar, palette overlay and notifications.
+
+use crate::actions::*;
+use crate::editor::{Editor, EditorEvent};
+use crate::explorer::{Explorer, ExplorerEvent};
+use crate::palette::{Palette, PaletteEvent, PaletteMode};
+use crate::theme::{ActiveTheme, SettingsState, ThemeState, c};
+use ember_project::Root;
+use ember_text::Buffer;
+use gpui::{
+    AnyElement, App, Context, Entity, FocusHandle, Focusable, IntoElement, MouseButton, PathPromptOptions, PromptLevel,
+    Render, SharedString, Subscription, Task, Window, WindowControlArea, div, img, prelude::*, px, svg,
+};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+struct Notice {
+    id: usize,
+    message: SharedString,
+    is_error: bool,
+}
+
+pub struct Workspace {
+    root: Option<Arc<Root>>,
+    explorer: Entity<Explorer>,
+    editors: Vec<Entity<Editor>>,
+    active: usize,
+    sidebar_visible: bool,
+    palette: Option<(Entity<Palette>, Subscription)>,
+    theme_before_preview: Option<String>,
+    files: Option<Arc<Vec<PathBuf>>>,
+    files_task: Option<Task<()>>,
+    notices: Vec<Notice>,
+    next_notice: usize,
+    focus_handle: FocusHandle,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl Workspace {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let explorer = cx.new(Explorer::new);
+        let sub = cx.subscribe_in(&explorer, window, |this, _, ev: &ExplorerEvent, window, cx| match ev {
+            ExplorerEvent::OpenFile(path) => this.open_file(path.clone(), window, cx),
+            ExplorerEvent::Error(msg) => this.notify(msg.clone(), true, cx),
+        });
+        Self {
+            root: None,
+            explorer,
+            editors: Vec::new(),
+            active: 0,
+            sidebar_visible: cx.settings().workbench.sidebar_visible,
+            palette: None,
+            theme_before_preview: None,
+            files: None,
+            files_task: None,
+            notices: Vec::new(),
+            next_notice: 0,
+            focus_handle: cx.focus_handle(),
+            _subscriptions: vec![sub],
+        }
+    }
+
+    // ------------------------------------------------------------ notices
+
+    pub fn notify(&mut self, message: impl Into<SharedString>, is_error: bool, cx: &mut Context<Self>) {
+        let id = self.next_notice;
+        self.next_notice += 1;
+        self.notices.push(Notice { id, message: message.into(), is_error });
+        // Info toasts fade out by themselves; errors stay until dismissed.
+        if !is_error {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(Duration::from_secs(4)).await;
+                this.update(cx, |this, cx| {
+                    this.notices.retain(|n| n.id != id);
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
+    // ------------------------------------------------------------ folders & files
+
+    pub fn open_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let path = std::fs::canonicalize(&path).map(strip_verbatim).unwrap_or(path);
+        if path.is_dir() {
+            self.open_folder(path, window, cx);
+        } else {
+            self.open_file(path, window, cx);
+        }
+    }
+
+    pub fn open_folder(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.reload_settings(Some(&path), cx);
+        let exclude = cx.settings().files.exclude.clone();
+        let root = Arc::new(Root::new(path, &exclude));
+        self.root = Some(root.clone());
+        self.explorer.update(cx, |e, cx| e.set_root(root.clone(), cx));
+        self.sidebar_visible = true;
+        self.index_files(cx);
+        self.update_title(window, cx);
+        cx.notify();
+    }
+
+    /// Re-resolves user + workspace settings and surfaces any errors.
+    fn reload_settings(&mut self, workspace: Option<&Path>, cx: &mut Context<Self>) {
+        let (settings, errors) = crate::load_settings(workspace);
+        let theme = ember_theme::builtin_theme(&settings.workbench.theme);
+        cx.set_global(SettingsState(settings));
+        cx.set_global(ThemeState(theme));
+        for e in errors {
+            self.notify(e.to_string(), true, cx);
+        }
+    }
+
+    fn index_files(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone() else { return };
+        self.files = None;
+        let task = cx.background_spawn(async move { root.files(200_000) });
+        self.files_task = Some(cx.spawn(async move |this, cx| {
+            let files = Arc::new(task.await);
+            this.update(cx, |this, cx| {
+                this.files = Some(files.clone());
+                let root = this.root.as_ref().map(|r| r.path.clone());
+                if let Some((palette, _)) = &this.palette {
+                    palette.update(cx, |p, cx| {
+                        if p.mode() == PaletteMode::Files {
+                            p.set_files(root.as_deref(), &files);
+                            cx.notify();
+                        }
+                    });
+                }
+            })
+            .ok();
+        }));
+    }
+
+    pub fn open_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ix) = self.editors.iter().position(|e| e.read(cx).path() == Some(path.as_path())) {
+            self.activate(ix, window, cx);
+            return;
+        }
+        let read = cx.background_spawn({
+            let path = path.clone();
+            async move { std::fs::read(&path) }
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let bytes = read.await;
+            this.update_in(cx, |this, window, cx| match bytes {
+                Ok(bytes) => match String::from_utf8(bytes) {
+                    Ok(text) => {
+                        let buffer = Buffer::from_text(&text);
+                        this.add_editor(buffer, Some(path.clone()), window, cx);
+                        this.explorer.update(cx, |e, cx| e.reveal(&path, cx));
+                    }
+                    Err(_) => this.notify(
+                        format!(
+                            "{} isn't UTF-8 text. Other encodings and binary files aren't supported yet.",
+                            path.display()
+                        ),
+                        true,
+                        cx,
+                    ),
+                },
+                Err(e) => this.notify(format!("Couldn't open {}: {e}", path.display()), true, cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn add_editor(&mut self, buffer: Buffer, path: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        let editor = cx.new(|cx| Editor::new(buffer, path, cx));
+        self._subscriptions.push(cx.observe(&editor, |_, _, cx| cx.notify()));
+        self._subscriptions.push(cx.subscribe_in(&editor, window, |this, _, ev: &EditorEvent, window, cx| match ev {
+            EditorEvent::Saved(path) => {
+                this.notify(
+                    format!("Saved {}", path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()),
+                    false,
+                    cx,
+                );
+                this.update_title(window, cx);
+                if this.root.as_ref().is_some_and(|r| path.starts_with(&r.path)) {
+                    this.explorer.update(cx, |e, cx| e.refresh(cx));
+                }
+            }
+            EditorEvent::Error(msg) => this.notify(msg.clone(), true, cx),
+        }));
+        self.editors.push(editor);
+        let ix = self.editors.len() - 1;
+        self.activate(ix, window, cx);
+    }
+
+    fn activate(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(editor) = self.editors.get(ix) {
+            self.active = ix;
+            window.focus(&editor.focus_handle(cx));
+            self.update_title(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn active_editor(&self) -> Option<&Entity<Editor>> {
+        self.editors.get(self.active)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn palette_for_test(&self) -> Option<Entity<Palette>> {
+        self.palette.as_ref().map(|(p, _)| p.clone())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn files_for_test(&self) -> Option<usize> {
+        self.files.as_ref().map(|f| f.len())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn active_editor_for_test(&self) -> Option<Entity<Editor>> {
+        self.active_editor().cloned()
+    }
+
+    fn update_title(&self, window: &mut Window, cx: &App) {
+        let mut parts = Vec::new();
+        if let Some(e) = self.active_editor() {
+            parts.push(e.read(cx).title());
+        }
+        if let Some(r) = &self.root {
+            parts.push(r.name());
+        }
+        parts.push("Ember Code".into());
+        window.set_window_title(&parts.join(" — "));
+    }
+
+    fn close_tab_at(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.editors.get(ix).cloned() else { return };
+        if editor.read(cx).state.is_dirty() {
+            let name = editor.read(cx).title();
+            let answer = window.prompt(
+                PromptLevel::Warning,
+                &format!("Save changes to {name} before closing?"),
+                Some("Your changes will be lost if you don't save them."),
+                &["Save", "Don't Save", "Cancel"],
+                cx,
+            );
+            cx.spawn_in(window, async move |this, cx| {
+                let Ok(choice) = answer.await else { return };
+                this.update_in(cx, |this, window, cx| match choice {
+                    0 => {
+                        editor.update(cx, |e, cx| e.save_now(window, cx));
+                        // Close once the save has landed and the buffer is clean.
+                        let sub = cx.observe_in(&editor, window, move |this, ed, window, cx| {
+                            if !ed.read(cx).state.is_dirty()
+                                && let Some(ix) = this.editors.iter().position(|e| e == &ed)
+                            {
+                                this.remove_tab(ix, window, cx);
+                            }
+                        });
+                        this._subscriptions.push(sub);
+                    }
+                    1 => {
+                        if let Some(ix) = this.editors.iter().position(|e| e == &editor) {
+                            this.remove_tab(ix, window, cx);
+                        }
+                    }
+                    _ => {}
+                })
+                .ok();
+            })
+            .detach();
+        } else {
+            self.remove_tab(ix, window, cx);
+        }
+    }
+
+    fn remove_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if ix >= self.editors.len() {
+            return;
+        }
+        self.editors.remove(ix);
+        if self.editors.is_empty() {
+            self.active = 0;
+            window.focus(&self.focus_handle);
+            self.update_title(window, cx);
+        } else {
+            let next = if self.active > ix || self.active >= self.editors.len() {
+                self.active.saturating_sub(1)
+            } else {
+                self.active
+            };
+            self.activate(next.min(self.editors.len() - 1), window, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn dirty_count(&self, cx: &App) -> usize {
+        self.editors.iter().filter(|e| e.read(cx).state.is_dirty()).count()
+    }
+
+    // ------------------------------------------------------------ palette
+
+    fn show_palette(&mut self, mode: PaletteMode, window: &mut Window, cx: &mut Context<Self>) {
+        let palette = match mode {
+            PaletteMode::Commands => cx.new(Palette::commands),
+            PaletteMode::Themes => {
+                let current = cx.theme().name.clone();
+                self.theme_before_preview = Some(current.clone());
+                cx.new(|cx| Palette::themes(&current, cx))
+            }
+            PaletteMode::Files => {
+                if self.root.is_none() && self.editors.is_empty() {
+                    self.notify("Open a folder first to search its files (Ctrl+K Ctrl+O).", false, cx);
+                    return;
+                }
+                let root = self.root.as_ref().map(|r| r.path.clone());
+                let files = self.files.clone().or_else(|| {
+                    // No folder open: offer the open editors instead.
+                    self.root.is_none().then(|| {
+                        Arc::new(self.editors.iter().filter_map(|e| e.read(cx).path().map(Path::to_path_buf)).collect())
+                    })
+                });
+                cx.new(|cx| Palette::files(root.as_deref(), files, cx))
+            }
+        };
+        let sub = cx.subscribe_in(&palette, window, |this, _, ev: &PaletteEvent, window, cx| match ev {
+            PaletteEvent::Dismissed => {
+                if let Some(name) = this.theme_before_preview.take() {
+                    cx.set_global(ThemeState(ember_theme::builtin_theme(&name)));
+                }
+                this.close_palette(window, cx);
+            }
+            PaletteEvent::Run(action) => {
+                let action = action.boxed_clone();
+                this.close_palette(window, cx);
+                window.dispatch_action(action, cx);
+            }
+            PaletteEvent::OpenFile(path) => {
+                let path = path.clone();
+                this.close_palette(window, cx);
+                this.open_file(path, window, cx);
+            }
+            PaletteEvent::PreviewTheme(name) => {
+                cx.set_global(ThemeState(ember_theme::builtin_theme(name)));
+                cx.refresh_windows();
+            }
+            PaletteEvent::ChooseTheme(name) => {
+                this.theme_before_preview = None;
+                this.apply_theme(name.clone(), cx);
+                this.close_palette(window, cx);
+            }
+        });
+        window.focus(&palette.focus_handle(cx));
+        self.palette = Some((palette, sub));
+        cx.notify();
+    }
+
+    fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.palette = None;
+        match self.active_editor() {
+            Some(e) => window.focus(&e.focus_handle(cx)),
+            None => window.focus(&self.focus_handle),
+        }
+        cx.notify();
+    }
+
+    fn apply_theme(&mut self, name: String, cx: &mut Context<Self>) {
+        cx.set_global(ThemeState(ember_theme::builtin_theme(&name)));
+        let mut settings = cx.settings().clone();
+        settings.workbench.theme = name.clone();
+        cx.set_global(SettingsState(settings));
+        match crate::user_settings_path() {
+            Some(path) => {
+                if let Err(e) = ember_settings::set_value(&path, &["workbench", "theme"], name) {
+                    self.notify(format!("Theme applied, but couldn't save it: {e}"), true, cx);
+                }
+            }
+            None => self.notify("Theme applied for this session (no config directory found).", false, cx),
+        }
+        cx.refresh_windows();
+    }
+
+    // ------------------------------------------------------------ actions
+
+    fn on_open_folder(&mut self, _: &OpenFolder, window: &mut Window, cx: &mut Context<Self>) {
+        let rx =
+            cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: None });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(mut paths))) = rx.await
+                && let Some(path) = paths.pop()
+            {
+                this.update_in(cx, |this, window, cx| this.open_folder(path, window, cx)).ok();
+            }
+        })
+        .detach();
+    }
+
+    fn on_open_file(&mut self, _: &OpenFile, window: &mut Window, cx: &mut Context<Self>) {
+        let rx =
+            cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: None });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await {
+                this.update_in(cx, |this, window, cx| {
+                    for p in paths {
+                        this.open_file(p, window, cx);
+                    }
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    fn on_new_file(&mut self, _: &NewFile, window: &mut Window, cx: &mut Context<Self>) {
+        self.add_editor(Buffer::new(), None, window, cx);
+    }
+
+    fn on_close_tab(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_tab_at(self.active, window, cx);
+    }
+
+    fn on_next_tab(&mut self, _: &NextTab, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.editors.is_empty() {
+            self.activate((self.active + 1) % self.editors.len(), window, cx);
+        }
+    }
+
+    fn on_prev_tab(&mut self, _: &PrevTab, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.editors.is_empty() {
+            self.activate((self.active + self.editors.len() - 1) % self.editors.len(), window, cx);
+        }
+    }
+
+    fn on_toggle_sidebar(&mut self, _: &ToggleSidebar, _: &mut Window, cx: &mut Context<Self>) {
+        self.sidebar_visible = !self.sidebar_visible;
+        cx.notify();
+    }
+
+    fn on_command_palette(&mut self, _: &CommandPalette, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_palette(PaletteMode::Commands, window, cx);
+    }
+
+    fn on_quick_open(&mut self, _: &QuickOpen, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_palette(PaletteMode::Files, window, cx);
+    }
+
+    fn on_select_theme(&mut self, _: &SelectTheme, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_palette(PaletteMode::Themes, window, cx);
+    }
+
+    fn on_quit(&mut self, _: &Quit, window: &mut Window, cx: &mut Context<Self>) {
+        let dirty = self.dirty_count(cx);
+        if dirty == 0 {
+            cx.quit();
+            return;
+        }
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &format!("You have unsaved changes in {dirty} file{}.", if dirty == 1 { "" } else { "s" }),
+            Some("Quit anyway and lose them?"),
+            &["Quit Without Saving", "Cancel"],
+            cx,
+        );
+        cx.spawn(async move |_, cx| {
+            if answer.await == Ok(0) {
+                cx.update(|cx| cx.quit()).ok();
+            }
+        })
+        .detach();
+    }
+
+    // ------------------------------------------------------------ rendering
+
+    fn titlebar(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
+        let ui = cx.theme().ui.clone();
+        let title: SharedString = match (&self.root, self.active_editor()) {
+            (Some(r), Some(e)) => format!("{} — {}", e.read(cx).title(), r.name()).into(),
+            (Some(r), None) => r.name().into(),
+            (None, Some(e)) => e.read(cx).title().into(),
+            (None, None) => "".into(),
+        };
+        let control = |id: &'static str, icon: &'static str, area: WindowControlArea, danger: bool| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .justify_center()
+                .w(px(46.))
+                .h_full()
+                .window_control_area(area)
+                .hover(move |s| if danger { s.bg(gpui::rgb(0xC42B1C)) } else { s.bg(c(ui.hover)) })
+                .child(svg().path(icon).size(px(16.)).text_color(c(ui.text)))
+        };
+        div()
+            .flex()
+            .items_center()
+            .h(px(34.))
+            .flex_none()
+            .bg(c(ui.titlebar))
+            .border_b_1()
+            .border_color(c(ui.border))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .pl_3()
+                    .h_full()
+                    .flex_1()
+                    .window_control_area(WindowControlArea::Drag)
+                    .child(img(logo()).w(px(13.)).h(px(20.)))
+                    .child(div().text_sm().font_weight(gpui::FontWeight::SEMIBOLD).child("Ember Code"))
+                    .child(div().flex_1().flex().justify_center().text_sm().text_color(c(ui.text_muted)).child(title)),
+            )
+            .when(cfg!(target_os = "windows"), |d| {
+                d.child(control("win-min", "icons/win-min.svg", WindowControlArea::Min, false))
+                    .child(control(
+                        "win-max",
+                        if window.is_maximized() { "icons/win-restore.svg" } else { "icons/win-max.svg" },
+                        WindowControlArea::Max,
+                        false,
+                    ))
+                    .child(control("win-close", "icons/win-close.svg", WindowControlArea::Close, true))
+            })
+    }
+
+    fn activity_bar(&self, cx: &Context<Self>) -> impl IntoElement {
+        let ui = cx.theme().ui.clone();
+        let sidebar = self.sidebar_visible;
+        let button = |id: &'static str, icon: &'static str, active: bool| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .justify_center()
+                .w(px(48.))
+                .h(px(44.))
+                .cursor_pointer()
+                .border_l_2()
+                .border_color(if active { c(ui.accent) } else { gpui::transparent_black().into() })
+                .hover(|s| s.bg(c(ui.hover)))
+                .child(svg().path(icon).size(px(20.)).text_color(c(if active { ui.text } else { ui.text_muted })))
+        };
+        div()
+            .flex()
+            .flex_col()
+            .justify_between()
+            .w(px(48.))
+            .flex_none()
+            .bg(c(ui.activity_bar))
+            .border_r_1()
+            .border_color(c(ui.border))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(button("act-explorer", "icons/files.svg", sidebar).on_click(
+                        cx.listener(|this, _, window, cx| this.on_toggle_sidebar(&ToggleSidebar, window, cx)),
+                    ))
+                    .child(button("act-quick-open", "icons/search.svg", false).on_click(
+                        cx.listener(|this, _, window, cx| this.show_palette(PaletteMode::Files, window, cx)),
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .pb_1()
+                    .child(button("act-theme", "icons/palette.svg", false).on_click(
+                        cx.listener(|this, _, window, cx| this.show_palette(PaletteMode::Themes, window, cx)),
+                    ))
+                    .child(button("act-commands", "icons/command.svg", false).on_click(
+                        cx.listener(|this, _, window, cx| this.show_palette(PaletteMode::Commands, window, cx)),
+                    )),
+            )
+    }
+
+    fn sidebar(&self, cx: &Context<Self>) -> impl IntoElement {
+        let ui = cx.theme().ui.clone();
+        let width = cx.settings().workbench.sidebar_width;
+        div().w(px(width)).flex_none().bg(c(ui.sidebar)).border_r_1().border_color(c(ui.border)).map(|d| {
+            if self.root.is_some() {
+                d.child(self.explorer.clone())
+            } else {
+                d.flex()
+                    .flex_col()
+                    .gap_3()
+                    .p_4()
+                    .text_sm()
+                    .child(div().text_color(c(ui.text_muted)).child("No folder opened."))
+                    .child(
+                        primary_button("sidebar-open", "Open Folder", &ui)
+                            .on_click(cx.listener(|this, _, window, cx| this.on_open_folder(&OpenFolder, window, cx))),
+                    )
+            }
+        })
+    }
+
+    fn tabs(&self, cx: &Context<Self>) -> impl IntoElement {
+        let ui = cx.theme().ui.clone();
+        div()
+            .id("tabs")
+            .flex()
+            .h(px(36.))
+            .flex_none()
+            .bg(c(ui.tab_inactive))
+            .border_b_1()
+            .border_color(c(ui.border))
+            .overflow_x_scroll()
+            .children(self.editors.iter().enumerate().map(|(ix, editor)| {
+                let e = editor.read(cx);
+                let active = ix == self.active;
+                let dirty = e.state.is_dirty();
+                div()
+                    .id(("tab", ix))
+                    .group("tab")
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .pl_3()
+                    .pr_1()
+                    .h_full()
+                    .flex_none()
+                    .cursor_pointer()
+                    .border_r_1()
+                    .border_color(c(ui.border))
+                    .text_sm()
+                    .when(active, |d| d.bg(c(ui.tab_active)).border_t_2().border_color(c(ui.accent)))
+                    .text_color(c(if active { ui.text } else { ui.text_muted }))
+                    .child(e.title())
+                    .child(
+                        div()
+                            .id(("tab-close", ix))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(20.))
+                            .rounded_sm()
+                            .hover(|s| s.bg(c(ui.active)))
+                            .child(
+                                svg()
+                                    .path(if dirty { "icons/dot.svg" } else { "icons/close.svg" })
+                                    .size(px(14.))
+                                    .text_color(c(if dirty || active { ui.text } else { ui.text_muted })),
+                            )
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.close_tab_at(ix, window, cx)
+                            })),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Middle,
+                        cx.listener(move |this, _, window, cx| this.close_tab_at(ix, window, cx)),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| this.activate(ix, window, cx)))
+            }))
+    }
+
+    fn welcome(&self, cx: &Context<Self>) -> impl IntoElement {
+        let ui = cx.theme().ui.clone();
+        let row = |label: &'static str, keys: &'static str| {
+            div()
+                .flex()
+                .justify_between()
+                .w(px(320.))
+                .py_1()
+                .child(div().text_color(c(ui.text_muted)).child(label))
+                .child(div().text_color(c(ui.text)).child(display_keys(keys)))
+        };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap_6()
+            .bg(c(ui.surface))
+            .child(img(logo()).w(px(64.)).h(px(100.)))
+            .child(div().text_2xl().font_weight(gpui::FontWeight::SEMIBOLD).child("Ember Code"))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .text_sm()
+                    .child(row("Open Folder", "ctrl-k ctrl-o"))
+                    .child(row("Open File", "ctrl-o"))
+                    .child(row("Go to File", "ctrl-p"))
+                    .child(row("Command Palette", "ctrl-shift-p"))
+                    .child(row("Color Theme", "ctrl-k ctrl-t")),
+            )
+    }
+
+    fn status_bar(&self, cx: &Context<Self>) -> impl IntoElement {
+        let ui = cx.theme().ui.clone();
+        let item = |text: String| div().px_2().child(text);
+        let mut right: Vec<AnyElement> = Vec::new();
+        if let Some(editor) = self.active_editor() {
+            let e = editor.read(cx);
+            let sels = e.state.selections();
+            let (line, col) = e.state.buffer.line_col(sels.primary().head);
+            let mut pos = format!("Ln {}, Col {}", line + 1, col + 1);
+            if sels.len() > 1 {
+                pos.push_str(&format!(" ({} selections)", sels.len()));
+            } else if !sels.primary().is_empty() {
+                pos.push_str(&format!(" ({} selected)", sels.primary().range().len()));
+            }
+            let indent = if e.state.insert_spaces {
+                format!("Spaces: {}", e.state.tab_size)
+            } else {
+                format!("Tab Size: {}", e.state.tab_size)
+            };
+            right.push(item(pos).into_any_element());
+            right.push(item(indent).into_any_element());
+            right.push(item("UTF-8".into()).into_any_element());
+            right.push(item(e.state.buffer.line_ending().label().into()).into_any_element());
+            right.push(item(e.language().name.into()).into_any_element());
+        }
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .h(px(24.))
+            .flex_none()
+            .px_1()
+            .bg(c(ui.status_bar))
+            .border_t_1()
+            .border_color(c(ui.border))
+            .text_xs()
+            .text_color(c(ui.text_muted))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .child(item(self.root.as_ref().map(|r| r.name()).unwrap_or_else(|| "No folder".into()))),
+            )
+            .child(div().flex().items_center().children(right))
+    }
+
+    fn notices(&self, cx: &Context<Self>) -> impl IntoElement {
+        let ui = cx.theme().ui.clone();
+        div().absolute().bottom(px(34.)).right(px(12.)).flex().flex_col().gap_2().children(self.notices.iter().map(
+            |n| {
+                let id = n.id;
+                div()
+                    .id(("notice", id))
+                    .flex()
+                    .items_start()
+                    .gap_3()
+                    .w(px(380.))
+                    .p_3()
+                    .rounded_md()
+                    .bg(c(ui.surface_raised))
+                    .border_1()
+                    .border_color(c(if n.is_error { ui.error } else { ui.border }))
+                    .shadow_md()
+                    .text_sm()
+                    .child(div().flex_1().child(n.message.clone()))
+                    .child(
+                        div()
+                            .id(("notice-close", id))
+                            .cursor_pointer()
+                            .child(svg().path("icons/close.svg").size(px(14.)).text_color(c(ui.text_muted)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.notices.retain(|n| n.id != id);
+                                cx.notify();
+                            })),
+                    )
+            },
+        ))
+    }
+}
+
+fn primary_button(id: &'static str, label: &'static str, ui: &ember_theme::UiColors) -> gpui::Stateful<gpui::Div> {
+    let (bg, fg) = (ui.accent, ui.accent_text);
+    div()
+        .id(id)
+        .flex()
+        .justify_center()
+        .py_1p5()
+        .rounded_md()
+        .bg(c(bg))
+        .text_color(c(fg))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .cursor_pointer()
+        .hover(|s| s.opacity(0.9))
+        .child(label)
+}
+
+/// `canonicalize` on Windows returns `\\?\C:\…`; strip it for display and matching.
+fn strip_verbatim(p: PathBuf) -> PathBuf {
+    let s = p.to_string_lossy();
+    match s.strip_prefix(r"\\?\") {
+        Some(rest) if !rest.starts_with("UNC") => PathBuf::from(rest),
+        _ => p,
+    }
+}
+
+impl Focusable for Workspace {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl Render for Workspace {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let ui = cx.theme().ui.clone();
+        let ui_font = cx.settings().workbench.ui_font_size;
+        let main: AnyElement = match self.active_editor() {
+            Some(editor) => div()
+                .flex()
+                .flex_col()
+                .size_full()
+                .child(self.tabs(cx))
+                .child(div().flex_1().min_h_0().child(editor.clone()))
+                .into_any_element(),
+            None => self.welcome(cx).into_any_element(),
+        };
+        div()
+            .id("workspace")
+            .key_context("Workspace")
+            .track_focus(&self.focus_handle)
+            .on_action(cx.listener(Self::on_open_folder))
+            .on_action(cx.listener(Self::on_open_file))
+            .on_action(cx.listener(Self::on_new_file))
+            .on_action(cx.listener(Self::on_close_tab))
+            .on_action(cx.listener(Self::on_next_tab))
+            .on_action(cx.listener(Self::on_prev_tab))
+            .on_action(cx.listener(Self::on_toggle_sidebar))
+            .on_action(cx.listener(Self::on_command_palette))
+            .on_action(cx.listener(Self::on_quick_open))
+            .on_action(cx.listener(Self::on_select_theme))
+            .on_action(cx.listener(Self::on_quit))
+            .relative()
+            .flex()
+            .flex_col()
+            .size_full()
+            .bg(c(ui.background))
+            .text_color(c(ui.text))
+            .text_size(px(ui_font))
+            .child(self.titlebar(window, cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.activity_bar(cx))
+                    .when(self.sidebar_visible, |d| d.child(self.sidebar(cx)))
+                    .child(div().flex_1().min_w_0().child(main)),
+            )
+            .child(self.status_bar(cx))
+            .when_some(self.palette.as_ref().map(|(p, _)| p.clone()), |d, palette| {
+                d.child(
+                    div()
+                        .id("palette-backdrop")
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .justify_center()
+                        .pt(px(46.))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, window, cx| {
+                                if let Some(name) = this.theme_before_preview.take() {
+                                    cx.set_global(ThemeState(ember_theme::builtin_theme(&name)));
+                                }
+                                this.close_palette(window, cx)
+                            }),
+                        )
+                        .child(div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(palette)),
+                )
+            })
+            .child(self.notices(cx))
+    }
+}
+
+/// The Ember flame, loaded from embedded assets (a plain string would be read
+/// from the filesystem). Rendered by `img` so its gradient keeps its colors.
+fn logo() -> gpui::ImageSource {
+    gpui::ImageSource::Resource(gpui::Resource::Embedded("ember-mark.svg".into()))
+}

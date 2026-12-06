@@ -123,7 +123,11 @@ impl EditorState {
 
     /// Applies one edit per selection. `f` returns the edit and the caret
     /// offset (in chars) inside the inserted text where the cursor should land.
-    fn edit_each(&mut self, kind: EditKind, mut f: impl FnMut(&Self, &Selection) -> Option<(Range<usize>, String, usize)>) {
+    fn edit_each(
+        &mut self,
+        kind: EditKind,
+        mut f: impl FnMut(&Self, &Selection) -> Option<(Range<usize>, String, usize)>,
+    ) {
         let mut edits = Vec::new();
         let mut carets = Vec::new();
         for sel in self.selections.iter() {
@@ -249,11 +253,8 @@ impl EditorState {
                 }
             } else {
                 let ws = self.buffer.indentation(line);
-                let remove = if ws.starts_with('\t') {
-                    1
-                } else {
-                    ws.chars().take_while(|c| *c == ' ').count().min(tab)
-                };
+                let remove =
+                    if ws.starts_with('\t') { 1 } else { ws.chars().take_while(|c| *c == ' ').count().min(tab) };
                 if remove > 0 {
                     edits.push(Edit::delete(start..start + remove));
                 }
@@ -272,7 +273,8 @@ impl EditorState {
         let before = self.selections.clone();
         let inverse = self.buffer.apply(&tx);
         self.selections = before.transform(|s| {
-            let (a_assoc, h_assoc) = if s.is_reversed() { (Assoc::After, Assoc::Before) } else { (Assoc::Before, Assoc::After) };
+            let (a_assoc, h_assoc) =
+                if s.is_reversed() { (Assoc::After, Assoc::Before) } else { (Assoc::Before, Assoc::After) };
             let (a_assoc, h_assoc) = if s.is_empty() { (Assoc::After, Assoc::After) } else { (a_assoc, h_assoc) };
             Selection::new(tx.map_pos(s.anchor, a_assoc), tx.map_pos(s.head, h_assoc))
         });
@@ -283,7 +285,8 @@ impl EditorState {
     pub fn toggle_line_comment(&mut self, prefix: &str) {
         self.history.break_group();
         let lines = self.selected_lines();
-        let non_blank: Vec<usize> = lines.into_iter().filter(|l| !self.buffer.line(*l).to_string().trim().is_empty()).collect();
+        let non_blank: Vec<usize> =
+            lines.into_iter().filter(|l| !self.buffer.line(*l).to_string().trim().is_empty()).collect();
         if non_blank.is_empty() {
             return;
         }
@@ -330,10 +333,10 @@ impl EditorState {
             // Delete an auto-closed pair together: `(|)` -> `|`.
             let prev = ed.buffer.char_at(pos - 1);
             let next = ed.buffer.char_at(pos);
-            if let (Some(p), Some(n)) = (prev, next) {
-                if closing_pair(p) == Some(n) || (p == n && (p == '"' || p == '\'')) {
-                    return Some((pos - 1..pos + 1, String::new(), 0));
-                }
+            if let (Some(p), Some(n)) = (prev, next)
+                && (closing_pair(p) == Some(n) || (p == n && (p == '"' || p == '\'')))
+            {
+                return Some((pos - 1..pos + 1, String::new(), 0));
             }
             Some((pos - 1..pos, String::new(), 0))
         });
@@ -611,7 +614,11 @@ impl EditorState {
         let first = self.buffer.char_to_line(p.start());
         let last = self.buffer.char_to_line(p.end());
         let start = self.buffer.line_to_char(first);
-        let end = if last + 1 < self.buffer.len_lines() { self.buffer.line_to_char(last + 1) } else { self.buffer.len_chars() };
+        let end = if last + 1 < self.buffer.len_lines() {
+            self.buffer.line_to_char(last + 1)
+        } else {
+            self.buffer.len_chars()
+        };
         self.set_selections(SelectionSet::single(Selection::new(start, end)));
     }
 
@@ -629,7 +636,8 @@ impl EditorState {
         let matches = self.buffer.find_all(&needle, true);
         let last_end = self.selections.iter().map(|s| s.end()).max().unwrap_or(0);
         let taken = |r: &Range<usize>| self.selections.iter().any(|s| s.range() == *r);
-        let next = matches.iter().find(|r| r.start >= last_end && !taken(r)).or_else(|| matches.iter().find(|r| !taken(r)));
+        let next =
+            matches.iter().find(|r| r.start >= last_end && !taken(r)).or_else(|| matches.iter().find(|r| !taken(r)));
         if let Some(r) = next.cloned() {
             self.set_selections(self.selections.push(Selection::new(r.start, r.end)));
         }

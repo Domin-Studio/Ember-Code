@@ -115,12 +115,8 @@ mod tests {
     #[test]
     fn apply_and_invert_roundtrip() {
         let mut rope = Rope::from_str("hello world");
-        let tx = Transaction::new(vec![
-            Edit::replace(0..5, "goodbye"),
-            Edit::insert(11, "!"),
-            Edit::delete(5..6),
-        ])
-        .unwrap();
+        let tx =
+            Transaction::new(vec![Edit::replace(0..5, "goodbye"), Edit::insert(11, "!"), Edit::delete(5..6)]).unwrap();
         let inv = tx.apply(&mut rope);
         assert_eq!(rope.to_string(), "goodbyeworld!");
         inv.apply(&mut rope);
@@ -129,10 +125,7 @@ mod tests {
 
     #[test]
     fn overlapping_edits_rejected() {
-        assert_eq!(
-            Transaction::new(vec![Edit::delete(0..3), Edit::delete(2..4)]),
-            Err(OverlappingEdits)
-        );
+        assert_eq!(Transaction::new(vec![Edit::delete(0..3), Edit::delete(2..4)]), Err(OverlappingEdits));
     }
 
     #[test]

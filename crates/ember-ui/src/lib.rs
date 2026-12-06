@@ -1,0 +1,86 @@
+//! Ember Code's GPUI workbench. This is the only crate (with `ember-app`)
+//! that depends on GPUI; everything below it is UI-independent.
+
+mod actions;
+mod assets;
+mod editor;
+mod explorer;
+mod palette;
+mod theme;
+mod workspace;
+
+#[cfg(test)]
+mod ui_tests;
+
+use ember_settings::{Settings, SettingsError};
+use gpui::{App, Application, Bounds, Focusable, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size};
+use std::path::{Path, PathBuf};
+use theme::{SettingsState, ThemeState};
+use workspace::Workspace;
+
+pub(crate) fn user_settings_path() -> Option<PathBuf> {
+    ember_settings::config_dir().map(|d| d.join("settings.toml"))
+}
+
+pub(crate) fn load_settings(workspace_root: Option<&Path>) -> (Settings, Vec<SettingsError>) {
+    let ws = workspace_root.map(ember_settings::workspace_settings_path);
+    match user_settings_path() {
+        Some(user) => ember_settings::load(&user, ws.as_deref()),
+        None => (Settings::default(), Vec::new()),
+    }
+}
+
+/// Starts the application. `paths` are folders or files from the command line.
+pub fn run(paths: Vec<PathBuf>) {
+    Application::new().with_assets(assets::Assets).run(move |cx: &mut App| {
+        let (settings, errors) = load_settings(None);
+        cx.set_global(ThemeState(ember_theme::builtin_theme(&settings.workbench.theme)));
+        cx.set_global(SettingsState(settings));
+        actions::bind_keys(cx);
+
+        let bounds = Bounds::centered(None, size(px(1280.), px(820.)), cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(TitlebarOptions {
+                title: Some("Ember Code".into()),
+                appears_transparent: true,
+                traffic_light_position: None,
+            }),
+            window_min_size: Some(size(px(480.), px(320.))),
+            app_id: Some("ember-code".into()),
+            ..Default::default()
+        };
+        let window = cx
+            .open_window(options, |window, cx| {
+                cx.new(|cx| {
+                    let mut ws = Workspace::new(window, cx);
+                    for e in errors {
+                        ws.notify(e.to_string(), true, cx);
+                    }
+                    for p in paths {
+                        ws.open_path(p, window, cx);
+                    }
+                    ws
+                })
+            })
+            .expect("failed to open the main window");
+
+        // Guard against losing unsaved work when the window is closed.
+        window
+            .update(cx, |ws, window, cx| {
+                window.focus(&ws.focus_handle(cx));
+                let handle = cx.entity();
+                window.on_window_should_close(cx, move |window, cx| {
+                    let dirty = handle.read(cx).dirty_count(cx);
+                    if dirty == 0 {
+                        cx.quit();
+                        return true;
+                    }
+                    window.dispatch_action(Box::new(actions::Quit), cx);
+                    false
+                });
+            })
+            .ok();
+        cx.activate(true);
+    });
+}
