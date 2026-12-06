@@ -14,6 +14,8 @@ Default shortcuts (Windows and Linux). A keybinding editor is planned; see the r
 | Close Editor | `Ctrl+W` (or middle-click the tab) |
 | Next / Previous Editor | `Ctrl+Tab` / `Ctrl+Shift+Tab` |
 | Toggle Sidebar | `Ctrl+B` |
+| Explorer | `Ctrl+Shift+E` |
+| Toggle Word Wrap | `Alt+Z` |
 | Color Theme | `Ctrl+K Ctrl+T` |
 | Quit | `Ctrl+Q` |
 
@@ -74,6 +76,10 @@ Inside the terminal, `Ctrl+W`, `Ctrl+B`, `Ctrl+N`, `Ctrl+O`, `Ctrl+F`, `Ctrl+H`,
 | Show suggestions | `Ctrl+Space` (also after `.` and other trigger characters); `↑`/`↓`, `Enter`/`Tab` to accept, `Esc` to close |
 | Format document | `Shift+Alt+F` |
 | Hover information | rest the mouse on a symbol or an underlined problem |
+| Find all references | `Shift+F12` (a list to filter; `Enter` jumps) |
+| Rename symbol (across files) | `F2`, type the new name, `Enter`. Changed files open as unsaved tabs, so you can review and undo |
+| Quick fixes and refactorings | `Ctrl+.` |
+| Parameter hints | shown after `(` and `,`; `Ctrl+Shift+Space` to show, `Esc` to hide |
 
 ## Selection & cursors
 | Action | Keys |

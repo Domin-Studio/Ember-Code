@@ -68,6 +68,8 @@ pub struct Workspace {
     tab_scroll: gpui::ScrollHandle,
     /// Recently opened folders, newest first.
     recent: Vec<PathBuf>,
+    /// The symbol being renamed while the palette asks for its new name.
+    rename_target: Option<(Entity<Editor>, usize)>,
     theme_before_preview: Option<String>,
     files: Option<Arc<Vec<PathBuf>>>,
     files_task: Option<Task<()>>,
@@ -124,6 +126,28 @@ impl Workspace {
         let lsp_sub = cx.subscribe_in(&lsp, window, |this, _, ev: &LspEvent, window, cx| match ev {
             LspEvent::Notice(msg, is_error) => this.notify(msg.clone(), *is_error, cx),
             LspEvent::Open { path, range, encoding } => this.open_file_lsp(path.clone(), *range, *encoding, window, cx),
+            LspEvent::References(refs) => {
+                if refs.is_empty() {
+                    this.notify(t("lsp.no_references"), false, cx);
+                    return;
+                }
+                let root = this.root.as_ref().map(|r| r.path.clone());
+                let items = refs
+                    .iter()
+                    .map(|r| {
+                        let rel = root.as_deref().and_then(|root| r.path.strip_prefix(root).ok()).unwrap_or(&r.path);
+                        let label = format!("{}:{}  {}", rel.display(), r.range.start.line + 1, r.preview);
+                        (label, None, r.path.clone(), r.range, r.encoding)
+                    })
+                    .collect();
+                let palette = cx.new(|cx| Palette::locations(items, cx));
+                this.attach_palette(palette, window, cx);
+            }
+            LspEvent::CodeActions(titles) => {
+                let palette = cx.new(|cx| Palette::code_actions(titles.clone(), cx));
+                this.attach_palette(palette, window, cx);
+            }
+            LspEvent::ApplyEdit { edits, encoding } => this.apply_file_edits(edits.clone(), *encoding, window, cx),
         });
         let lsp_changed = cx.observe(&lsp, |_, _, cx| cx.notify());
         // Tests never touch the user's real plugins folder.
@@ -179,6 +203,7 @@ impl Workspace {
             palette_seq: 0,
             tab_scroll: gpui::ScrollHandle::new(),
             recent: load_recent(),
+            rename_target: None,
             theme_before_preview: None,
             files: None,
             files_task: None,
@@ -358,6 +383,70 @@ impl Workspace {
         self.open_file(path, window, cx);
     }
 
+    /// Asks for the new name of the symbol at `offset` (palette in rename mode).
+    fn start_rename(&mut self, editor: Entity<Editor>, offset: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let current = editor.read(cx).state.word_at(offset).map(|r| editor.read(cx).state.buffer.slice(r).to_string());
+        let Some(current) = current else {
+            self.notify(t("lsp.cannot_rename"), false, cx);
+            return;
+        };
+        self.rename_target = Some((editor, offset));
+        let palette = cx.new(|cx| Palette::rename(&current, cx));
+        self.attach_palette(palette, window, cx);
+    }
+
+    /// Applies a language server's edits: to open editors, or by opening the
+    /// file first (so every change is visible, unsaved and undoable).
+    fn apply_file_edits(
+        &mut self,
+        edits: ember_lsp::FileEdits,
+        encoding: ember_lsp::Encoding,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let active = self.active;
+        for (path, text_edits) in edits.files {
+            let editor = match self.editors.iter().find(|e| e.read(cx).path() == Some(path.as_path())).cloned() {
+                Some(e) => e,
+                None => match std::fs::read(&path).map(String::from_utf8) {
+                    Ok(Ok(text)) => {
+                        self.add_editor(Buffer::from_text(&text), Some(path.clone()), window, cx);
+                        match self.editors.last() {
+                            Some(e) => e.clone(),
+                            None => continue,
+                        }
+                    }
+                    Ok(Err(_)) => {
+                        self.notify(tf("notice.not_utf8", &[("path", &path.display())]), true, cx);
+                        continue;
+                    }
+                    Err(e) => {
+                        self.notify(tf("notice.couldnt_open", &[("path", &path.display()), ("error", &e)]), true, cx);
+                        continue;
+                    }
+                },
+            };
+            editor.update(cx, |e, cx| {
+                let rope = e.state.buffer.rope().clone();
+                let edits = text_edits
+                    .into_iter()
+                    .map(|te| {
+                        let s = ember_lsp::position_to_char(&rope, te.range.start, encoding);
+                        let en = ember_lsp::position_to_char(&rope, te.range.end, encoding);
+                        (s..en, te.new_text.replace("\r\n", "\n"))
+                    })
+                    .collect();
+                e.apply_edits(edits, cx);
+            });
+        }
+        if active < self.editors.len() {
+            self.activate(active, window, cx);
+        }
+        if edits.skipped > 0 {
+            self.notify(tf("lsp.edit_skipped", &[("count", &edits.skipped)]), false, cx);
+        }
+    }
+
     fn reveal_lsp(editor: &Entity<Editor>, range: ember_lsp::lsp_types::Range, enc: ember_lsp::Encoding, cx: &mut App) {
         editor.update(cx, |e, cx| {
             let rope = e.state.buffer.rope().clone();
@@ -378,25 +467,36 @@ impl Workspace {
     fn add_editor(&mut self, buffer: Buffer, path: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         let editor = cx.new(|cx| Editor::new(buffer, path, cx));
         self._subscriptions.push(cx.observe(&editor, |_, _, cx| cx.notify()));
-        self._subscriptions.push(cx.subscribe_in(&editor, window, |this, _, ev: &EditorEvent, window, cx| match ev {
-            EditorEvent::Saved(path) => {
-                this.notify(
-                    tf("notice.saved", &[("name", &path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default())]),
-                    false,
-                    cx,
-                );
-                this.update_title(window, cx);
-                if this.root.as_ref().is_some_and(|r| path.starts_with(&r.path)) {
-                    this.explorer.update(cx, |e, cx| e.refresh(cx));
+        self._subscriptions.push(cx.subscribe_in(
+            &editor,
+            window,
+            |this, editor, ev: &EditorEvent, window, cx| match ev {
+                EditorEvent::Saved(path) => {
+                    this.notify(
+                        tf(
+                            "notice.saved",
+                            &[("name", &path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default())],
+                        ),
+                        false,
+                        cx,
+                    );
+                    this.update_title(window, cx);
+                    if this.root.as_ref().is_some_and(|r| path.starts_with(&r.path)) {
+                        this.explorer.update(cx, |e, cx| e.refresh(cx));
+                    }
                 }
-            }
-            EditorEvent::Error(msg) => this.notify(msg.clone(), true, cx),
-            EditorEvent::Edited
-            | EditorEvent::Hover(_)
-            | EditorEvent::GoToDefinition(_)
-            | EditorEvent::Complete(_)
-            | EditorEvent::Format => {}
-        }));
+                EditorEvent::Error(msg) => this.notify(msg.clone(), true, cx),
+                EditorEvent::Rename(offset) => this.start_rename(editor.clone(), *offset, window, cx),
+                EditorEvent::Edited
+                | EditorEvent::Hover(_)
+                | EditorEvent::GoToDefinition(_)
+                | EditorEvent::Complete(_)
+                | EditorEvent::Format
+                | EditorEvent::References(_)
+                | EditorEvent::CodeActions
+                | EditorEvent::SignatureHelp(_) => {}
+            },
+        ));
         let opened = editor.read(cx).path().map(Path::to_path_buf);
         if let (Some((p, line, cols)), Some(path)) = (self.pending_reveal.take(), &opened) {
             if &p == path {
@@ -976,6 +1076,8 @@ impl Workspace {
             }
             PaletteMode::Branches => return self.on_git_switch_branch(&GitSwitchBranch, window, cx),
             PaletteMode::Languages => cx.new(Palette::languages),
+            // These need data from a language server; see the LSP events.
+            PaletteMode::References | PaletteMode::CodeActions | PaletteMode::Rename => return,
         };
         self.attach_palette(palette, window, cx);
     }
@@ -1017,6 +1119,23 @@ impl Workspace {
                 let (plugin_id, command) = (plugin_id.clone(), command.clone());
                 this.close_palette(window, cx);
                 this.plugins.update(cx, |p, cx| p.run_command(plugin_id, command, cx));
+            }
+            PaletteEvent::OpenLocation { path, range, encoding } => {
+                let (path, range, encoding) = (path.clone(), *range, *encoding);
+                this.close_palette(window, cx);
+                this.open_file_lsp(path, range, encoding, window, cx);
+            }
+            PaletteEvent::ChooseIndex(ix) => {
+                let ix = *ix;
+                this.close_palette(window, cx);
+                this.lsp.update(cx, |l, cx| l.choose_code_action(ix, cx));
+            }
+            PaletteEvent::Rename(name) => {
+                let name = name.clone();
+                this.close_palette(window, cx);
+                if let Some((editor, offset)) = this.rename_target.take() {
+                    this.lsp.update(cx, |l, cx| l.rename(editor, offset, name, cx));
+                }
             }
             PaletteEvent::ChooseBranch(branch) => {
                 let branch = branch.clone();

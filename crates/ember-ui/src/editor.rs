@@ -21,7 +21,8 @@ use std::time::{Duration, Instant};
 mod lsp;
 pub use lsp::{
     CompletionAccept, CompletionDismiss, CompletionEntry, CompletionNext, CompletionPrev, DiagnosticMark,
-    FormatDocument, GoToDefinition, Severity, TriggerCompletion, strip_snippet,
+    FindReferences, FormatDocument, GoToDefinition, QuickFix, RenameSymbol, Severity, SignatureDismiss,
+    TriggerCompletion, TriggerParameterHints, strip_snippet,
 };
 
 pub enum EditorEvent {
@@ -34,6 +35,12 @@ pub enum EditorEvent {
     GoToDefinition(usize),
     Complete(usize),
     Format,
+    References(usize),
+    /// Rename the symbol at this offset (the workspace asks for the new name).
+    Rename(usize),
+    /// Code actions for the current selection.
+    CodeActions,
+    SignatureHelp(usize),
 }
 
 impl EventEmitter<EditorEvent> for Editor {}
@@ -74,6 +81,8 @@ pub struct Editor {
     completion: Option<lsp::CompletionMenu>,
     /// Characters after which the language server wants to offer completions.
     completion_triggers: Vec<String>,
+    signature: Option<lsp::SignatureView>,
+    signature_triggers: Vec<String>,
     /// Scrollbar drag in progress: how far below the thumb's top it was grabbed.
     scrollbar_grab: Option<f32>,
     /// The drag above is on the minimap slider rather than the scrollbar.
@@ -375,6 +384,8 @@ impl Editor {
             hover_task: None,
             completion: None,
             completion_triggers: Vec::new(),
+            signature: None,
+            signature_triggers: Vec::new(),
             scrollbar_grab: None,
             drag_minimap: false,
             minimap_cache: None,
@@ -575,6 +586,7 @@ impl Editor {
         self.marked_range = None;
         self.restart_blink(cx);
         self.refilter_completions();
+        self.check_signature();
         if self.hover.is_some() {
             self.hover = None;
         }
@@ -941,6 +953,9 @@ impl Render for Editor {
         if self.completion_visible() {
             key_context.add("showing_completions");
         }
+        if self.signature.is_some() {
+            key_context.add("showing_signature");
+        }
         let popups = self.render_popups(cx);
         div()
             .id("editor")
@@ -952,6 +967,11 @@ impl Render for Editor {
             .on_action(cx.listener(Self::completion_prev))
             .on_action(cx.listener(Self::completion_accept))
             .on_action(cx.listener(Self::completion_dismiss))
+            .on_action(cx.listener(Self::find_references))
+            .on_action(cx.listener(Self::rename_symbol))
+            .on_action(cx.listener(Self::quick_fix))
+            .on_action(cx.listener(Self::trigger_parameter_hints))
+            .on_action(cx.listener(Self::signature_dismiss))
             .children(popups)
             .track_focus(&self.focus_handle)
             .size_full()
@@ -1050,6 +1070,11 @@ impl EntityInputHandler for Editor {
         self.changed(cx);
         if !self.completion_visible() && self.completion_triggers.iter().any(|t| t == text) {
             cx.emit(EditorEvent::Complete(self.state.selections().primary().head));
+        }
+        if self.signature_triggers.iter().any(|t| t == text) {
+            cx.emit(EditorEvent::SignatureHelp(self.state.selections().primary().head));
+        } else if text == ")" {
+            self.signature = None;
         }
     }
 

@@ -11,6 +11,11 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 - Editor: indent guides, matching-bracket highlight, occurrence highlight for the word or selection
   under the cursor (`editor.occurrence_highlight`), rounded selections, and a smooth caret that
   glides on cursor moves but never while typing (`editor.smooth_caret`).
+- Language servers: *Find All References* (`Shift+F12`, a filterable list), *Rename Symbol* (`F2`, across
+  files; changed files open as unsaved tabs), *Quick Fix…* (`Ctrl+.`, code actions including commands
+  that make the server send edits back via `workspace/applyEdit`), parameter hints while typing
+  arguments (current parameter highlighted), and incremental document sync (only the changed range is
+  sent). File create/rename/delete operations in server edits are reported, not applied.
 - Word wrap (`editor.word_wrap`, *View: Toggle Word Wrap*, `Alt+Z`): long lines wrap at the window edge,
   after a blank where possible; continuation rows keep the line's indentation; Up/Down, clicks,
   selections, search and problem highlights follow the visual rows. Only edited lines are re-wrapped
