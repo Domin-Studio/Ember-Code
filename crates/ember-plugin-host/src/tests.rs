@@ -90,9 +90,14 @@ fn permissions_are_enforced() {
     // Nothing granted: no commands, no status, no file access.
     let mut p =
         host.load(manifest(&[]), word_count(), grant(&[]), Some(dir.path().to_path_buf()), Default::default()).unwrap();
-    p.activate().unwrap();
+    let effects = p.activate().unwrap();
     assert!(p.commands.is_empty(), "ui.commands not granted");
+    assert!(
+        effects.iter().any(|e| matches!(e, Effect::Log(l) if l.contains("ui.commands"))),
+        "refusal comes with activate"
+    );
     let effects = p.set_active_file(Some("a.txt".into())).unwrap();
+    assert!(!effects.iter().any(|e| matches!(e, Effect::Log(l) if l.contains("ui.commands"))), "and not again later");
     assert_eq!(p.status, "");
     assert!(effects.iter().any(|e| matches!(e, Effect::Log(l) if l.contains("workspace.read"))), "{effects:?}");
     let effects = p.run_command("count").unwrap();

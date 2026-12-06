@@ -292,9 +292,12 @@ impl Plugin {
     }
 
     pub fn activate(&mut self) -> Result<Vec<Effect>> {
-        let (commands, effects) = self.call(|b, s| b.ember_plugin_plugin().call_activate(s))?;
-        let allowed = self.store.data_mut().allowed("ui.commands", "commands");
+        let (commands, mut effects) = self.call(|b, s| b.ember_plugin_plugin().call_activate(s))?;
+        // Only a plugin that offers commands needs `ui.commands`.
+        let allowed = commands.is_empty() || self.store.data_mut().allowed("ui.commands", "commands");
         self.commands = if allowed { commands.into_iter().map(|c| (c.id, c.title)).collect() } else { Vec::new() };
+        // A refusal is reported with this call, not the next one.
+        effects.append(&mut self.store.data_mut().effects);
         Ok(effects)
     }
 

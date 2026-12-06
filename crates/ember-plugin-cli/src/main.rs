@@ -194,22 +194,33 @@ fn build(dir: &Path) -> Result<PathBuf> {
     let manifest = read_manifest(dir)?;
     let entry = manifest.entry.clone().ok_or_else(|| anyhow!("plugin.toml has no `entry`"))?;
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-    let status = Command::new(cargo)
+    // Cargo reports where it wrote the module, wherever the target directory is
+    // (CARGO_TARGET_DIR, a workspace, .cargo/config.toml).
+    let output = Command::new(cargo)
         .current_dir(dir)
-        .args(["build", "--release", "--target", "wasm32-unknown-unknown"])
-        .status()
+        .args(["build", "--release", "--target", "wasm32-unknown-unknown", "--message-format=json-render-diagnostics"])
+        .stderr(std::process::Stdio::inherit())
+        .output()
         .context("couldn't run cargo")?;
-    if !status.success() {
+    if !output.status.success() {
         bail!("cargo build failed (is the target installed? `rustup target add wasm32-unknown-unknown`)");
     }
-    let package_name = std::fs::read_to_string(dir.join("Cargo.toml"))?
-        .lines()
-        .find_map(|l| l.trim().strip_prefix("name = ").map(|v| v.trim_matches('"').replace('-', "_")))
-        .ok_or_else(|| anyhow!("no package name in Cargo.toml"))?;
-    let built = dir.join("target/wasm32-unknown-unknown/release").join(format!("{package_name}.wasm"));
+    let built = wasm_artifact(&String::from_utf8_lossy(&output.stdout))
+        .ok_or_else(|| anyhow!("cargo built no .wasm; is `crate-type = [\"cdylib\"]` set in Cargo.toml?"))?;
     let dest = dir.join(&entry);
     std::fs::copy(&built, &dest).with_context(|| format!("missing {}", built.display()))?;
     Ok(dest)
+}
+
+/// The last `.wasm` file in cargo's JSON build messages (the plugin's cdylib).
+fn wasm_artifact(messages: &str) -> Option<PathBuf> {
+    messages
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter(|m| m["reason"] == "compiler-artifact")
+        .flat_map(|m| m["filenames"].as_array().cloned().unwrap_or_default())
+        .filter_map(|f| f.as_str().map(PathBuf::from))
+        .rfind(|f| f.extension().is_some_and(|e| e == "wasm"))
 }
 
 fn read_manifest(dir: &Path) -> Result<ember_plugin_host::Manifest> {
@@ -314,6 +325,24 @@ mod tests {
         assert!(verify(&pkg, sig, &public).unwrap());
         std::fs::write(&pkg, b"tampered").unwrap();
         assert!(!verify(&pkg, sig, &public).unwrap());
+    }
+
+    #[test]
+    fn finds_the_wasm_wherever_cargo_put_it() {
+        let messages = concat!(
+            r#"{"reason":"compiler-artifact","filenames":["D:/t/release/deps/libwit_bindgen.rlib"]}"#,
+            "
+",
+            r#"{"reason":"compiler-artifact","filenames":["D:/shared/wasm32-unknown-unknown/release/my_plugin.wasm"]}"#,
+            "
+",
+            r#"{"reason":"build-finished","success":true}"#,
+        );
+        assert_eq!(
+            wasm_artifact(messages),
+            Some(PathBuf::from("D:/shared/wasm32-unknown-unknown/release/my_plugin.wasm"))
+        );
+        assert_eq!(wasm_artifact(r#"{"reason":"build-finished","success":true}"#), None);
     }
 
     #[test]
