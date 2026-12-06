@@ -9,6 +9,7 @@ mod find;
 mod input;
 mod palette;
 mod search;
+mod terminal;
 mod theme;
 mod updates;
 mod workspace;
@@ -91,6 +92,18 @@ pub fn run(paths: Vec<PathBuf>) {
                 });
             })
             .ok();
+        // Debug builds only: `EMBER_DEV_OPEN=terminal` opens panels at startup, so
+        // the UI can be checked with screenshots without sending keystrokes.
+        #[cfg(debug_assertions)]
+        if let Ok(what) = std::env::var("EMBER_DEV_OPEN") {
+            window
+                .update(cx, |_, window, cx| {
+                    if what.split(',').any(|w| w.trim() == "terminal") {
+                        window.dispatch_action(Box::new(actions::ToggleTerminal), cx);
+                    }
+                })
+                .ok();
+        }
         cx.activate(true);
     });
 }

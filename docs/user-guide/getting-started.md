@@ -32,4 +32,7 @@ Syntax highlighting (tree-sitter) covers Rust, Python, JavaScript/JSX, TypeScrip
 - **Settings:** see [Settings](settings.md).
 
 ## Not available yet
-Language servers (completion, go to definition), the terminal, Git, debugging, replace across files, split editors and plugins are planned. See the [roadmap](../../ROADMAP.md).
+Language servers (completion, go to definition), Git, debugging, replace across files, split editors and plugins are planned.
+
+## Terminal
+``Ctrl+` `` opens a terminal in the open folder. On Windows it uses PowerShell 7 if installed, otherwise Windows PowerShell; Command Prompt, Git Bash and WSL are offered when present. On Linux and macOS it uses your `$SHELL`. See the `[terminal]` section in [Settings](settings.md). See the [roadmap](../../ROADMAP.md).

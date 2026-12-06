@@ -7,6 +7,7 @@ use crate::explorer::{Explorer, ExplorerEvent};
 use crate::find::{FindBar, FindEvent};
 use crate::palette::{Palette, PaletteEvent, PaletteMode};
 use crate::search::{SearchEvent, SearchPanel};
+use crate::terminal::{TerminalPanel, TerminalPanelEvent};
 use crate::theme::{ActiveTheme, SettingsState, ThemeState, c};
 use crate::updates::{UpdateStatus, Updates, UpdatesNotice};
 use ember_project::Root;
@@ -50,6 +51,10 @@ pub struct Workspace {
     updates: Entity<Updates>,
     find: Option<(Entity<FindBar>, Subscription)>,
     find_visible: bool,
+    terminal: Option<(Entity<TerminalPanel>, Subscription)>,
+    terminal_visible: bool,
+    terminal_height: f32,
+    resizing_terminal: bool,
     /// Watches the open folder; dropping it stops watching.
     watcher: Option<(ember_project::watch::Watcher, Task<()>)>,
     focus_handle: FocusHandle,
@@ -93,6 +98,10 @@ impl Workspace {
             find: None,
             find_visible: false,
             watcher: None,
+            terminal: None,
+            terminal_visible: false,
+            terminal_height: 260.,
+            resizing_terminal: false,
             focus_handle: cx.focus_handle(),
             _subscriptions: vec![sub, search_sub, updates_notice, updates_changed],
         }
@@ -139,6 +148,10 @@ impl Workspace {
         self.sidebar_visible = true;
         self.index_files(cx);
         self.watch_root(cx);
+        if let Some((panel, _)) = &self.terminal {
+            let cwd = self.root.as_ref().map(|r| r.path.clone());
+            panel.update(cx, |p, _| p.set_cwd(cwd));
+        }
         self.update_title(window, cx);
         cx.notify();
     }
@@ -365,6 +378,67 @@ impl Workspace {
             .ok();
         })
         .detach();
+    }
+
+    // ------------------------------------------------------------ terminal
+
+    fn terminal_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<TerminalPanel> {
+        if let Some((panel, _)) = &self.terminal {
+            return panel.clone();
+        }
+        let cwd = self.root.as_ref().map(|r| r.path.clone());
+        let panel = cx.new(|cx| TerminalPanel::new(cwd, cx));
+        let sub = cx.subscribe_in(&panel, window, |this, _, ev: &TerminalPanelEvent, window, cx| match ev {
+            TerminalPanelEvent::Empty => {
+                this.terminal_visible = false;
+                this.focus_editor_or_workspace(window, cx);
+                cx.notify();
+            }
+            TerminalPanelEvent::Error(e) => this.notify(e.clone(), true, cx),
+        });
+        self.terminal = Some((panel.clone(), sub));
+        panel
+    }
+
+    fn focus_editor_or_workspace(&self, window: &mut Window, cx: &App) {
+        match self.active_editor() {
+            Some(e) => window.focus(&e.focus_handle(cx)),
+            None => window.focus(&self.focus_handle),
+        }
+    }
+
+    fn on_toggle_terminal(&mut self, _: &ToggleTerminal, window: &mut Window, cx: &mut Context<Self>) {
+        let panel = self.terminal_panel(window, cx);
+        if self.terminal_visible {
+            self.terminal_visible = false;
+            self.focus_editor_or_workspace(window, cx);
+        } else {
+            self.terminal_visible = true;
+            if panel.read(cx).is_empty() {
+                panel.update(cx, |p, cx| p.new_terminal(None, window, cx));
+            } else {
+                panel.read(cx).focus_active(window, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn on_new_terminal(&mut self, _: &NewTerminal, window: &mut Window, cx: &mut Context<Self>) {
+        let panel = self.terminal_panel(window, cx);
+        self.terminal_visible = true;
+        panel.update(cx, |p, cx| p.new_terminal(None, window, cx));
+        cx.notify();
+    }
+
+    fn on_kill_terminal(&mut self, _: &KillTerminal, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some((panel, _)) = &self.terminal {
+            panel.update(cx, |p, cx| p.kill_active(cx));
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn terminal_for_test(&self) -> Option<Entity<TerminalPanel>> {
+        self.terminal.as_ref().filter(|_| self.terminal_visible).map(|(p, _)| p.clone())
     }
 
     // ------------------------------------------------------------ find
@@ -1213,11 +1287,28 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_find))
             .on_action(cx.listener(Self::on_find_replace))
             .on_action(cx.listener(Self::on_find_in_files))
+            .on_action(cx.listener(Self::on_toggle_terminal))
+            .on_action(cx.listener(Self::on_new_terminal))
+            .on_action(cx.listener(Self::on_kill_terminal))
             .on_action(cx.listener(Self::on_find_next))
             .on_action(cx.listener(Self::on_find_prev))
             .on_action(cx.listener(Self::on_check_for_updates))
             .on_action(cx.listener(Self::on_restart_to_update))
             .on_action(cx.listener(Self::on_show_release_notes))
+            .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, window, cx| {
+                if this.resizing_terminal {
+                    if !ev.dragging() {
+                        this.resizing_terminal = false;
+                        return;
+                    }
+                    // Status bar is 24 px tall; keep at least 80 px for each side.
+                    let window_h = f32::from(window.viewport_size().height);
+                    let from_bottom = window_h - f32::from(ev.position.y) - 24.;
+                    this.terminal_height = from_bottom.clamp(80., (window_h - 200.).max(80.));
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.resizing_terminal = false))
             .relative()
             .flex()
             .flex_col()
@@ -1233,7 +1324,38 @@ impl Render for Workspace {
                     .min_h_0()
                     .child(self.activity_bar(cx))
                     .when(self.sidebar_visible, |d| d.child(self.sidebar(cx)))
-                    .child(div().flex_1().min_w_0().child(main)),
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().flex_1().min_h_0().child(main))
+                            .when_some(
+                                self.terminal.as_ref().filter(|_| self.terminal_visible).map(|(p, _)| p.clone()),
+                                |d, panel| {
+                                    d.child(
+                                        // Drag handle to resize the panel.
+                                        div()
+                                            .id("terminal-resize")
+                                            .h(px(4.))
+                                            .flex_none()
+                                            .cursor(gpui::CursorStyle::ResizeUpDown)
+                                            .border_t_1()
+                                            .border_color(c(ui.border))
+                                            .hover(|s| s.bg(c(ui.accent)))
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(|this, _, _, cx| {
+                                                    this.resizing_terminal = true;
+                                                    cx.stop_propagation();
+                                                }),
+                                            ),
+                                    )
+                                    .child(div().h(px(self.terminal_height)).flex_none().child(panel))
+                                },
+                            ),
+                    ),
             )
             .child(self.status_bar(cx))
             .when_some(self.palette.as_ref().map(|(p, _)| p.clone()), |d, palette| {

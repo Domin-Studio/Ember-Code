@@ -1,0 +1,864 @@
+//! The terminal panel: tabs of shells, each painted on an exact cell grid.
+
+use crate::theme::{ActiveTheme, c};
+use ember_terminal::{CellView, CursorShape, Key, Palette, Profile, Rgb, Snapshot, TermSize, Terminal, TerminalEvent};
+use gpui::{
+    App, Bounds, ClipboardItem, ContentMask, Context, Corner, Element, ElementId, ElementInputHandler, Entity,
+    EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, InspectorElementId, IntoElement,
+    KeyBinding, KeyDownEvent, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, NoAction, PaintQuad, Pixels,
+    Point, Render, ScrollWheelEvent, ShapedLine, SharedString, Style, Subscription, Task, TextRun, UTF16Selection,
+    Window, anchored, deferred, div, fill, point, prelude::*, px, relative, size, svg,
+};
+use std::ops::Range;
+use std::path::PathBuf;
+
+const PADDING: f32 = 6.;
+
+/// Keys the shell needs that are global shortcuts elsewhere: inside a
+/// terminal they go to the program (Ctrl+W deletes a word, Ctrl+B moves
+/// back…). Palette, Go to File, tab switching and Quit still work.
+pub fn bind_keys(cx: &mut App) {
+    let t = Some("Terminal");
+    cx.bind_keys(
+        ["ctrl-w", "ctrl-b", "ctrl-n", "ctrl-o", "ctrl-f", "ctrl-h", "ctrl-k", "f3", "shift-f3"]
+            .into_iter()
+            .map(|k| KeyBinding::new(k, NoAction, t)),
+    );
+}
+
+fn rgb(c: Rgb) -> gpui::Hsla {
+    gpui::rgb(c.to_u32()).into()
+}
+
+fn tab_title<'a>(title: &'a str, profile: &'a str) -> &'a str {
+    let t = title.trim();
+    let is_exe_path = t.contains(['\\', '/']) && t.to_ascii_lowercase().ends_with(".exe");
+    if t.is_empty() || is_exe_path { profile } else { t }
+}
+
+// ------------------------------------------------------------------ view
+
+pub enum TerminalViewEvent {
+    TitleChanged,
+    Exited,
+}
+
+pub struct TerminalView {
+    terminal: Terminal,
+    title: String,
+    focus_handle: FocusHandle,
+    /// Cell size and grid origin from the last paint (for mouse → cell).
+    cell: (Pixels, Pixels),
+    origin: Point<Pixels>,
+    selecting: bool,
+    _events: Task<()>,
+    #[cfg(test)]
+    pub(crate) sent: Vec<Vec<u8>>,
+}
+
+impl EventEmitter<TerminalViewEvent> for TerminalView {}
+
+impl Focusable for TerminalView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl TerminalView {
+    /// Starts the shell, then creates the view around it.
+    pub fn spawn(profile: Profile, cwd: Option<PathBuf>, cx: &mut App) -> std::io::Result<Entity<Self>> {
+        let (tx, rx) = futures::channel::mpsc::unbounded::<TerminalEvent>();
+        let scrollback = cx.settings().terminal.scrollback;
+        let size = TermSize { cols: 80, rows: 24, cell_width: 8, cell_height: 16 };
+        let title = profile.name.clone();
+        let terminal = Terminal::spawn(profile, cwd, size, scrollback, move |e| {
+            let _ = tx.unbounded_send(e);
+        })?;
+        Ok(cx.new(|cx| Self::with_terminal(terminal, title, rx, cx)))
+    }
+
+    fn with_terminal(
+        terminal: Terminal,
+        title: String,
+        mut rx: futures::channel::mpsc::UnboundedReceiver<TerminalEvent>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let events = cx.spawn(async move |this, cx| {
+            use futures::StreamExt as _;
+            while let Some(first) = rx.next().await {
+                // Coalesce bursts of output into one repaint.
+                let mut batch = vec![first];
+                while let Ok(e) = rx.try_recv() {
+                    batch.push(e);
+                }
+                let alive = this.update(cx, |this, cx| {
+                    for e in batch {
+                        match e {
+                            TerminalEvent::Wakeup | TerminalEvent::Bell => {}
+                            TerminalEvent::Title(t) => {
+                                if !t.is_empty() {
+                                    this.title = t;
+                                    cx.emit(TerminalViewEvent::TitleChanged);
+                                }
+                            }
+                            TerminalEvent::Exited(_) => cx.emit(TerminalViewEvent::Exited),
+                        }
+                    }
+                    cx.notify();
+                });
+                if alive.is_err() {
+                    return;
+                }
+            }
+        });
+        Self {
+            terminal,
+            title,
+            focus_handle: cx.focus_handle(),
+            cell: (px(8.), px(16.)),
+            origin: point(px(0.), px(0.)),
+            selecting: false,
+            _events: events,
+            #[cfg(test)]
+            sent: Vec::new(),
+        }
+    }
+
+    /// The tab label: the program's title, unless that's just the path of an
+    /// executable (Windows consoles default to it), then the profile name.
+    pub fn title(&self) -> &str {
+        tab_title(&self.title, &self.terminal.profile.name)
+    }
+
+    fn send_key(&mut self, key: Key, ctrl: bool, alt: bool, shift: bool) -> bool {
+        #[cfg(test)]
+        if let Some(b) = ember_terminal::key_bytes(key, ctrl, alt, shift, false) {
+            self.sent.push(b);
+        }
+        self.terminal.clear_selection();
+        self.terminal.press(key, ctrl, alt, shift)
+    }
+
+    fn send_text(&mut self, text: &str) {
+        #[cfg(test)]
+        self.sent.push(text.as_bytes().to_vec());
+        self.terminal.clear_selection();
+        self.terminal.type_text(text);
+    }
+
+    fn copy(&self, cx: &mut App) -> bool {
+        match self.terminal.selected_text() {
+            Some(text) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn paste(&mut self, cx: &mut Context<Self>) {
+        if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
+            #[cfg(test)]
+            self.sent.push(text.as_bytes().to_vec());
+            self.terminal.paste(&text);
+        }
+    }
+
+    fn on_key_down(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let ks = &ev.keystroke;
+        let m = ks.modifiers;
+        let key = ks.key.as_str();
+        let handled = match (m.control, m.shift, key) {
+            (true, true, "c") => {
+                self.copy(cx);
+                true
+            }
+            (true, _, "v") | (false, true, "insert") => {
+                self.paste(cx);
+                true
+            }
+            // Ctrl+C copies when there's a selection, otherwise interrupts.
+            (true, false, "c") if self.copy(cx) => {
+                self.terminal.clear_selection();
+                true
+            }
+            _ => {
+                // AltGr (Ctrl+Alt) produces characters on many layouts: let them arrive as text.
+                let altgr_char = m.control && m.alt && ks.key_char.as_ref().is_some_and(|c| !c.is_empty());
+                match Key::from_name(key) {
+                    Some(Key::Char(_)) if (!m.control && !m.alt) || altgr_char => false,
+                    Some(k) => self.send_key(k, m.control, m.alt, m.shift),
+                    None => false,
+                }
+            }
+        };
+        if handled {
+            cx.stop_propagation();
+            cx.notify();
+        }
+    }
+
+    fn cell_at(&self, p: Point<Pixels>) -> (usize, usize, bool) {
+        let (w, h) = self.cell;
+        let x = f32::from(p.x - self.origin.x).max(0.) / f32::from(w);
+        let y = f32::from(p.y - self.origin.y).max(0.) / f32::from(h);
+        let size = self.terminal.size();
+        let col = (x.floor() as usize).min(size.cols.saturating_sub(1));
+        let row = (y.floor() as usize).min(size.rows.saturating_sub(1));
+        (row, col, x.fract() > 0.5)
+    }
+
+    fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus_handle);
+        let (row, col, right) = self.cell_at(ev.position);
+        self.terminal.start_selection(row, col, right, ev.click_count >= 2);
+        self.selecting = true;
+        cx.notify();
+    }
+
+    fn on_mouse_move(&mut self, ev: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.selecting && ev.dragging() {
+            let (row, col, right) = self.cell_at(ev.position);
+            self.terminal.update_selection(row, col, right);
+            cx.notify();
+        }
+    }
+
+    fn on_mouse_up(&mut self, _: &gpui::MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.selecting = false;
+        if self.terminal.selected_text().is_none() {
+            self.terminal.clear_selection();
+        }
+        cx.notify();
+    }
+
+    /// Right-click: copy the selection, or paste if there is none.
+    fn on_right_click(&mut self, _: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus_handle);
+        if self.copy(cx) {
+            self.terminal.clear_selection();
+        } else {
+            self.paste(cx);
+        }
+        cx.notify();
+    }
+
+    fn on_scroll(&mut self, ev: &ScrollWheelEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let dy = f32::from(ev.delta.pixel_delta(window.line_height()).y);
+        let lines = (dy / f32::from(self.cell.1)).round() as i32;
+        if lines == 0 {
+            return;
+        }
+        if self.terminal.is_alt_screen() {
+            // Full-screen programs scroll with the arrow keys.
+            let key = if lines > 0 { Key::Up } else { Key::Down };
+            for _ in 0..lines.unsigned_abs().min(20) {
+                self.terminal.press(key, false, false, false);
+            }
+        } else {
+            self.terminal.scroll(lines);
+        }
+        cx.notify();
+    }
+
+    fn palette(cx: &App) -> Palette {
+        let theme = cx.theme();
+        let mut p = match theme.appearance {
+            ember_theme::Appearance::Light => Palette::light(),
+            ember_theme::Appearance::Dark => Palette::dark(),
+        };
+        let to_rgb = |col: ember_theme::Color| Rgb::hex(col.0 >> 8);
+        p.background = to_rgb(theme.ui.panel);
+        p.foreground = to_rgb(theme.editor.text);
+        p.cursor = to_rgb(theme.editor.cursor);
+        p
+    }
+}
+
+impl EntityInputHandler for TerminalView {
+    fn text_for_range(
+        &mut self,
+        _: Range<usize>,
+        _: &mut Option<Range<usize>>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<String> {
+        None
+    }
+    fn selected_text_range(&mut self, _: bool, _: &mut Window, _: &mut Context<Self>) -> Option<UTF16Selection> {
+        Some(UTF16Selection { range: 0..0, reversed: false })
+    }
+    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
+        None
+    }
+    fn unmark_text(&mut self, _: &mut Window, _: &mut Context<Self>) {}
+    fn replace_text_in_range(&mut self, _: Option<Range<usize>>, text: &str, _: &mut Window, cx: &mut Context<Self>) {
+        if !text.is_empty() {
+            self.send_text(text);
+            cx.notify();
+        }
+    }
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        _: Option<Range<usize>>,
+        _: &str,
+        _: Option<Range<usize>>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) {
+        // IME composition is committed through `replace_text_in_range`.
+    }
+    fn bounds_for_range(
+        &mut self,
+        _: Range<usize>,
+        element: Bounds<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        Some(element)
+    }
+    fn character_index_for_point(&mut self, _: Point<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
+        None
+    }
+}
+
+impl Render for TerminalView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id(ElementId::from(("terminal", cx.entity_id())))
+            .key_context("Terminal")
+            .track_focus(&self.focus_handle)
+            .size_full()
+            .cursor(gpui::CursorStyle::IBeam)
+            .on_key_down(cx.listener(Self::on_key_down))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::on_right_click))
+            .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .on_scroll_wheel(cx.listener(Self::on_scroll))
+            .child(TerminalElement { view: cx.entity() })
+    }
+}
+
+// ------------------------------------------------------------------ element
+
+struct TerminalElement {
+    view: Entity<TerminalView>,
+}
+
+pub struct TerminalPrepaint {
+    background: PaintQuad,
+    quads: Vec<PaintQuad>,
+    text: Vec<(ShapedLine, Point<Pixels>)>,
+    overlay: Vec<PaintQuad>,
+    /// The character under a block cursor, drawn in the background colour on top.
+    cursor_glyph: Option<(ShapedLine, Point<Pixels>)>,
+    line_height: Pixels,
+}
+
+impl IntoElement for TerminalElement {
+    type Element = Self;
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct RunStyle {
+    fg: Rgb,
+    bold: bool,
+    italic: bool,
+    underline: bool,
+    strikeout: bool,
+}
+
+impl Element for TerminalElement {
+    type RequestLayoutState = ();
+    type PrepaintState = TerminalPrepaint;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let mut style = Style::default();
+        style.size.width = relative(1.).into();
+        style.size.height = relative(1.).into();
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) -> TerminalPrepaint {
+        let palette = TerminalView::palette(cx);
+        let selection_color = cx.theme().editor.selection;
+        let settings = cx.settings();
+        let font = gpui::font(SharedString::from(settings.editor.font_family.clone()));
+        let font_size = px(settings.terminal.font_size);
+        let line_height = px((settings.terminal.font_size * 1.3).round());
+        let text_system = window.text_system().clone();
+        let focused = self.view.read(cx).focus_handle.is_focused(window);
+
+        let run = |len: usize, style: RunStyle| {
+            let mut f = font.clone();
+            if style.bold {
+                f.weight = gpui::FontWeight::BOLD;
+            }
+            if style.italic {
+                f.style = gpui::FontStyle::Italic;
+            }
+            TextRun {
+                len,
+                font: f,
+                color: rgb(style.fg),
+                background_color: None,
+                underline: style.underline.then(|| gpui::UnderlineStyle {
+                    thickness: px(1.),
+                    color: Some(rgb(style.fg)),
+                    wavy: false,
+                }),
+                strikethrough: style
+                    .strikeout
+                    .then(|| gpui::StrikethroughStyle { thickness: px(1.), color: Some(rgb(style.fg)) }),
+            }
+        };
+        let cell_w = text_system
+            .shape_line(
+                SharedString::from("M"),
+                font_size,
+                &[run(
+                    1,
+                    RunStyle { fg: palette.foreground, bold: false, italic: false, underline: false, strikeout: false },
+                )],
+                None,
+            )
+            .width;
+
+        let origin = point(bounds.left() + px(PADDING), bounds.top() + px(PADDING));
+        let cols = ((f32::from(bounds.size.width) - 2. * PADDING) / f32::from(cell_w)).floor().max(2.) as usize;
+        let rows = ((f32::from(bounds.size.height) - 2. * PADDING) / f32::from(line_height)).floor().max(1.) as usize;
+
+        let snapshot: Snapshot = self.view.update(cx, |view, _| {
+            view.cell = (cell_w, line_height);
+            view.origin = origin;
+            view.terminal.resize(TermSize {
+                cols,
+                rows,
+                cell_width: f32::from(cell_w).round() as u16,
+                cell_height: f32::from(line_height).round() as u16,
+            });
+            view.terminal.snapshot(&palette)
+        });
+
+        let cell_origin =
+            |row: usize, col: usize| point(origin.x + cell_w * col as f32, origin.y + line_height * row as f32);
+        let mut quads = Vec::new();
+        let mut text = Vec::new();
+        let mut overlay = Vec::new();
+        let mut cursor_glyph = None;
+        for (r, row) in snapshot.rows.iter().enumerate() {
+            // Backgrounds: merge runs of equal colour.
+            let mut c0 = 0;
+            while c0 < row.len() {
+                let bg = row[c0].bg;
+                let mut c1 = c0 + 1;
+                while c1 < row.len() && row[c1].bg == bg {
+                    c1 += 1;
+                }
+                if bg != palette.background {
+                    quads.push(fill(
+                        Bounds::new(cell_origin(r, c0), size(cell_w * (c1 - c0) as f32, line_height)),
+                        rgb(bg),
+                    ));
+                }
+                c0 = c1;
+            }
+            // Selection.
+            let mut c0 = 0;
+            while c0 < row.len() {
+                if !row[c0].selected {
+                    c0 += 1;
+                    continue;
+                }
+                let mut c1 = c0 + 1;
+                while c1 < row.len() && row[c1].selected {
+                    c1 += 1;
+                }
+                overlay.push(fill(
+                    Bounds::new(cell_origin(r, c0), size(cell_w * (c1 - c0) as f32, line_height)),
+                    c(selection_color),
+                ));
+                c0 = c1;
+            }
+            // Text: one shaped segment per style run, split at non-ASCII so
+            // every glyph lands exactly on its cell.
+            let mut col = 0;
+            while col < row.len() {
+                let cell: &CellView = &row[col];
+                if cell.spacer || (cell.c == ' ' && !cell.underline && !cell.strikeout) {
+                    col += 1;
+                    continue;
+                }
+                let style = RunStyle {
+                    fg: cell.fg,
+                    bold: cell.bold,
+                    italic: cell.italic,
+                    underline: cell.underline,
+                    strikeout: cell.strikeout,
+                };
+                let mut s = String::new();
+                let start = col;
+                if !cell.c.is_ascii() {
+                    s.push(cell.c);
+                    col += if cell.wide { 2 } else { 1 };
+                } else {
+                    while col < row.len() {
+                        let c2 = &row[col];
+                        let st = RunStyle {
+                            fg: c2.fg,
+                            bold: c2.bold,
+                            italic: c2.italic,
+                            underline: c2.underline,
+                            strikeout: c2.strikeout,
+                        };
+                        if !c2.c.is_ascii() || c2.spacer || st != style {
+                            break;
+                        }
+                        s.push(c2.c);
+                        col += 1;
+                    }
+                }
+                let trimmed = if style.underline || style.strikeout { s.as_str() } else { s.trim_end() };
+                if !trimmed.is_empty() {
+                    let shaped = text_system.shape_line(
+                        SharedString::from(trimmed.to_string()),
+                        font_size,
+                        &[run(trimmed.len(), style)],
+                        None,
+                    );
+                    text.push((shaped, cell_origin(r, start)));
+                }
+            }
+        }
+        if let Some((r, col, shape)) = snapshot.cursor {
+            let at = cell_origin(r, col);
+            let wide = snapshot.rows[r][col].wide;
+            let w = cell_w * if wide { 2. } else { 1. };
+            let color = rgb(palette.cursor);
+            match (focused, shape) {
+                (true, CursorShape::Block) => {
+                    overlay.push(fill(Bounds::new(at, size(w, line_height)), color));
+                    let ch = snapshot.rows[r][col].c;
+                    if ch != ' ' {
+                        let style = RunStyle {
+                            fg: palette.background,
+                            bold: false,
+                            italic: false,
+                            underline: false,
+                            strikeout: false,
+                        };
+                        let s = ch.to_string();
+                        let shaped = text_system.shape_line(
+                            SharedString::from(s.clone()),
+                            font_size,
+                            &[run(s.len(), style)],
+                            None,
+                        );
+                        cursor_glyph = Some((shaped, at));
+                    }
+                }
+                (true, CursorShape::Beam) => overlay.push(fill(Bounds::new(at, size(px(2.), line_height)), color)),
+                (true, CursorShape::Underline) => {
+                    overlay.push(fill(Bounds::new(point(at.x, at.y + line_height - px(2.)), size(w, px(2.))), color))
+                }
+                (false, _) => {
+                    // Hollow block when the terminal isn't focused.
+                    let t = px(1.);
+                    overlay.push(fill(Bounds::new(at, size(w, t)), color));
+                    overlay.push(fill(Bounds::new(point(at.x, at.y + line_height - t), size(w, t)), color));
+                    overlay.push(fill(Bounds::new(at, size(t, line_height)), color));
+                    overlay.push(fill(Bounds::new(point(at.x + w - t, at.y), size(t, line_height)), color));
+                }
+            }
+        }
+        TerminalPrepaint {
+            background: fill(bounds, rgb(palette.background)),
+            quads,
+            text,
+            overlay,
+            cursor_glyph,
+            line_height,
+        }
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        p: &mut TerminalPrepaint,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let focus = self.view.read(cx).focus_handle.clone();
+        window.handle_input(&focus, ElementInputHandler::new(bounds, self.view.clone()), cx);
+        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            window.paint_quad(p.background.clone());
+            for q in p.quads.drain(..) {
+                window.paint_quad(q);
+            }
+            // Text, then selection and cursor, then the glyph under a block cursor.
+            for (line, origin) in &p.text {
+                line.paint(*origin, p.line_height, window, cx).ok();
+            }
+            for q in p.overlay.drain(..) {
+                window.paint_quad(q);
+            }
+            if let Some((line, origin)) = &p.cursor_glyph {
+                line.paint(*origin, p.line_height, window, cx).ok();
+            }
+        });
+    }
+}
+
+// ------------------------------------------------------------------ panel
+
+pub enum TerminalPanelEvent {
+    /// The last terminal closed.
+    Empty,
+    Error(String),
+}
+
+pub struct TerminalPanel {
+    terminals: Vec<(Entity<TerminalView>, Subscription)>,
+    active: usize,
+    cwd: Option<PathBuf>,
+    profiles: Vec<Profile>,
+    profile_menu: Option<Point<Pixels>>,
+}
+
+impl EventEmitter<TerminalPanelEvent> for TerminalPanel {}
+
+impl TerminalPanel {
+    pub fn new(cwd: Option<PathBuf>, _: &mut Context<Self>) -> Self {
+        Self { terminals: Vec::new(), active: 0, cwd, profiles: ember_terminal::detect_profiles(), profile_menu: None }
+    }
+
+    pub fn set_cwd(&mut self, cwd: Option<PathBuf>) {
+        self.cwd = cwd;
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.terminals.is_empty()
+    }
+
+    pub fn active_view(&self) -> Option<Entity<TerminalView>> {
+        self.terminals.get(self.active).map(|(t, _)| t.clone())
+    }
+
+    /// Opens a terminal with `profile` (or the `terminal.shell` setting) and focuses it.
+    pub fn new_terminal(&mut self, profile: Option<Profile>, window: &mut Window, cx: &mut Context<Self>) {
+        self.profile_menu = None;
+        let profile =
+            profile.or_else(|| ember_terminal::resolve_profile(&cx.settings().terminal.shell, &self.profiles));
+        let Some(profile) = profile else {
+            cx.emit(TerminalPanelEvent::Error("No shell found on this system.".into()));
+            return;
+        };
+        let name = profile.name.clone();
+        let cwd = self.cwd.clone();
+        let view = match TerminalView::spawn(profile, cwd, cx) {
+            Ok(v) => v,
+            Err(e) => {
+                cx.emit(TerminalPanelEvent::Error(format!("Couldn't start {name}: {e}")));
+                return;
+            }
+        };
+        let sub = cx.subscribe(&view, |this, view, ev: &TerminalViewEvent, cx| match ev {
+            TerminalViewEvent::TitleChanged => cx.notify(),
+            TerminalViewEvent::Exited => this.remove(&view, cx),
+        });
+        window.focus(&view.focus_handle(cx));
+        self.terminals.push((view, sub));
+        self.active = self.terminals.len() - 1;
+        cx.notify();
+    }
+
+    fn remove(&mut self, view: &Entity<TerminalView>, cx: &mut Context<Self>) {
+        if let Some(ix) = self.terminals.iter().position(|(t, _)| t == view) {
+            // Dropping the view stops its shell; dropping the subscription detaches it.
+            drop(self.terminals.remove(ix));
+            self.active = self.active.min(self.terminals.len().saturating_sub(1));
+            if self.terminals.is_empty() {
+                cx.emit(TerminalPanelEvent::Empty);
+            }
+            cx.notify();
+        }
+    }
+
+    pub fn kill_active(&mut self, cx: &mut Context<Self>) {
+        if let Some(view) = self.active_view() {
+            self.remove(&view, cx);
+        }
+    }
+
+    pub fn focus_active(&self, window: &mut Window, cx: &App) {
+        if let Some(view) = self.active_view() {
+            window.focus(&view.focus_handle(cx));
+        }
+    }
+}
+
+impl Render for TerminalPanel {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let ui = cx.theme().ui.clone();
+        let icon_button = |id: &'static str| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .px_1()
+                .h(px(22.))
+                .rounded_sm()
+                .cursor_pointer()
+                .hover(|s| s.bg(c(ui.hover)))
+        };
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .bg(c(ui.panel))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .h(px(30.))
+                    .px_2()
+                    .text_xs()
+                    .border_b_1()
+                    .border_color(c(ui.border))
+                    .child(div().flex().items_center().gap_1().children(self.terminals.iter().enumerate().map(
+                        |(ix, (t, _))| {
+                            let active = ix == self.active;
+                            div()
+                                .id(("term-tab", ix))
+                                .px_2()
+                                .h(px(22.))
+                                .flex()
+                                .items_center()
+                                .rounded_sm()
+                                .cursor_pointer()
+                                .when(active, |d| d.bg(c(ui.list_selected)).text_color(c(ui.text)))
+                                .when(!active, |d| d.text_color(c(ui.text_muted)).hover(|s| s.bg(c(ui.hover))))
+                                .child(SharedString::from(t.read(cx).title().to_string()))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.active = ix;
+                                    this.focus_active(window, cx);
+                                    cx.notify();
+                                }))
+                        },
+                    )))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_0p5()
+                            .text_color(c(ui.text_muted))
+                            .child(
+                                icon_button("term-new")
+                                    .child("+")
+                                    .on_click(cx.listener(|this, _, window, cx| this.new_terminal(None, window, cx))),
+                            )
+                            .child(
+                                icon_button("term-profiles")
+                                    .child(
+                                        svg().path("icons/chevron-down.svg").size(px(12.)).text_color(c(ui.text_muted)),
+                                    )
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                                            this.profile_menu = Some(ev.position);
+                                            cx.stop_propagation();
+                                            cx.notify();
+                                        }),
+                                    ),
+                            )
+                            .child(
+                                icon_button("term-kill")
+                                    .child(svg().path("icons/close.svg").size(px(12.)).text_color(c(ui.text_muted)))
+                                    .on_click(cx.listener(|this, _, _, cx| this.kill_active(cx))),
+                            ),
+                    ),
+            )
+            .child(div().flex_1().min_h_0().children(self.active_view()))
+            .when_some(self.profile_menu, |d, pos| {
+                d.child(
+                    deferred(
+                        anchored().position(pos).anchor(Corner::TopRight).snap_to_window().child(
+                            div()
+                                .id("term-profile-menu")
+                                .occlude()
+                                .min_w(px(200.))
+                                .py_1()
+                                .rounded_md()
+                                .bg(c(ui.surface_raised))
+                                .border_1()
+                                .border_color(c(ui.border))
+                                .shadow_lg()
+                                .text_sm()
+                                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                                    this.profile_menu = None;
+                                    cx.notify();
+                                }))
+                                .children(self.profiles.iter().enumerate().map(|(ix, p)| {
+                                    let profile = p.clone();
+                                    div()
+                                        .id(("term-profile", ix))
+                                        .px_3()
+                                        .py_1()
+                                        .mx_1()
+                                        .rounded_sm()
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(c(ui.list_selected)))
+                                        .child(SharedString::from(p.name.clone()))
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.new_terminal(Some(profile.clone()), window, cx)
+                                        }))
+                                })),
+                        ),
+                    )
+                    .with_priority(1),
+                )
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn tab_titles() {
+        let exe = r"C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe";
+        assert_eq!(super::tab_title(exe, "Windows PowerShell"), "Windows PowerShell");
+        assert_eq!(super::tab_title("vim notes.md", "bash"), "vim notes.md");
+        assert_eq!(super::tab_title("  ", "bash"), "bash");
+    }
+}

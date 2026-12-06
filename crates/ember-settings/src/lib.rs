@@ -105,6 +105,23 @@ impl Default for UpdateSettings {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TerminalSettings {
+    /// Profile name ("PowerShell", "Command Prompt", "Git Bash", "WSL", "bash"…)
+    /// or a path to a shell executable. Empty = the platform default.
+    pub shell: String,
+    pub font_size: f32,
+    /// Lines kept for scrolling back.
+    pub scrollback: usize,
+}
+
+impl Default for TerminalSettings {
+    fn default() -> Self {
+        Self { shell: String::new(), font_size: 13.0, scrollback: 10_000 }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct TelemetrySettings {
@@ -120,6 +137,7 @@ pub struct Settings {
     pub workbench: WorkbenchSettings,
     pub files: FilesSettings,
     pub update: UpdateSettings,
+    pub terminal: TerminalSettings,
     pub telemetry: TelemetrySettings,
 }
 

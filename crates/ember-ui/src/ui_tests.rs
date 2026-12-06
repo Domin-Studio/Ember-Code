@@ -422,3 +422,27 @@ fn find_in_files_lists_matches_and_opens_them(cx: &mut TestAppContext) {
     assert_eq!(editor.read_with(cx, |e, _| e.path().map(|p| p.to_path_buf())), Some(root.join("a.rs")));
     assert_eq!(selection(&editor, cx), 3..8, "the match is selected");
 }
+
+#[gpui::test]
+fn terminal_opens_routes_keys_to_the_shell_and_hides(cx: &mut TestAppContext) {
+    init(cx);
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    cx.update(|window, cx| window.focus(&ws.focus_handle(cx)));
+    cx.simulate_keystrokes("ctrl-`");
+    cx.run_until_parked();
+    let panel = ws.read_with(cx, |ws, _| ws.terminal_for_test()).expect("terminal panel shown");
+    let view = panel.read_with(cx, |p, _| p.active_view()).expect("a shell started");
+    assert!(cx.update(|window, cx| view.focus_handle(cx).is_focused(window)), "the new terminal has focus");
+
+    // Shell keys reach the shell instead of triggering editor shortcuts.
+    cx.simulate_keystrokes("ctrl-w ctrl-b ctrl-k ctrl-c up enter");
+    cx.simulate_input("ls");
+    let sent: Vec<u8> = view.read_with(cx, |v, _| v.sent.concat());
+    assert_eq!(sent, b"\x17\x02\x0b\x03\x1b[A\rls");
+    assert!(ws.read_with(cx, |ws, _| ws.terminal_for_test()).is_some(), "Ctrl+W didn't close anything");
+
+    // Workbench shortcuts that matter still work from the terminal.
+    cx.simulate_keystrokes("ctrl-`");
+    assert!(ws.read_with(cx, |ws, _| ws.terminal_for_test()).is_none(), "Ctrl+` hides the panel");
+    cx.update(|_, cx| panel.update(cx, |p, cx| p.kill_active(cx)));
+}

@@ -32,6 +32,12 @@ exclude = ["**/.git", "**/.DS_Store", "**/Thumbs.db"]   # gitignore syntax; hidd
 channel = "stable"         # "preview" includes pre-releases; "none" turns update checks off
 auto_download = true       # download in the background; installing always waits for "Restart to Update"
 
+[terminal]
+shell = ""                 # "PowerShell", "Windows PowerShell", "Command Prompt", "Git Bash", "WSL", "bash"…
+                           # or a path to a shell; empty = the first one found
+font_size = 13
+scrollback = 10000         # lines kept for scrolling back
+
 [telemetry]
 crash_reports = false      # off by default; nothing is collected today
 usage_data = false

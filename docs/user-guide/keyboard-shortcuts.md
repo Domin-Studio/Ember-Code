@@ -49,6 +49,16 @@ Default shortcuts (Windows and Linux). A keybinding editor is planned; see the r
 
 In regular-expression mode the replacement can use `$1`, `${name}`, `$0`, `\n` and `\t`.
 
+## Terminal
+| Action | Keys |
+|---|---|
+| Show / hide the terminal | ``Ctrl+` `` |
+| New terminal (default shell) | ``Ctrl+Shift+` ``; pick another shell from the ⌄ menu in the panel |
+| Copy / paste | `Ctrl+Shift+C` / `Ctrl+Shift+V` or `Ctrl+V`; `Ctrl+C` copies if text is selected, otherwise interrupts |
+| Right-click | copy the selection, or paste if nothing is selected |
+
+Inside the terminal, `Ctrl+W`, `Ctrl+B`, `Ctrl+N`, `Ctrl+O`, `Ctrl+F`, `Ctrl+H`, `Ctrl+K` and `F3` go to the shell, not the editor. The command palette, Go to File, Find in Files, tab switching and Quit still work.
+
 ## Selection & cursors
 | Action | Keys |
 |---|---|

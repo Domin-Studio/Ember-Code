@@ -32,3 +32,8 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 - Find in Files (`Ctrl+Shift+F`, `ember-search`): searches the open folder on all cores, respects
   `.gitignore` and `files.exclude`, skips binary and non-UTF-8 files, streams results grouped by file,
   and opens a match at its exact position. The activity bar's search icon now opens this panel.
+- Integrated terminal (``Ctrl+` ``, `ember-terminal`): shells run in a real pseudo-terminal (ConPTY on
+  Windows) with VT emulation from `alacritty_terminal`; profiles for PowerShell 7, Windows PowerShell,
+  Command Prompt, Git Bash, WSL and `$SHELL`; several terminals as tabs; 256-colour and true-colour
+  output; mouse selection, copy/paste (bracketed paste), scrollback; resizable panel. Programs can't
+  read or set the clipboard through escape sequences (OSC 52 is ignored).

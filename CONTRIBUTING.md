@@ -9,6 +9,9 @@ Thanks for your interest!
 4. Bug fixes include a regression test.
 5. `main` is protected. PRs are merged only by a maintainer after review.
 
+## Checking the UI
+UI behaviour is covered by headless GPUI tests (`crates/ember-ui/src/ui_tests.rs`) that send real keystrokes through the keymap. For a visual check, debug builds accept `EMBER_DEV_OPEN=terminal`, which opens the terminal panel at startup. That lets you take screenshots without automating keyboard input on your desktop.
+
 ## Code guidelines
 - Crates below `ember-ui` must not depend on GPUI (see [ARCHITECTURE.md](ARCHITECTURE.md)).
 - Never block the UI thread with I/O or parsing.

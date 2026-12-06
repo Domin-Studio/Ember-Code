@@ -29,7 +29,8 @@ Each milestone ships as reviewed pull requests. Nothing is called "supported" un
 - ✅ **In-app updater** (`ember-updater`): GitHub Releases check, signed manifest, SHA-256 verify, resumable download, apply with automatic rollback, draft-release workflow ([releasing](docs/maintainers/releasing.md)). Needs the owner's signing key before the first release. Pulled forward from Phase 7 so early testers never need to re-download.
 
 ## Phase 3 — Essential developer tools
-- ⏳ Integrated terminal (ConPTY / pty), profiles for PowerShell, CMD, Git Bash, WSL
+- ✅ Integrated terminal: ConPTY / pty via `alacritty_terminal`, 256 colours + true colour, profiles for PowerShell 7, Windows PowerShell, Command Prompt, Git Bash, WSL, `$SHELL`; tabs, selection, copy/paste (bracketed), scrollback
+- ⏳ Terminal: split panes, mouse reporting for full-screen apps, links, search in output
 - ⏳ Git: status, staging, diff, commit, history, branches, conflicts
 - ✅ Project search (Ctrl+Shift+F): parallel, gitignore-aware, regex / case / whole word, streamed results
 - ⏳ Project-wide replace, include/exclude globs
