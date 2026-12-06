@@ -883,6 +883,12 @@ impl Editor {
     }
 
     fn write_to(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let files = cx.settings().files.clone();
+        let fixups = self.state.save_fixups(files.trim_trailing_whitespace, files.insert_final_newline);
+        if !fixups.is_empty() {
+            self.state.replace_ranges(fixups);
+            self.changed(cx);
+        }
         let text = self.state.buffer.to_disk_string();
         let version = self.state.buffer.version();
         self.saving = true;

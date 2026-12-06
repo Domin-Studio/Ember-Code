@@ -11,6 +11,11 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 - Editor: indent guides, matching-bracket highlight, occurrence highlight for the word or selection
   under the cursor (`editor.occurrence_highlight`), rounded selections, and a smooth caret that
   glides on cursor moves but never while typing (`editor.smooth_caret`).
+- Settings page (`Ctrl+,`, the gear in the activity bar, *Preferences: Open Settings*): every setting with a
+  translated description and a control (switches, steppers, drop-downs, text fields), a search box, and a
+  marker on values changed from the default. Changes apply at once (theme and display language too) and are
+  saved to the user settings file. *Preferences: Open Settings File (TOML)* opens the file.
+- `files.trim_trailing_whitespace` and `files.insert_final_newline` now work: applied on save as one undo step.
 - Git diff view: clicking a changed file in Source Control (or *Git: Open Changes*) opens a read-only
   inline diff against the last commit — removed and added lines interleaved with red/green tints, old
   and new line numbers in the gutter, syntax highlighting. The file icon on the row opens the file.
