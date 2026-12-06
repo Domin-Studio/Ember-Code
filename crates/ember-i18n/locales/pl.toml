@@ -259,6 +259,7 @@
 "settings.section.files" = "Pliki"
 "settings.section.terminal" = "Terminal"
 "settings.section.update" = "Aktualizacje"
+"settings.section.plugins" = "Wtyczki"
 "settings.channel.stable" = "Stabilny"
 "settings.channel.preview" = "Podgląd (z wersjami przedpremierowymi)"
 "settings.channel.none" = "Brak (bez sprawdzania aktualizacji)"

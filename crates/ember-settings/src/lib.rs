@@ -282,7 +282,12 @@ pub fn set_value(path: &Path, key: &[&str], value: impl Into<toml_edit::Value>) 
     })?;
     let mut table = doc.as_table_mut();
     for name in tables {
-        let entry = table.entry(name).or_insert_with(|| toml_edit::Item::Table(toml_edit::Table::new()));
+        // New parent tables stay implicit: `[plugins."a.b"]`, not an empty `[plugins]` too.
+        let entry = table.entry(name).or_insert_with(|| {
+            let mut t = toml_edit::Table::new();
+            t.set_implicit(true);
+            toml_edit::Item::Table(t)
+        });
         table = entry.as_table_mut().ok_or_else(|| SettingsError::Invalid {
             layer: Layer::User,
             path: path.to_path_buf(),

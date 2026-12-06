@@ -259,6 +259,7 @@
 "settings.section.files" = "Bestanden"
 "settings.section.terminal" = "Terminal"
 "settings.section.update" = "Updates"
+"settings.section.plugins" = "Plug-ins"
 "settings.channel.stable" = "Stabiel"
 "settings.channel.preview" = "Preview (inclusief voorversies)"
 "settings.channel.none" = "Geen (niet op updates controleren)"

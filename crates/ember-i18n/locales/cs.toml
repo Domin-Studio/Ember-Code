@@ -259,6 +259,7 @@
 "settings.section.files" = "Soubory"
 "settings.section.terminal" = "Terminál"
 "settings.section.update" = "Aktualizace"
+"settings.section.plugins" = "Zásuvné moduly"
 "settings.channel.stable" = "Stabilní"
 "settings.channel.preview" = "Náhled (včetně předběžných verzí)"
 "settings.channel.none" = "Žádný (bez kontroly aktualizací)"

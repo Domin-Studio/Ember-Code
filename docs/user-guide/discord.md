@@ -19,16 +19,8 @@ Discord needs an application to show a presence for. Create one once:
 1. Open the [Discord Developer Portal](https://discord.com/developers/applications) and choose **New
    Application**. The name you give it (for example "Ember Code") is what Discord shows.
 2. Copy the **Application ID** from *General Information*.
-3. Put it in `settings.toml` (command palette → *Preferences: Open Settings File (TOML)*):
-
-```toml
-[plugins."ember.discord-presence"]
-client_id = "123456789012345678"
-show_file_name = false
-show_project = false
-```
+3. Open **Settings** (`Ctrl+,`) → **Plugins → Discord Presence**, paste it into *Application ID*, and
+   turn on *Show file name* / *Show project name* if you want them. Changes apply at once.
 
 4. Optional: under **Rich Presence → Art Assets**, upload an image with the key `ember-code` to show the
    logo.
-
-The plugin reads its settings when it starts, so restart Ember Code after changing them.

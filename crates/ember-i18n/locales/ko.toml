@@ -259,6 +259,7 @@
 "settings.section.files" = "파일"
 "settings.section.terminal" = "터미널"
 "settings.section.update" = "업데이트"
+"settings.section.plugins" = "플러그인"
 "settings.channel.stable" = "안정"
 "settings.channel.preview" = "미리 보기(시험판 포함)"
 "settings.channel.none" = "없음(업데이트 확인 안 함)"

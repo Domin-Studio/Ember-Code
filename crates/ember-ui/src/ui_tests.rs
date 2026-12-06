@@ -1236,6 +1236,77 @@ fn settings_page_changes_apply_at_once(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn plugin_settings_appear_in_the_settings_page_and_restart_the_plugin(cx: &mut TestAppContext) {
+    use gpui::Modifiers;
+    // The example plugin, with settings declared in its manifest.
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let example = manifest_dir.join("../../sdk/examples/word-count");
+    let target = manifest_dir.join("../../target/plugin-fixtures");
+    let status = std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
+        .args(["build", "--release", "-q", "--target", "wasm32-unknown-unknown", "--manifest-path"])
+        .arg(example.join("Cargo.toml"))
+        .arg("--target-dir")
+        .arg(&target)
+        .status()
+        .unwrap();
+    assert!(status.success(), "needs `rustup target add wasm32-unknown-unknown`");
+    let plugins = tempfile::tempdir().unwrap();
+    let installed = plugins.path().join("ember.word-count");
+    std::fs::create_dir(&installed).unwrap();
+    let manifest = std::fs::read_to_string(example.join("plugin.toml")).unwrap()
+        + concat!(
+            "\n[[settings]]\nkey = \"show_lines\"\ntype = \"boolean\"\ntitle = \"Show lines\"\n",
+            "description = \"Also count lines.\"\n",
+            "\n[[settings]]\nkey = \"label\"\ntype = \"string\"\ntitle = \"Label\"\n",
+            "\n[[settings]]\nkey = \"mode\"\ntype = \"choice\"\ntitle = \"Mode\"\noptions = [\"words\", \"chars\"]\n",
+        );
+    std::fs::write(installed.join("plugin.toml"), manifest).unwrap();
+    std::fs::copy(target.join("wasm32-unknown-unknown/release/word_count.wasm"), installed.join("plugin.wasm"))
+        .unwrap();
+
+    init(cx);
+    crate::workspace::TEST_PLUGINS_DIR.with(|d| *d.borrow_mut() = Some(plugins.path().to_path_buf()));
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    wait_until(cx, |cx| cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Allow");
+    let store = ws.read_with(cx, |ws, _| ws.plugins_for_test());
+    let id = "ember.word-count";
+    let started = |cx: &mut VisualTestContext| store.read_with(cx, |s, _| s.started_with_for_test(id));
+    let config = |pairs: &[(&str, &str)]| {
+        Some(pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<std::collections::BTreeMap<_, _>>())
+    };
+    wait_until(cx, |cx| !store.read_with(cx, |s, _| s.commands().is_empty()));
+    assert_eq!(started(cx), config(&[("label", ""), ("mode", "words"), ("show_lines", "false")]), "defaults");
+
+    // The Settings page has a Word Count group under Plugins.
+    cx.update(|window, cx| window.focus(&ws.focus_handle(cx)));
+    cx.simulate_keystrokes("ctrl-,");
+    let page = ws.read_with(cx, |ws, _| ws.settings_page_for_test()).expect("settings tab is shown");
+    assert_eq!(page.read_with(cx, |p, cx| p.visible_for_test(cx)), 25 + 3);
+    cx.update(|_, cx| page.update(cx, |p, cx| p.set_search_for_test("word count", cx)));
+    assert_eq!(page.read_with(cx, |p, cx| p.visible_for_test(cx)), 3, "the plugin's name finds its settings");
+
+    // Flipping the switch saves the value and restarts the plugin with it.
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let switch = cx.debug_bounds("switch-plugin-ember.word-count-show_lines").expect("switch drawn");
+    cx.simulate_click(switch.center(), Modifiers::none());
+    let saved = cx.update(|_, cx| crate::theme::ActiveTheme::settings(&*cx).plugins[id]["show_lines"].clone());
+    assert_eq!(saved, toml::Value::Boolean(true));
+    wait_until(cx, |cx| started(cx) == config(&[("label", ""), ("mode", "words"), ("show_lines", "true")]));
+
+    // Typing in a text setting applies once typing pauses.
+    let input = page.read_with(cx, |p, _| p.plugin_input_for_test(id, "label")).expect("a text box");
+    cx.update(|window, cx| window.focus(&input.focus_handle(cx)));
+    cx.simulate_input("hello");
+    assert_eq!(started(cx), config(&[("label", ""), ("mode", "words"), ("show_lines", "true")]), "not on every key");
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    wait_until(cx, |cx| started(cx) == config(&[("label", "hello"), ("mode", "words"), ("show_lines", "true")]));
+    assert!(!store.read_with(cx, |s, _| s.commands().is_empty()), "still running after restarts");
+    assert_eq!(store.read_with(cx, |s, _| s.commands().len()), 1, "the restart replaced the old instance");
+}
+
+#[gpui::test]
 fn saving_can_trim_whitespace_and_add_a_final_newline(cx: &mut TestAppContext) {
     init(cx);
     cx.update(|cx| {

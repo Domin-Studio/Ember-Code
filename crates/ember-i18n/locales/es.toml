@@ -259,6 +259,7 @@
 "settings.section.files" = "Archivos"
 "settings.section.terminal" = "Terminal"
 "settings.section.update" = "Actualizaciones"
+"settings.section.plugins" = "Complementos"
 "settings.channel.stable" = "Estable"
 "settings.channel.preview" = "Vista previa (incluye preversiones)"
 "settings.channel.none" = "Ninguno (sin comprobar actualizaciones)"

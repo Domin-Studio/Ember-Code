@@ -35,6 +35,28 @@ New in 0.2, the `integrations` interface:
 | `run-command(id)` | when the user picks one of its commands in the palette |
 | `active-file-changed(path)` | when the active editor changes |
 
+## Settings
+A plugin declares its settings in `plugin.toml`. They appear in **Settings → Plugins → <plugin name>**
+with a switch, text box or drop-down, and are saved under `[plugins."<plugin id>"]` in the user's
+settings.toml. When a value changes the plugin is restarted, so `get-config` returns the new value.
+
+```toml
+[[settings]]
+key = "client_id"            # lowercase letters, digits and _
+type = "string"              # "boolean", "string" or "choice"
+title = "Application ID"     # up to 60 characters
+description = "From the Discord Developer Portal."   # optional, up to 300
+default = ""                 # optional; must match the type
+
+[[settings]]
+key = "mode"
+type = "choice"
+title = "Mode"
+options = ["fast", "thorough"]   # required for choice; the default is the first option
+```
+
+`get-config` returns the user's value, or the declared default. At most 32 settings.
+
 ## Write a plugin (Rust)
 The `ember-plugin` tool (in this repository: `cargo install --path crates/ember-plugin-cli`) does the steps:
 

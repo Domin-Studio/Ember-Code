@@ -259,6 +259,7 @@
 "settings.section.files" = "文件"
 "settings.section.terminal" = "终端"
 "settings.section.update" = "更新"
+"settings.section.plugins" = "插件"
 "settings.channel.stable" = "稳定版"
 "settings.channel.preview" = "预览版（包括预发布版本）"
 "settings.channel.none" = "无（不检查更新）"

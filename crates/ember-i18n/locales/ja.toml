@@ -259,6 +259,7 @@
 "settings.section.files" = "ファイル"
 "settings.section.terminal" = "ターミナル"
 "settings.section.update" = "更新"
+"settings.section.plugins" = "プラグイン"
 "settings.channel.stable" = "安定版"
 "settings.channel.preview" = "プレビュー (プレリリースを含む)"
 "settings.channel.none" = "なし (更新を確認しない)"
