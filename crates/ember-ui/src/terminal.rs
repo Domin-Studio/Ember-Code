@@ -19,7 +19,7 @@ use std::path::PathBuf;
 
 const PADDING: f32 = 6.;
 
-gpui::actions!(terminal, [FindInTerminal]);
+gpui::actions!(terminal, [SplitTerminal, FocusNextPane, FocusPreviousPane, FindInTerminal]);
 
 /// Keys the shell needs that are global shortcuts elsewhere: inside a
 /// terminal they go to the program (Ctrl+W deletes a word, Ctrl+B moves
@@ -27,6 +27,12 @@ gpui::actions!(terminal, [FindInTerminal]);
 /// Ctrl+F searches the terminal's output, as in VS Code.
 pub fn bind_keys(cx: &mut App) {
     let t = Some("Terminal");
+    // As in VS Code: Ctrl+Shift+5 splits, Alt+←/→ moves between panes.
+    cx.bind_keys([
+        KeyBinding::new("ctrl-shift-5", SplitTerminal, t),
+        KeyBinding::new("alt-right", FocusNextPane, t),
+        KeyBinding::new("alt-left", FocusPreviousPane, t),
+    ]);
     cx.bind_keys(
         ["ctrl-w", "ctrl-b", "ctrl-n", "ctrl-o", "ctrl-h", "ctrl-k", "f3", "shift-f3"]
             .into_iter()
@@ -975,8 +981,17 @@ pub enum TerminalPanelEvent {
     OpenFile(PathBuf, Option<usize>, Option<usize>),
 }
 
+/// One terminal in the panel. Terminals with the same `tab` are panes shown
+/// side by side under one tab, and sit next to each other in the list.
+struct Pane {
+    view: Entity<TerminalView>,
+    tab: usize,
+    _sub: Subscription,
+}
+
 pub struct TerminalPanel {
-    terminals: Vec<(Entity<TerminalView>, Subscription)>,
+    terminals: Vec<Pane>,
+    /// The focused terminal (an index into `terminals`).
     active: usize,
     cwd: Option<PathBuf>,
     profiles: Vec<Profile>,
@@ -1040,6 +1055,11 @@ impl TerminalPanel {
     }
 
     #[cfg(test)]
+    pub(crate) fn view_for_test(&self, ix: usize) -> Entity<TerminalView> {
+        self.terminals[ix].view.clone()
+    }
+
+    #[cfg(test)]
     pub(crate) fn find_bar_for_test(&self) -> Option<Entity<FindBar>> {
         self.find.as_ref().filter(|_| self.find_visible).map(|(b, _)| b.clone())
     }
@@ -1053,7 +1073,67 @@ impl TerminalPanel {
     }
 
     pub fn active_view(&self) -> Option<Entity<TerminalView>> {
-        self.terminals.get(self.active).map(|(t, _)| t.clone())
+        self.terminals.get(self.active).map(|p| p.view.clone())
+    }
+
+    /// Index ranges of `terminals` that share a tab, in tab order.
+    fn tabs(&self) -> Vec<Range<usize>> {
+        let mut tabs: Vec<Range<usize>> = Vec::new();
+        for (i, pane) in self.terminals.iter().enumerate() {
+            match tabs.last_mut() {
+                Some(r) if self.terminals[r.start].tab == pane.tab => r.end = i + 1,
+                _ => tabs.push(i..i + 1),
+            }
+        }
+        tabs
+    }
+
+    /// The panes of the active terminal's tab.
+    fn active_tab(&self) -> Range<usize> {
+        self.tabs().into_iter().find(|r| r.contains(&self.active)).unwrap_or(0..0)
+    }
+
+    /// Focuses terminal `ix` (a pane or another tab).
+    pub(crate) fn activate(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if ix < self.terminals.len() {
+            self.active = ix;
+            self.retarget_find(cx);
+            self.focus_active(window, cx);
+            cx.notify();
+        }
+    }
+
+    /// Splits the active terminal: a new shell beside it in the same tab.
+    fn on_split(&mut self, _: &SplitTerminal, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.terminals.get(self.active).map(|p| p.tab) else { return };
+        self.open(None, Some(tab), window, cx);
+    }
+
+    fn on_focus_next_pane(&mut self, _: &FocusNextPane, window: &mut Window, cx: &mut Context<Self>) {
+        let tab = self.active_tab();
+        if tab.len() > 1 {
+            let next = if self.active + 1 < tab.end { self.active + 1 } else { tab.start };
+            self.activate(next, window, cx);
+        }
+    }
+
+    fn on_focus_previous_pane(&mut self, _: &FocusPreviousPane, window: &mut Window, cx: &mut Context<Self>) {
+        let tab = self.active_tab();
+        if tab.len() > 1 {
+            let prev = if self.active > tab.start { self.active - 1 } else { tab.end - 1 };
+            self.activate(prev, window, cx);
+        }
+    }
+
+    /// The tabs and their panes (titles), and which terminal has focus (tests only).
+    #[cfg(test)]
+    pub(crate) fn layout_for_test(&self, cx: &App) -> (Vec<Vec<String>>, usize) {
+        let tabs = self
+            .tabs()
+            .into_iter()
+            .map(|r| self.terminals[r].iter().map(|p| p.view.read(cx).title().to_string()).collect())
+            .collect();
+        (tabs, self.active)
     }
 
     /// Opens a new terminal with the default shell and runs `command` in it.
@@ -1072,13 +1152,19 @@ impl TerminalPanel {
         let before = self.terminals.len();
         self.new_terminal(Some(profile), window, cx);
         if self.terminals.len() > before
-            && let Some((view, _)) = self.terminals.last()
+            && let Some(view) = self.active_view()
         {
             view.update(cx, |v, _| v.keep_open_on_exit = true);
         }
     }
 
     pub fn new_terminal(&mut self, profile: Option<Profile>, window: &mut Window, cx: &mut Context<Self>) {
+        self.open(profile, None, window, cx);
+    }
+
+    /// Starts a terminal in a new tab, or as a pane of tab `split` (right of
+    /// the active pane).
+    fn open(&mut self, profile: Option<Profile>, split: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         self.profile_menu = None;
         let profile =
             profile.or_else(|| ember_terminal::resolve_profile(&cx.settings().terminal.shell, &self.profiles));
@@ -1109,16 +1195,31 @@ impl TerminalPanel {
             }
         });
         window.focus(&view.focus_handle(cx));
-        self.terminals.push((view, sub));
-        self.active = self.terminals.len() - 1;
+        let (ix, tab) = match split {
+            Some(tab) => (self.active + 1, tab),
+            None => (self.terminals.len(), self.terminals.iter().map(|p| p.tab + 1).max().unwrap_or(0)),
+        };
+        self.terminals.insert(ix, Pane { view, tab, _sub: sub });
+        self.active = ix;
         self.retarget_find(cx);
         cx.notify();
     }
 
     fn remove(&mut self, view: &Entity<TerminalView>, cx: &mut Context<Self>) {
-        if let Some(ix) = self.terminals.iter().position(|(t, _)| t == view) {
+        if let Some(ix) = self.terminals.iter().position(|p| p.view == *view) {
             // Dropping the view stops its shell; dropping the subscription detaches it.
-            drop(self.terminals.remove(ix));
+            let tab = self.terminals.remove(ix).tab;
+            let same_tab = |i: usize| self.terminals.get(i).is_some_and(|p| p.tab == tab);
+            if self.active == ix {
+                // Focus stays in the tab: the pane to the left, else the one to the right.
+                if ix > 0 && same_tab(ix - 1) {
+                    self.active = ix - 1;
+                } else if !same_tab(ix) {
+                    self.active = ix.saturating_sub(1);
+                }
+            } else if self.active > ix {
+                self.active -= 1;
+            }
             self.active = self.active.min(self.terminals.len().saturating_sub(1));
             self.retarget_find(cx);
             if self.terminals.is_empty() {
@@ -1157,6 +1258,9 @@ impl Render for TerminalPanel {
         };
         let find_bar = self.find.as_ref().filter(|_| self.find_visible).map(|(b, _)| b.clone());
         div()
+            .on_action(cx.listener(Self::on_split))
+            .on_action(cx.listener(Self::on_focus_next_pane))
+            .on_action(cx.listener(Self::on_focus_previous_pane))
             .on_action(cx.listener(Self::on_find))
             .flex()
             .flex_col()
@@ -1172,11 +1276,15 @@ impl Render for TerminalPanel {
                     .text_xs()
                     .border_b_1()
                     .border_color(c(ui.border))
-                    .child(div().flex().items_center().gap_1().children(self.terminals.iter().enumerate().map(
-                        |(ix, (t, _))| {
-                            let active = ix == self.active;
+                    .child(div().flex().items_center().gap_1().children(self.tabs().into_iter().enumerate().map(
+                        |(k, r)| {
+                            let active = r.contains(&self.active);
+                            // The focused pane's title (or the first pane's), and the pane count.
+                            let ix = if active { self.active } else { r.start };
+                            let title = self.terminals[ix].view.read(cx).title().to_string();
+                            let title = if r.len() > 1 { format!("{title} ({})", r.len()) } else { title };
                             div()
-                                .id(("term-tab", ix))
+                                .id(("term-tab", k))
                                 .px_2()
                                 .h(px(22.))
                                 .flex()
@@ -1185,7 +1293,7 @@ impl Render for TerminalPanel {
                                 .cursor_pointer()
                                 .when(active, |d| d.bg(c(ui.list_selected)).text_color(c(ui.text)))
                                 .when(!active, |d| d.text_color(c(ui.text_muted)).hover(|s| s.bg(c(ui.hover))))
-                                .child(SharedString::from(t.read(cx).title().to_string()))
+                                .child(SharedString::from(title))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.active = ix;
                                     this.retarget_find(cx);
@@ -1220,6 +1328,14 @@ impl Render for TerminalPanel {
                                     ),
                             )
                             .child(
+                                icon_button("term-split")
+                                    .child(svg().path("icons/split.svg").size(px(13.)).text_color(c(ui.text_muted)))
+                                    .tooltip(crate::ui_kit::tooltip(t("terminal.split"), Some("ctrl-shift-5")))
+                                    .on_click(
+                                        cx.listener(|this, _, window, cx| this.on_split(&SplitTerminal, window, cx)),
+                                    ),
+                            )
+                            .child(
                                 icon_button("term-kill")
                                     .child(svg().path("icons/close.svg").size(px(12.)).text_color(c(ui.text_muted)))
                                     .on_click(cx.listener(|this, _, _, cx| this.kill_active(cx))),
@@ -1229,9 +1345,31 @@ impl Render for TerminalPanel {
             .child(
                 div()
                     .relative()
+                    .flex()
                     .flex_1()
                     .min_h_0()
-                    .children(self.active_view())
+                    .child({
+                        // The panes of the active tab, side by side.
+                        let tab = self.active_tab();
+                        let first = tab.start;
+                        div().flex().flex_1().min_w_0().h_full().children(tab.map(|ix| {
+                            div()
+                                .id(("term-pane", ix))
+                                .debug_selector(move || format!("term-pane-{ix}"))
+                                .flex_1()
+                                .min_w_0()
+                                .h_full()
+                                .when(ix > first, |d| d.border_l_1().border_color(c(ui.border)))
+                                .capture_any_mouse_down(cx.listener(move |this, _, _, cx| {
+                                    if this.active != ix {
+                                        this.active = ix;
+                                        this.retarget_find(cx);
+                                        cx.notify();
+                                    }
+                                }))
+                                .child(self.terminals[ix].view.clone())
+                        }))
+                    })
                     .when_some(find_bar, |d, bar| d.child(div().absolute().top(px(6.)).right(px(18.)).child(bar))),
             )
             .when_some(self.profile_menu, |d, pos| {

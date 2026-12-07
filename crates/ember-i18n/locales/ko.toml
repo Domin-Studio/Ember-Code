@@ -146,6 +146,7 @@
 "palette.no_match" = "일치하는 결과 없음"
 "palette.automatic" = "자동 (시스템 언어)"
 
+"terminal.split" = "터미널 분할"
 "terminal.no_shell" = "이 시스템에서 셸을 찾을 수 없습니다."
 "terminal.couldnt_start" = "{name}을(를) 시작할 수 없습니다: {error}"
 "terminal.exited" = "프로그램이 종료되었습니다. 닫으려면 Enter 키를 누르세요."

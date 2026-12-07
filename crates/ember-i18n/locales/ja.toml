@@ -146,6 +146,7 @@
 "palette.no_match" = "一致する結果はありません"
 "palette.automatic" = "自動 (システムの言語)"
 
+"terminal.split" = "ターミナルの分割"
 "terminal.no_shell" = "このシステムにはシェルが見つかりません。"
 "terminal.couldnt_start" = "{name} を起動できませんでした: {error}"
 "terminal.exited" = "プログラムが終了しました。Enter キーで閉じます。"

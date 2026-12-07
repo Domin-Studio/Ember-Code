@@ -107,6 +107,8 @@ In regular-expression mode the replacement can use `$1`, `${name}`, `$0`, `\n` a
 | Show / hide the terminal | ``Ctrl+` `` |
 | Run a task | `Ctrl+Shift+B` (see *Tasks* in getting-started) |
 | New terminal (default shell) | ``Ctrl+Shift+` ``; pick another shell from the ⌄ menu in the panel |
+| Split the terminal (a new shell beside it, in the same tab) | `Ctrl+Shift+5`, or the split button in the panel |
+| Move between split panes | `Alt+Left` / `Alt+Right` |
 | Copy / paste | `Ctrl+Shift+C` / `Ctrl+Shift+V` or `Ctrl+V`; `Ctrl+C` copies if text is selected, otherwise interrupts |
 | Right-click | copy the selection, or paste if nothing is selected |
 | Mouse in full-screen programs (vim, htop, less, tmux…) | Clicks, drags and the wheel go to programs that ask for the mouse; hold `Shift` to select text instead |
