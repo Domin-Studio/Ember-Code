@@ -57,7 +57,7 @@ Each milestone ships as reviewed pull requests. Nothing is called "supported" un
 - ✅ Debugger: conditional breakpoints, hit counts and logpoints
 - ⏳ Debugger: exception breakpoints, multi-thread UI, breakpoints following edits, run-in-terminal
 - ✅ Task runner (tasks.toml, Cargo, npm/pnpm/yarn scripts; runs in a terminal tab)
-- ⏳ Tasks: problem matchers (errors from task output into the Problems list), background tasks
+- ✅ Tasks: problem matchers (errors from task output into the Problems list), background tasks
 
 ## Phase 4 — Plugin ecosystem
 - ✅ WIT API `ember:plugin@0.1`, Wasmtime plugin host (no WASI, permission-checked host calls, memory cap, per-call fuel), permission prompt with remembered approvals, palette commands, status-bar text, install from folder, example plugin

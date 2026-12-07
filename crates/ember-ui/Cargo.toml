@@ -33,6 +33,7 @@ toml.workspace = true
 serde.workspace = true
 futures = { version = "0.3", default-features = false, features = ["std"] }
 serde_json = "1.0.155"
+regex = "1"
 
 [lints]
 workspace = true

@@ -55,4 +55,30 @@ terminal tab, with your usual shell and `PATH`. *Tasks: Rerun Last Task* repeats
 [[task]]
 name = "Serve docs"
 command = "mdbook serve docs"
+
+[[task]]
+name = "Build"
+command = "make"
+problem_matcher = "$gcc"
+
+# Your own pattern: the numbers are the regular expression's groups.
+[[task]]
+name = "Lint"
+command = "mylint src"
+problem_matcher = { regexp = '^(.+):(\d+):(\d+) (error|warning) (.*)$', file = 1, line = 2, column = 3, severity = 4, message = 5, owner = "mylint" }
+
+# A task that keeps running: problems come from its last finished run.
+[[task]]
+name = "Watch"
+command = "node build.js --watch"
+problem_matcher = "$gcc"
+background = { begins = "build started", ends = "build finished" }
 ```
+
+**Problems from task output.** A task with a `problem_matcher` has its output read as it runs: errors and
+warnings it prints go to the **Problems** list (`Ctrl+Shift+M`) and are underlined in the files they point at.
+Running the task again replaces them. Built-in matchers: `$rustc` (also Clippy), `$tsc`, `$tsc-watch`,
+`$gcc` (also Clang), `$go`, `$eslint-stylish`, `$eslint-compact`. Cargo tasks use `$rustc` on their own, and
+`package.json` scripts that run `tsc` or `eslint` get the matching one (`tsc --watch` / `-w` as a background
+task). In a pattern, `column`, `severity` (`error`, `warning`, `info`) and `code` are optional;
+`default_severity` sets the severity when there's no such group. Relative paths are relative to the folder.

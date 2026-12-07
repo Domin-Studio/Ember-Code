@@ -19,6 +19,7 @@ mod marketplace;
 mod outline;
 mod palette;
 mod plugins;
+mod problem_matchers;
 mod problems;
 mod search;
 mod settings_page;
@@ -137,16 +138,16 @@ pub fn run(paths: Vec<PathBuf>) {
                 });
             })
             .ok();
-        // Debug builds only: `EMBER_DEV_OPEN=terminal,term-split,replace,diff,commit,split,split-down,settings,extensions,keys,debug,problems` opens panels at startup, so
+        // Debug builds only: `EMBER_DEV_OPEN=terminal,term-split,replace,diff,commit,split,split-down,settings,extensions,keys,debug,problems,task=NAME` opens panels at startup, so
         // the UI can be checked with screenshots without sending keystrokes.
         #[cfg(debug_assertions)]
         if let Ok(what) = std::env::var("EMBER_DEV_OPEN") {
             window
-                .update(cx, |_, window, cx| {
+                .update(cx, |ws, window, cx| {
                     for w in what.split(',').map(str::trim) {
                         match w {
                             "terminal" => window.dispatch_action(Box::new(actions::ToggleTerminal), cx),
-                            "problems" => window.dispatch_action(Box::new(actions::ToggleProblems), cx),
+                            "problems" => ws.on_toggle_problems(&actions::ToggleProblems, window, cx),
                             // Opens the terminal, then splits it once the shell is up.
                             "term-split" => {
                                 window.dispatch_action(Box::new(actions::ToggleTerminal), cx);
@@ -223,6 +224,8 @@ Both sides scroll together.
                                     })
                                     .detach()
                             }
+                            // `task=NAME`: runs the folder's task of that name.
+                            w if w.starts_with("task=") => ws.run_task_named(&w["task=".len()..], window, cx),
                             _ => {}
                         }
                     }

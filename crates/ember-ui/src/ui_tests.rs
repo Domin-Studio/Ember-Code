@@ -2105,6 +2105,94 @@ fn dragging_a_file_onto_a_folder_moves_it(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn task_output_problems_go_to_the_problems_list_and_editors(cx: &mut TestAppContext) {
+    init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    std::fs::create_dir_all(root.join(".ember")).unwrap();
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(
+        root.join(".ember/tasks.toml"),
+        "[[task]]\nname = \"Build\"\ncommand = \"echo build\"\nproblem_matcher = \"$rustc\"\n",
+    )
+    .unwrap();
+    let main = root.join("src").join("main.rs");
+    std::fs::write(&main, "fn main() {\n    let total = 1;\n}\n").unwrap();
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_folder(root.clone(), window, cx)));
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(main.clone(), window, cx)));
+    cx.run_until_parked();
+    let editor = ws.read_with(cx, |ws, _| ws.active_editor_for_test().unwrap());
+    let run_build = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| window.focus(&ws.focus_handle(cx)));
+        cx.simulate_keystrokes("ctrl-shift-b");
+        cx.simulate_input("Build");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let panel = ws.read_with(cx, |ws, _| ws.terminal_for_test()).expect("terminal shown");
+        panel.read_with(cx, |p, _| p.active_view()).expect("the task's terminal")
+    };
+    // What the compiler prints arrives in the task's terminal; once it pauses, it is searched.
+    let print = |view: &Entity<crate::terminal::TerminalView>, text: &str, cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                v.feed_for_test(text.replace('\n', "\r\n").as_bytes());
+                v.output_changed(cx);
+            })
+        });
+        cx.executor().advance_clock(std::time::Duration::from_millis(400));
+        cx.run_until_parked();
+    };
+    let problems = |cx: &mut VisualTestContext| {
+        ws.read_with(cx, |ws, cx| ws.lsp_for_test().read(cx).problems())
+            .iter()
+            .flat_map(|f| f.items.iter().map(|p| (f.path.clone(), p.message.clone())).collect::<Vec<_>>())
+            .collect::<Vec<_>>()
+    };
+
+    let first = run_build(cx);
+    print(
+        &first,
+        "   Compiling demo v0.1.0\nwarning: unused variable: `total`\n --> src/main.rs:2:9\n  |\n\nerror[E0425]: cannot find value `x` in this scope\n --> src/lib.rs:4:5\n",
+        cx,
+    );
+    assert_eq!(
+        problems(cx),
+        [
+            (root.join("src").join("lib.rs"), "cannot find value `x` in this scope (rustc: E0425)".to_string()),
+            (main.clone(), "unused variable: `total` (rustc)".to_string()),
+        ]
+    );
+    // The open file shows the warning under the word it is about.
+    let marks = editor.read_with(cx, |e, _| e.diagnostics_for_test().to_vec());
+    assert_eq!(marks.len(), 1);
+    assert_eq!((marks[0].range.clone(), marks[0].severity), (20..25, crate::editor::Severity::Warning));
+    // Ctrl+Shift+M swaps the task's terminal for the list (and Ctrl+` back).
+    cx.simulate_keystrokes("ctrl-shift-m");
+    assert!(ws.read_with(cx, |ws, _| ws.terminal_for_test()).is_none());
+    let list = ws.read_with(cx, |ws, _| ws.problems_for_test()).expect("the list is shown");
+    assert_eq!(list.read_with(cx, |p, _| p.rows_for_test()).len(), 4);
+    cx.update(|window, cx| window.focus(&ws.focus_handle(cx)));
+    cx.simulate_keystrokes("ctrl-`");
+    assert!(ws.read_with(cx, |ws, _| ws.problems_for_test()).is_none());
+    assert!(ws.read_with(cx, |ws, _| ws.terminal_for_test()).is_some());
+
+    // Running it again replaces them with what the new run prints; the old
+    // terminal is no longer searched.
+    let second = run_build(cx);
+    assert_ne!(first.entity_id(), second.entity_id());
+    print(&second, "   Compiling demo v0.1.0\n    Finished dev profile\n", cx);
+    assert!(problems(cx).is_empty(), "{:?}", problems(cx));
+    assert!(editor.read_with(cx, |e, _| e.diagnostics_for_test().is_empty()));
+    print(&first, "error: stale\n --> src/main.rs:1:1\n", cx);
+    assert!(problems(cx).is_empty(), "the first run's terminal is not searched any more");
+    for _ in 0..2 {
+        let panel = ws.read_with(cx, |ws, _| ws.terminal_for_test()).unwrap();
+        cx.update(|_, cx| panel.update(cx, |p, cx| p.kill_active(cx)));
+    }
+}
+
+#[gpui::test]
 fn run_task_types_the_command_into_a_new_terminal(cx: &mut TestAppContext) {
     init(cx);
     let dir = tempfile::tempdir().unwrap();
