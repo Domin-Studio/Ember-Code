@@ -27,6 +27,7 @@ inline_blame = true        # author, date and commit of the cursor's line, after
 word_wrap = false          # soft-wrap long lines at the window edge (Alt+Z); files over 4 MB never wrap
 
 [workbench]
+icon_theme = ""            # a plugin's file icon theme (its id, e.g. "ember.ember-icons"); empty = built-in
 language = "auto"          # follows the Windows/macOS/Linux display language; or "en", "pl", "de", "fr", "es", "it", "pt-BR", "nl", "cs", "uk", "ru", "tr", "ja", "ko", "zh-CN"
 theme = "Ember Dark"       # "Ember Light", "Ember Midnight"
 ui_font_size = 13

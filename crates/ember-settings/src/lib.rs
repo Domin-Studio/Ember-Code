@@ -72,6 +72,8 @@ pub struct WorkbenchSettings {
     pub ui_font_size: f32,
     pub sidebar_visible: bool,
     pub sidebar_width: f32,
+    /// A plugin's file icon theme (its plugin id); empty for the built-in icons.
+    pub icon_theme: String,
 }
 
 impl Default for WorkbenchSettings {
@@ -82,6 +84,7 @@ impl Default for WorkbenchSettings {
             ui_font_size: 13.0,
             sidebar_visible: true,
             sidebar_width: 260.0,
+            icon_theme: String::new(),
         }
     }
 }

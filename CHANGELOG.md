@@ -4,6 +4,10 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 ### Added
+- File icon themes from plugins (`[icon_theme]`): full-colour icons by extension, file name and folder
+  name (open and closed), chosen in **Settings → Workbench → File icon theme**. Used in the explorer,
+  tabs, search, Source Control and breadcrumbs. Installing a plugin from a folder now packs it like a
+  package, including icon files and code-less plugins.
 - Plugins can bring language servers and formatters (`[[language_servers]]`, `[[formatters]]` in
   `plugin.toml`, gated by `process:<program>` permissions), with no code needed. A language can now have
   several servers (a linter such as ESLint next to TypeScript). Problems are merged and code actions come from all of them.

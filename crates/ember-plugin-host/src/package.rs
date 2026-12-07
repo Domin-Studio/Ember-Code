@@ -12,7 +12,8 @@ use std::path::{Path, PathBuf};
 
 /// Packages bigger than this (packed or unpacked) are refused.
 pub const MAX_PACKAGE_BYTES: u64 = 64 << 20;
-const MAX_FILES: usize = 64;
+/// Enough for an icon theme.
+const MAX_FILES: usize = 1024;
 /// Files other than the manifest and entry that go into a package if present.
 const EXTRAS: &[&str] = &["README.md", "LICENSE", "LICENSE-MIT", "LICENSE-APACHE", "CHANGELOG.md", "icon.png"];
 
@@ -30,6 +31,9 @@ pub fn pack(dir: &Path) -> Result<(Manifest, Vec<u8>)> {
     // Plugins that only bring language servers or formatters have no entry.
     let mut names = vec!["plugin.toml".to_string()];
     names.extend(manifest.entry.clone());
+    if let Some(theme) = &manifest.icon_theme {
+        names.extend(theme.files().into_iter().map(str::to_string));
+    }
     names.extend(EXTRAS.iter().filter(|n| dir.join(n).is_file()).map(|n| n.to_string()));
     let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
     let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);

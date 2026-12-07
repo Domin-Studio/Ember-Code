@@ -152,6 +152,72 @@ pub struct FormatterSpec {
     pub install: String,
 }
 
+/// File and folder icons (`[icon_theme]`): SVG or PNG files in the package.
+/// Users pick the theme in Settings -> Workbench -> File icon theme.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IconThemeSpec {
+    pub name: String,
+    /// Files that match nothing else.
+    #[serde(default)]
+    pub file: Option<String>,
+    #[serde(default)]
+    pub folder: Option<String>,
+    #[serde(default)]
+    pub folder_open: Option<String>,
+    /// By extension without the dot; compound ones such as `d.ts` win over `ts`.
+    #[serde(default)]
+    pub extensions: std::collections::BTreeMap<String, String>,
+    /// By exact file name (case-insensitive), e.g. `package.json`.
+    #[serde(default)]
+    pub file_names: std::collections::BTreeMap<String, String>,
+    /// By folder name (case-insensitive), e.g. `src`.
+    #[serde(default)]
+    pub folder_names: std::collections::BTreeMap<String, String>,
+    /// The same folders when expanded (falls back to `folder_names`).
+    #[serde(default)]
+    pub folder_names_open: std::collections::BTreeMap<String, String>,
+}
+
+/// At most this many icon mappings per theme.
+const MAX_ICON_MAPPINGS: usize = 4000;
+
+impl IconThemeSpec {
+    /// Every icon file the theme uses (relative to the plugin folder).
+    pub fn files(&self) -> std::collections::BTreeSet<&str> {
+        [&self.file, &self.folder, &self.folder_open]
+            .into_iter()
+            .flatten()
+            .map(String::as_str)
+            .chain(self.extensions.values().map(String::as_str))
+            .chain(self.file_names.values().map(String::as_str))
+            .chain(self.folder_names.values().map(String::as_str))
+            .chain(self.folder_names_open.values().map(String::as_str))
+            .collect()
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        if self.name.trim().is_empty() || self.name.chars().count() > 60 {
+            return Err("icon_theme: name must be 1-60 characters".into());
+        }
+        let mappings =
+            self.extensions.len() + self.file_names.len() + self.folder_names.len() + self.folder_names_open.len();
+        if mappings > MAX_ICON_MAPPINGS {
+            return Err(format!("icon_theme: more than {MAX_ICON_MAPPINGS} mappings"));
+        }
+        for f in self.files() {
+            let safe = !f.contains("..")
+                && !f.starts_with(['/', '\\'])
+                && !f.contains(':')
+                && (f.ends_with(".svg") || f.ends_with(".png"));
+            if !safe {
+                return Err(format!("icon_theme: \"{f}\" must be a relative .svg or .png path in the plugin"));
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct Manifest {
     pub manifest_version: u32,
@@ -172,6 +238,8 @@ pub struct Manifest {
     pub language_servers: Vec<LanguageServerSpec>,
     #[serde(default)]
     pub formatters: Vec<FormatterSpec>,
+    #[serde(default)]
+    pub icon_theme: Option<IconThemeSpec>,
 }
 
 impl Manifest {
@@ -221,6 +289,9 @@ impl Manifest {
             if self.settings[..i].iter().any(|o| o.key == s.key) {
                 return Err(format!("setting {} is declared twice", s.key));
             }
+        }
+        if let Some(theme) = &self.icon_theme {
+            theme.validate()?;
         }
         // Every program a plugin brings must be a bare name it asked to run.
         let programs = self
@@ -300,6 +371,18 @@ categories = ["other"]
 ember = ">=0.1.0"
 plugin_api = "0.1"
 "#;
+
+    #[test]
+    fn icon_themes_use_files_inside_the_plugin() {
+        let theme = "[icon_theme]\nname = \"Icons\"\nfile = \"icons/file.svg\"\n[icon_theme.extensions]\nrs = \"icons/rust.svg\"\n\"d.ts\" = \"icons/dts.png\"\n";
+        let m = Manifest::parse(&format!("{GOOD}\n{theme}")).unwrap();
+        let files: Vec<&str> = m.icon_theme.as_ref().unwrap().files().into_iter().collect();
+        assert_eq!(files, ["icons/dts.png", "icons/file.svg", "icons/rust.svg"]);
+        for bad in ["../x.svg", "/etc/x.svg", "C:/x.svg", "icons/x.exe"] {
+            let t = format!("[icon_theme]\nname = \"I\"\nfile = \"{bad}\"\n");
+            assert!(Manifest::parse(&format!("{GOOD}\n{t}")).unwrap_err().contains("relative"), "{bad}");
+        }
+    }
 
     #[test]
     fn programs_need_a_process_permission() {

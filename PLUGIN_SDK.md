@@ -89,6 +89,33 @@ together, and code actions are offered from all of them. A plugin's formatter ta
 *Format Document* (and format on save) for its languages. A formatter that runs longer than 10 seconds
 is stopped, and the file is still saved.
 
+## File icon themes
+A plugin can bring file and folder icons (SVG or PNG files in the plugin, drawn in full colour).
+Users pick a theme in **Settings → Workbench → File icon theme**.
+
+```toml
+[icon_theme]
+name = "My Icons"
+file = "icons/file.svg"            # files that match nothing else
+folder = "icons/folder.svg"
+folder_open = "icons/folder-open.svg"
+
+[icon_theme.extensions]            # without the dot; the longest match wins ("d.ts" before "ts")
+ts = "icons/typescript.svg"
+"d.ts" = "icons/typescript-def.svg"
+
+[icon_theme.file_names]            # case-insensitive
+"package.json" = "icons/package.json.svg"
+
+[icon_theme.folder_names]
+src = "icons/folder-src.svg"
+
+[icon_theme.folder_names_open]     # optional; falls back to folder_names
+src = "icons/folder-src-open.svg"
+```
+
+Icon files are packed with the plugin. Paths must be relative `.svg` or `.png` files inside it.
+
 ## Write a plugin (Rust)
 The `ember-plugin` tool (in this repository: `cargo install --path crates/ember-plugin-cli`) does the steps:
 

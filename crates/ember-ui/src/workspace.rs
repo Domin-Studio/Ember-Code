@@ -233,6 +233,7 @@ impl Workspace {
             PluginEvent::ContributionsChanged => {
                 let (servers, formatters) = this.plugins.read(cx).contributions();
                 this.lsp.update(cx, |l, cx| l.set_plugin_contributions(servers, formatters, cx));
+                this.apply_icon_theme(cx);
             }
             PluginEvent::OpenTerminal { title, program, args } => {
                 this.open_plugin_terminal(&title.clone(), &program.clone(), &args.clone(), window, cx)
@@ -378,6 +379,14 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Uses the icon theme the settings pick, if its plugin is installed and enabled.
+    fn apply_icon_theme(&mut self, cx: &mut Context<Self>) {
+        let id = cx.settings().workbench.icon_theme.clone();
+        let theme = if id.is_empty() { None } else { self.plugins.read(cx).icon_theme(&id) };
+        crate::ui_kit::set_icon_theme(theme);
+        cx.refresh_windows();
+    }
+
     /// Re-resolves user + workspace settings and surfaces any errors.
     fn reload_settings(&mut self, workspace: Option<&Path>, cx: &mut Context<Self>) {
         let (settings, errors) = crate::load_settings(workspace);
@@ -385,6 +394,7 @@ impl Workspace {
         cx.set_global(SettingsState(settings));
         cx.set_global(ThemeState(theme));
         self.plugins.update(cx, |p, cx| p.settings_changed(cx));
+        self.apply_icon_theme(cx);
         for e in errors {
             self.notify(e.to_string(), true, cx);
         }
@@ -1313,6 +1323,7 @@ impl Workspace {
                     let name = cx.settings().workbench.theme.clone();
                     cx.set_global(ThemeState(ember_theme::builtin_theme(&name)));
                 }
+                SettingsPageEvent::Changed("workbench", "icon_theme") => this.apply_icon_theme(cx),
                 SettingsPageEvent::Changed("workbench", "language") => {
                     let code = cx.settings().workbench.language.clone();
                     ember_i18n::set_language(&code);
