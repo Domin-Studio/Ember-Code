@@ -78,7 +78,7 @@ Each milestone ships as reviewed pull requests. Nothing is called "supported" un
 - ⏳ Benchmark suite vs VS Code: time-to-interactive, typing latency, large files, project search
 - ⏳ Large-workspace and large-file testing
 - ✅ VS Code settings import (`settings.json` → Ember settings, with a preview)
-- ⏳ VS Code keybinding import (needs user keybindings first)
+- ✅ VS Code keybinding import (`keybindings.json` → `keybindings.toml`, with a preview)
 - ⏳ VS Code extension compatibility study (Open VSX only)
 
 ## Phase 7 — Release preparation
