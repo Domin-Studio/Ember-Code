@@ -371,6 +371,8 @@ impl Client {
                 }),
                 workspace: Some(lsp_types::WorkspaceClientCapabilities {
                     apply_edit: Some(true),
+                    // Go to Symbol in Workspace.
+                    symbol: Some(lsp_types::WorkspaceSymbolClientCapabilities::default()),
                     // We answer workspace/configuration (with the server's settings, if any).
                     configuration: Some(true),
                     diagnostic: Some(lsp_types::DiagnosticWorkspaceClientCapabilities { refresh_support: Some(true) }),

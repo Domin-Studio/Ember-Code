@@ -52,12 +52,16 @@ static BY_EXTENSION: &[(&[&str], Language)] = &[
     (&["ps1", "psm1"], lang("powershell", "PowerShell", HASH)),
     (&["xml", "svg"], lang("xml", "XML", None)),
     (&["kt", "kts"], lang("kotlin", "Kotlin", SLASH)),
+    (&["dockerfile", "containerfile"], DOCKERFILE),
     (&["swift"], lang("swift", "Swift", SLASH)),
     (&["rb"], lang("ruby", "Ruby", HASH)),
 ];
 
+const DOCKERFILE: Language = lang("dockerfile", "Dockerfile", HASH);
+
 static BY_NAME: &[(&str, Language)] = &[
-    ("Dockerfile", lang("dockerfile", "Dockerfile", HASH)),
+    ("Dockerfile", DOCKERFILE),
+    ("Containerfile", DOCKERFILE),
     ("Makefile", lang("makefile", "Makefile", HASH)),
     ("CMakeLists.txt", lang("cmake", "CMake", HASH)),
     (".gitignore", lang("ignore", "Ignore", HASH)),
@@ -67,6 +71,10 @@ pub fn language_for_path(path: &Path) -> Language {
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
     if let Some((_, l)) = BY_NAME.iter().find(|(n, _)| *n == name) {
         return *l;
+    }
+    // `Dockerfile.dev`, `Containerfile.prod`, `app.dockerfile`
+    if name.starts_with("Dockerfile.") || name.starts_with("Containerfile.") {
+        return DOCKERFILE;
     }
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
     BY_EXTENSION.iter().find(|(exts, _)| exts.contains(&ext.as_str())).map(|(_, l)| *l).unwrap_or(PLAIN_TEXT)
@@ -81,6 +89,11 @@ mod tests {
         assert_eq!(language_for_path(Path::new("src/main.rs")).name, "Rust");
         assert_eq!(language_for_path(Path::new("App.TSX")).id, "typescriptreact");
         assert_eq!(language_for_path(Path::new("Dockerfile")).line_comment, Some("#"));
+        for name in ["Containerfile", "Dockerfile.dev", "web.dockerfile"] {
+            assert_eq!(language_for_path(Path::new(name)).id, "dockerfile", "{name}");
+        }
+        assert_eq!(language_for_path(Path::new("build.ps1")).id, "powershell");
+        assert_eq!(language_for_path(Path::new("App.kt")).id, "kotlin");
         assert_eq!(language_for_path(Path::new("notes")), PLAIN_TEXT);
     }
 }
