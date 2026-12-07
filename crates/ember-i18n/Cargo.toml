@@ -6,6 +6,10 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+# Tests: each thread has its own language (see `current`).
+per-thread = []
+
 [dependencies]
 toml.workspace = true
 sys-locale = "0.3.2"

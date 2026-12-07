@@ -1658,6 +1658,15 @@ fn plugins_ask_for_permission_then_add_commands_and_status(cx: &mut TestAppConte
     wait_until(cx, |cx| store.read_with(cx, |s, _| s.statuses()) == ["5 words"]);
 }
 
+/// Tests run side by side: one switching the language mustn't change another's
+/// text (a test once read "2 z 2" instead of "2 of 2").
+#[test]
+fn a_language_switch_stays_in_its_own_test() {
+    std::thread::spawn(|| assert_eq!(ember_i18n::set_language("pl"), "pl")).join().unwrap();
+    assert_eq!(ember_i18n::language(), "en");
+    assert_eq!(ember_i18n::t("cmd.toggle_terminal"), "View: Toggle Terminal");
+}
+
 #[gpui::test]
 fn display_language_switches_the_ui(cx: &mut TestAppContext) {
     init(cx);
@@ -1673,7 +1682,7 @@ fn display_language_switches_the_ui(cx: &mut TestAppContext) {
     assert!(labels.contains(&"Plik: Otwórz folder…"), "{labels:?}");
     let notices = ws.read_with(cx, |ws, _| ws.notices_for_test());
     assert!(notices.iter().any(|n| n == "Język interfejsu: Polski"), "{notices:?}");
-    // Back to English so other tests in this thread see English text.
+    // Back to English for the next test run on this thread.
     ember_i18n::set_language("en");
 }
 
