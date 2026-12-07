@@ -2775,3 +2775,59 @@ fn real_plugin_snippet_files_parse() {
     eprintln!("{checked} snippets parsed");
     assert!(checked > 0);
 }
+
+/// The Node.js plugin (built plugin.wasm) on a real project with node_modules. Needs
+/// EMBER_TEST_PLUGINS_REPO and EMBER_TEST_JS_DEMO (a package.json with a "prettier" devDependency, installed).
+#[gpui::test]
+#[ignore]
+fn real_nodejs_plugin_hover_and_definition(cx: &mut TestAppContext) {
+    let env = |k: &str| std::path::PathBuf::from(std::env::var(k).unwrap_or_else(|_| panic!("set {k}")));
+    let (repo, demo) = (env("EMBER_TEST_PLUGINS_REPO"), env("EMBER_TEST_JS_DEMO"));
+    init(cx);
+    let plugins = tempfile::tempdir().unwrap();
+    let dir = plugins.path().join("ember.nodejs");
+    std::fs::create_dir_all(dir.join("snippets")).unwrap();
+    for f in ["plugin.toml", "plugin.wasm", "snippets/node.json"] {
+        std::fs::copy(repo.join("plugins/nodejs").join(f), dir.join(f)).unwrap();
+    }
+    crate::workspace::TEST_PLUGINS_DIR.with(|d| *d.borrow_mut() = Some(plugins.path().to_path_buf()));
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    wait_until(cx, |cx| cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Allow");
+    let store = ws.read_with(cx, |ws, _| ws.plugins_for_test());
+    wait_until(cx, |cx| store.read_with(cx, |s, _| s.installed_plugins().iter().any(|(_, on)| *on)));
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_folder(demo.clone(), window, cx)));
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(demo.join("package.json"), window, cx)));
+    cx.run_until_parked();
+    let editor = ws.read_with(cx, |ws, _| ws.active_editor_for_test().unwrap());
+    let at = editor.read_with(cx, |e, _| e.state.buffer.text().find("prettier").unwrap() + 2);
+    cx.update(|_, cx| editor.update(cx, |_, cx| cx.emit(crate::editor::EditorEvent::Hover(at))));
+    wait_until(cx, |cx| {
+        editor.read_with(cx, |e, _| e.hover_text_for_test()).is_some_and(|t| t.contains("installed (wants"))
+    });
+    let hover = editor.read_with(cx, |e, _| e.hover_text_for_test().unwrap());
+    eprintln!("hover:\n{hover}");
+    assert!(hover.starts_with("prettier 3."), "{hover}");
+
+    // F12 opens the dependency's own package.json.
+    cx.update(|window, cx| window.focus(&editor.focus_handle(cx)));
+    cx.update(|_, cx| editor.update(cx, |e, cx| e.reveal_range(at..at, cx)));
+    cx.simulate_keystrokes("f12");
+    let target = demo.join("node_modules").join("prettier").join("package.json");
+    wait_until(cx, |cx| {
+        ws.read_with(cx, |ws, cx| ws.active_editor_for_test().and_then(|e| e.read(cx).path().map(|p| p.to_path_buf())))
+            == Some(target.clone())
+    });
+
+    // The plugin's snippets are offered in JavaScript files.
+    let js = demo.join("snippet-check.js");
+    std::fs::write(&js, "").unwrap();
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(js.clone(), window, cx)));
+    cx.run_until_parked();
+    let editor = ws.read_with(cx, |ws, _| ws.active_editor_for_test().unwrap());
+    cx.update(|window, cx| window.focus(&editor.focus_handle(cx)));
+    cx.simulate_input("expre");
+    let labels = editor.read_with(cx, |e, _| e.completion_labels_for_test());
+    std::fs::remove_file(&js).ok();
+    assert_eq!(labels, ["express"]);
+}

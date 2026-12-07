@@ -179,7 +179,8 @@ impl PluginStore {
         }
         let has_contributions = !installed.manifest.language_servers.is_empty()
             || !installed.manifest.formatters.is_empty()
-            || installed.manifest.icon_theme.is_some();
+            || installed.manifest.icon_theme.is_some()
+            || !installed.manifest.snippets.is_empty();
         let Some(host) = self.host() else { return };
         let config = config_for(&installed.manifest, cx);
         self.started_with.insert(installed.manifest.id.clone(), config.clone());
