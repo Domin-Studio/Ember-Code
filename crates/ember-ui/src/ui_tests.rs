@@ -647,6 +647,88 @@ fn terminal_opens_routes_keys_to_the_shell_and_hides(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn side_by_side_diff_aligns_both_sides_and_scrolls_them_together(cx: &mut TestAppContext) {
+    use gpui::{ScrollDelta, ScrollWheelEvent, point, px};
+    init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path())
+        .map(|p| {
+            let s = p.to_string_lossy().to_string();
+            std::path::PathBuf::from(s.strip_prefix(r"\\?\").unwrap_or(&s))
+        })
+        .unwrap();
+    git(&root, &["init", "-q", "-b", "main"]);
+    git(&root, &["config", "user.name", "Ember Test"]);
+    git(&root, &["config", "user.email", "test@example.invalid"]);
+    git(&root, &["config", "commit.gpgsign", "false"]);
+    git(&root, &["config", "core.autocrlf", "false"]);
+    let file = root.join("a.txt");
+    // 200 lines; line 3 is replaced by two lines and line 150 is removed.
+    let base: Vec<String> = (1..=200).map(|i| format!("line {i}")).collect();
+    std::fs::write(&file, base.join("\n") + "\n").unwrap();
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-q", "-m", "Lines"]);
+    let mut current = base.clone();
+    current.remove(149);
+    current.splice(2..3, ["new 3a".to_string(), "new 3b".to_string()]);
+    std::fs::write(&file, current.join("\n") + "\n").unwrap();
+
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    cx.update(|window, cx| window.focus(&ws.focus_handle(cx)));
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_folder(root.clone(), window, cx)));
+    cx.run_until_parked();
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_diff_side_by_side(file.clone(), window, cx)));
+    cx.run_until_parked();
+
+    // HEAD on the left, the working tree in a new column on the right.
+    let (groups, focused) = ws.read_with(cx, |ws, cx| ws.groups_for_test(cx));
+    assert_eq!((groups.len(), focused), (2, 1));
+    let left = ws.read_with(cx, |ws, _| ws.group_editor_for_test(0)).unwrap();
+    let right = ws.read_with(cx, |ws, _| ws.group_editor_for_test(1)).unwrap();
+    assert_eq!(left.read_with(cx, |e, _| e.title()), "a.txt (HEAD)");
+    assert_eq!(right.read_with(cx, |e, _| e.title()), "a.txt (working tree)");
+    use ember_git::RowKind::*;
+    let kinds =
+        |e: &Entity<Editor>, cx: &mut VisualTestContext| e.read_with(cx, |e, _| e.diff_kinds_for_test()).unwrap();
+    let (lk, rk) = (kinds(&left, cx), kinds(&right, cx));
+    assert_eq!(lk.len(), rk.len(), "both sides have the same rows");
+    assert_eq!(&lk[..5], &[Same, Same, Removed, Filler, Same]);
+    assert_eq!(&rk[..5], &[Same, Same, Added, Added, Same]);
+    let removed = lk.iter().rposition(|k| *k == Removed).unwrap();
+    assert_eq!(rk[removed], Filler, "a removed line faces a filler row");
+    assert!(text(&left, cx).starts_with("line 1\nline 2\nline 3\n\nline 4"));
+    assert!(text(&right, cx).starts_with("line 1\nline 2\nnew 3a\nnew 3b\nline 4"));
+
+    // Scrolling one side scrolls the other.
+    let scroll = |e: &Entity<Editor>, cx: &mut VisualTestContext| e.read_with(cx, |e, _| e.scrollbar_for_test().0);
+    let over = cx.debug_bounds("editor-group-0").unwrap().center();
+    cx.simulate_event(ScrollWheelEvent {
+        position: over,
+        delta: ScrollDelta::Pixels(point(px(0.), px(-600.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    let y = scroll(&left, cx);
+    assert!(y > 100., "{y}");
+    assert_eq!(scroll(&right, cx), y, "the right side followed");
+    let over = cx.debug_bounds("editor-group-1").unwrap().center();
+    cx.simulate_event(ScrollWheelEvent {
+        position: over,
+        delta: ScrollDelta::Pixels(point(px(0.), px(300.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    let y2 = scroll(&right, cx);
+    assert!(y2 < y, "{y2} {y}");
+    assert_eq!(scroll(&left, cx), y2, "and the left side follows back");
+
+    // Opening it again replaces both sides.
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_diff_side_by_side(file.clone(), window, cx)));
+    cx.run_until_parked();
+    assert_eq!(ws.read_with(cx, |ws, cx| ws.editor_paths_for_test(cx)).len(), 2);
+}
+
+#[gpui::test]
 fn full_screen_programs_get_mouse_clicks_drags_and_the_wheel(cx: &mut TestAppContext) {
     use gpui::{Modifiers, MouseButton, ScrollDelta, ScrollWheelEvent, point, px};
     init(cx);
