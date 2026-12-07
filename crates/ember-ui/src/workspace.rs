@@ -145,6 +145,9 @@ pub struct Workspace {
     group: usize,
     sidebar_visible: bool,
     palette: Option<(Entity<Palette>, Subscription)>,
+    /// The Outline section under the Explorer.
+    outline: Entity<crate::outline::OutlinePanel>,
+    _outline_events: Subscription,
     /// Bumped each time the palette opens, so its entrance animation replays.
     palette_seq: usize,
     /// Recently opened folders, newest first.
@@ -311,6 +314,13 @@ impl Workspace {
             LspEvent::ApplyEdit { edits, encoding } => this.apply_file_edits(edits.clone(), *encoding, window, cx),
         });
         let lsp_changed = cx.observe(&lsp, |_, _, cx| cx.notify());
+        let outline = cx.new(|cx| crate::outline::OutlinePanel::new(lsp.clone(), cx));
+        let outline_events =
+            cx.subscribe_in(&outline, window, |this, _, ev: &crate::outline::OutlineEvent, window, cx| match ev {
+                crate::outline::OutlineEvent::Reveal { path, range, encoding } => {
+                    this.open_file_lsp(path.clone(), *range, *encoding, window, cx);
+                }
+            });
         // Tests never touch the user's real plugins folder.
         #[cfg(not(test))]
         let plugins_dir = ember_settings::data_dir().map(|d| d.join("plugins"));
@@ -383,6 +393,8 @@ impl Workspace {
             group: 0,
             sidebar_visible: cx.settings().workbench.sidebar_visible,
             palette: None,
+            outline,
+            _outline_events: outline_events,
             palette_seq: 0,
             recent: load_recent(),
             rename_target: None,
@@ -882,7 +894,16 @@ impl Workspace {
                 }
                 EditorEvent::Error(msg) => this.notify(msg.clone(), true, cx),
                 EditorEvent::Rename(offset) => this.start_rename(editor.clone(), *offset, window, cx),
-                EditorEvent::CursorMoved(line) => this.request_blame(editor.clone(), *line, cx),
+                EditorEvent::CursorMoved(line) => {
+                    if this.outline.read(cx).editor_id() == Some(editor.entity_id()) {
+                        let line = *line;
+                        this.outline.update(cx, |o, cx| o.cursor_moved(line, cx));
+                    }
+                    this.request_blame(editor.clone(), *line, cx)
+                }
+                EditorEvent::Edited if this.outline.read(cx).editor_id() == Some(editor.entity_id()) => {
+                    this.outline.update(cx, |o, cx| o.edited(cx));
+                }
                 EditorEvent::ToggleBreakpoint(line) => {
                     if let Some(path) = editor.read(cx).path().map(Path::to_path_buf) {
                         let line = *line + 1;
@@ -1141,6 +1162,12 @@ impl Workspace {
     #[cfg(test)]
     pub(crate) fn plugins_for_test(&self) -> Entity<PluginStore> {
         self.plugins.clone()
+    }
+
+    /// Debug builds: fills the commit message box (screenshots).
+    #[cfg(debug_assertions)]
+    pub fn dev_set_commit_message(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.scm.update(cx, |p, cx| p.set_message_for_dev(text, cx));
     }
 
     #[cfg(test)]
@@ -2064,6 +2091,11 @@ impl Workspace {
     }
 
     #[cfg(test)]
+    pub(crate) fn outline_for_test(&self) -> Entity<crate::outline::OutlinePanel> {
+        self.outline.clone()
+    }
+
+    #[cfg(test)]
     pub(crate) fn palette_for_test(&self) -> Option<Entity<Palette>> {
         self.palette.as_ref().map(|(p, _)| p.clone())
     }
@@ -2926,7 +2958,10 @@ impl Workspace {
             } else if self.sidebar_view == SidebarView::Debug {
                 d.child(self.debug_panel.clone())
             } else if self.root.is_some() {
-                d.child(self.explorer.clone())
+                d.flex()
+                    .flex_col()
+                    .child(div().flex_1().min_h_0().child(self.explorer.clone()))
+                    .child(self.outline.clone())
             } else {
                 d.flex()
                     .flex_col()
@@ -3613,6 +3648,11 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ui = cx.theme().ui.clone();
         let ui_font = cx.settings().workbench.ui_font_size;
+        // The Outline follows the active editor, however it became active.
+        let active = self.active_editor().cloned();
+        if self.outline.read(cx).editor_id() != active.as_ref().map(|e| e.entity_id()) {
+            self.outline.update(cx, |o, cx| o.set_editor(active.as_ref(), cx));
+        }
         let page: Option<AnyElement> = match self.active_page {
             Some(Page::Settings) => self.settings_page.as_ref().map(|(p, _)| p.clone().into_any_element()),
             Some(Page::Extensions) => self.extensions_page.clone().map(|p| p.into_any_element()),
