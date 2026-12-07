@@ -254,6 +254,12 @@ pub struct Syntax {
     /// Embedded languages, outermost first (all `<script>` blocks of a page
     /// are one JavaScript layer).
     layers: Vec<Layer>,
+    /// How long a parse may take (always [`PARSE_BUDGET`] outside tests).
+    budget: Duration,
+    /// The size of the text when a full parse last ran over the budget. Until
+    /// the text shrinks to half that, parsing isn't tried again: retrying on
+    /// every keystroke would stall typing by up to the budget each time.
+    gave_up_at: Option<usize>,
 }
 
 /// One embedded language: a tree over the byte ranges it covers.
@@ -282,11 +288,11 @@ fn node_chunks<'a>(rope: &'a Rope, node: Node) -> impl Iterator<Item = &'a [u8]>
     rope.byte_slice(r).chunks().map(str::as_bytes)
 }
 
-/// Parses `rope` with `parser`, giving up after [`PARSE_BUDGET`].
-fn parse(parser: &mut Parser, rope: &Rope, old: Option<&Tree>) -> Option<Tree> {
+/// Parses `rope` with `parser`, giving up after `budget`.
+fn parse(parser: &mut Parser, rope: &Rope, old: Option<&Tree>, budget: Duration) -> Option<Tree> {
     let started = Instant::now();
     let mut over_budget = |_: &tree_sitter::ParseState| {
-        if started.elapsed() > PARSE_BUDGET { ControlFlow::Break(()) } else { ControlFlow::Continue(()) }
+        if started.elapsed() > budget { ControlFlow::Break(()) } else { ControlFlow::Continue(()) }
     };
     let mut read = |byte: usize, _: Point| -> &[u8] {
         if byte >= rope.len_bytes() {
@@ -352,7 +358,7 @@ fn injected_layers(rope: &Rope, host: &'static Grammar, tree: &Tree, old: &mut V
             continue;
         }
         let previous = old.iter().position(|l| l.grammar.id == g.id).map(|i| old.swap_remove(i));
-        let Some(tree) = parse(&mut parser, rope, previous.as_ref().map(|l| &l.tree)) else { continue };
+        let Some(tree) = parse(&mut parser, rope, previous.as_ref().map(|l| &l.tree), PARSE_BUDGET) else { continue };
         let nested =
             if depth + 1 < MAX_INJECTION_DEPTH { injected_layers(rope, g, &tree, old, depth + 1) } else { Vec::new() };
         layers.push(Layer { grammar: g, tree, ranges: kept });
@@ -394,7 +400,7 @@ impl Syntax {
     pub fn new(grammar: &'static Grammar) -> Self {
         let mut parser = Parser::new();
         parser.set_language(&grammar.language).expect("grammar ABI is supported by this tree-sitter version");
-        Self { grammar, parser, tree: None, layers: Vec::new() }
+        Self { grammar, parser, tree: None, layers: Vec::new(), budget: PARSE_BUDGET, gave_up_at: None }
     }
 
     pub fn grammar(&self) -> &'static Grammar {
@@ -429,14 +435,22 @@ impl Syntax {
 
     /// Re-parses `rope`, reusing the (edited) previous trees, then the
     /// languages embedded in it. Returns false if the file is too large or the
-    /// parse ran over [`PARSE_BUDGET`].
+    /// parse ran over [`PARSE_BUDGET`]. After a parse over the budget, larger
+    /// texts aren't parsed again until the text shrinks to half that size.
     pub fn reparse(&mut self, rope: &Rope) -> bool {
-        if rope.len_bytes() > MAX_FILE_BYTES {
+        let len = rope.len_bytes();
+        if len > MAX_FILE_BYTES || (self.tree.is_none() && self.gave_up_at.is_some_and(|at| len > at / 2)) {
             self.tree = None;
             self.layers.clear();
             return false;
         }
-        self.tree = parse(&mut self.parser, rope, self.tree.as_ref());
+        self.tree = parse(&mut self.parser, rope, self.tree.as_ref(), self.budget);
+        if self.tree.is_none() {
+            self.gave_up_at = Some(len);
+            self.layers.clear();
+            return false;
+        }
+        self.gave_up_at = None;
         let mut old = std::mem::take(&mut self.layers);
         if let Some(tree) = &self.tree
             && rope.len_bytes() <= MAX_INJECTION_BYTES
@@ -536,6 +550,28 @@ mod tests {
         let rope = Rope::from_str(text);
         assert!(s.reparse(&rope));
         s.brackets(0..rope.len_bytes()).into_iter().map(|(b, d)| (text[b..].chars().next().unwrap(), d)).collect()
+    }
+
+    #[test]
+    fn a_parse_over_budget_is_not_retried_until_the_text_shrinks() {
+        let big = "fn f() { let x = 1; }
+"
+        .repeat(2000);
+        let mut s = Syntax::new(grammar("rust").unwrap());
+        s.budget = Duration::ZERO;
+        assert!(!s.reparse(&Rope::from_str(&big)), "over the budget");
+        assert_eq!(s.gave_up_at, Some(big.len()));
+
+        // With time to spare it still doesn't try again for the same (or slightly smaller) text,
+        // so typing in a file that was too slow to parse isn't stalled on every keystroke.
+        s.budget = PARSE_BUDGET;
+        assert!(!s.reparse(&Rope::from_str(&big[..big.len() - 22])));
+        assert!(!s.has_tree());
+
+        // Once the text has shrunk to half, it is parsed again.
+        assert!(s.reparse(&Rope::from_str(&big[..big.len() / 2])));
+        assert_eq!(s.gave_up_at, None);
+        assert!(s.reparse(&Rope::from_str(&big)), "and keeps parsing as it grows");
     }
 
     #[test]

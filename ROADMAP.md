@@ -70,7 +70,7 @@ Each milestone ships as reviewed pull requests. Nothing is called "supported" un
 - ✅ Sideloading: file, folder, Git URL, direct URL (https only)
 - ✅ `ember-plugin` CLI (new / build / package / keygen / sign / verify) + example plugin
 - ✅ Plugin API 0.6: settings, HTTP (`net:`), secrets
-- ⏳ Plugin API: panels
+- ✅ Plugin API: panels (0.7: a list of rows per plugin in the sidebar's Plugins view; rows run plugin commands)
 
 ## Phase 5 — Official plugins
 - ✅ Discord Rich Presence: the `ember.discord-presence` plugin (Ember-Code-Plugins), through the host's `ipc:discord` integration; file/folder names opt-in; needs the owner's Discord application ID; publishing needs the owner's signing key
@@ -81,13 +81,13 @@ Each milestone ships as reviewed pull requests. Nothing is called "supported" un
 
 ## Phase 6 — Performance & compatibility
 - ✅ First comparison with VS Code: start-up and idle memory (`benches/compare-vscode.ps1`, results in `PERFORMANCE.md`)
-- ⏳ Benchmark suite vs VS Code: time-to-interactive, typing latency, large files, project search
-- ⏳ Large-workspace and large-file testing
+- 🔨 Benchmark suite: editor core on large inputs (`ember-bench`), project search vs ripgrep ✅; time-to-interactive and keystroke-to-paint in Ember (built-in trace, `EMBER_TRACE`) ✅; measuring VS Code the same way is still open
+- ✅ Large-workspace and large-file testing: 100 MB text, 10 MB single line, 4 MB code, 100 000-file project (`ember-bench`, results in `PERFORMANCE.md`)
 - ✅ VS Code settings import (`settings.json` → Ember settings, with a preview)
 - ✅ VS Code keybinding import (`keybindings.json` → `keybindings.toml`, with a preview)
 - ✅ VS Code extension compatibility study (Open VSX top 100; `docs/research/VSCODE_EXTENSION_COMPAT.md`): no extension host; language servers, debug adapters and converters instead
 
 ## Phase 7 — Release preparation
-- 🔨 Installers: Windows per-user MSI ✅, Debian package ✅ (both installed and removed in CI); macOS bundle ⏳ (no macOS build yet); code signing needs an owner certificate
-- ⏳ Release CI that builds signed update packages as **draft** releases (publishing stays manual)
+- ✅ Installers: Windows per-user MSI, Debian package (both installed and removed in CI), macOS app in a disk image (built and start-checked in CI); not code-signed for now (owner's choice; first-launch warnings documented)
+- ✅ Release CI that builds signed update packages as **draft** releases (publishing stays manual); the signing secret is set
 - ⏳ Release process (publishing requires owner approval)

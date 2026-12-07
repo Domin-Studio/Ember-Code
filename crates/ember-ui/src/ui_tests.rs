@@ -84,15 +84,45 @@ fn minimap_follows_the_setting(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn large_files_open_off_the_ui_thread_and_stay_editable(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    // A Rust file is parsed while it loads, so it opens highlighted.
+    let small = dir.path().join("small.rs");
+    std::fs::write(&small, "fn main() { let x = 1; }\n").unwrap();
+    // Over the highlighting limit (4 MB): plain text, but it opens and edits normally.
+    let big = dir.path().join("big.rs");
+    let line = "fn f() { let value = 12345; } // padding padding padding\n";
+    let lines = ember_syntax::MAX_FILE_BYTES / line.len() + 1000;
+    std::fs::write(&big, line.repeat(lines)).unwrap();
+
+    init(cx);
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(small.clone(), window, cx)));
+    cx.run_until_parked();
+    let editor = ws.read_with(cx, |ws, _| ws.active_editor_for_test().unwrap());
+    let names = editor.update(cx, |e, _| e.highlight_names_for_test());
+    assert!(names.contains(&("main".to_string(), "function")), "{names:?}");
+    let parses = crate::editor::UI_THREAD_PARSES.with(|n| n.get());
+    assert_eq!(parses, 0, "the editor used the tree parsed while loading");
+
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(big.clone(), window, cx)));
+    cx.run_until_parked();
+    let editor = ws.read_with(cx, |ws, _| ws.active_editor_for_test().unwrap());
+    assert_eq!(editor.read_with(cx, |e, _| e.path().map(|p| p.to_path_buf())), Some(big.clone()));
+    assert_eq!(editor.read_with(cx, |e, _| e.state.buffer.len_lines()), lines + 1);
+    assert!(editor.update(cx, |e, _| e.highlight_names_for_test()).is_empty(), "too large to highlight");
+    cx.update(|window, cx| window.focus(&editor.focus_handle(cx)));
+    cx.simulate_keystrokes("ctrl-end x y");
+    cx.run_until_parked();
+    let end = editor.read_with(cx, |e, _| e.state.buffer.line(lines).to_string());
+    assert_eq!(end, "xy");
+}
+
+#[gpui::test]
 fn a_long_file_name_keeps_the_close_button_inside_its_tab(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join(format!("{}.rs", "a_very_long_file_name_that_keeps_going".repeat(4)));
-    std::fs::write(
-        &file,
-        "fn main() {}
-",
-    )
-    .unwrap();
+    std::fs::write(&file, "fn main() {}\n").unwrap();
     init(cx);
     let (ws, cx) = cx.add_window_view(Workspace::new);
     cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(file.clone(), window, cx)));
@@ -1539,6 +1569,59 @@ permissions = [\"workspace.read\"]
     });
     let target_editor = ws.read_with(cx, |ws, _| ws.active_editor_for_test().unwrap());
     wait_until(cx, |cx| selection(&target_editor, cx) == (12..17));
+}
+
+#[gpui::test]
+fn plugins_show_panels_whose_rows_run_commands(cx: &mut TestAppContext) {
+    // The host's panel fixture: a "Tasks" panel; clicking a "run:" row marks it done.
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let fixture = manifest_dir.join("../ember-plugin-host/tests/fixtures/panel");
+    let target = manifest_dir.join("../../target/plugin-fixtures");
+    let status = std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
+        .args(["build", "--release", "-q", "--target", "wasm32-unknown-unknown", "--manifest-path"])
+        .arg(fixture.join("Cargo.toml"))
+        .arg("--target-dir")
+        .arg(&target)
+        .status()
+        .unwrap();
+    assert!(status.success(), "needs `rustup target add wasm32-unknown-unknown`");
+    let plugins = tempfile::tempdir().unwrap();
+    data_plugin(
+        plugins.path(),
+        "acme.tasks",
+        "entry = \"plugin.wasm\"
+permissions = [\"ui.commands\", \"ui.panel\"]
+",
+    );
+    std::fs::copy(
+        target.join("wasm32-unknown-unknown/release/panel_plugin.wasm"),
+        plugins.path().join("acme.tasks/plugin.wasm"),
+    )
+    .unwrap();
+    crate::workspace::TEST_PLUGINS_DIR.with(|d| *d.borrow_mut() = Some(plugins.path().to_path_buf()));
+
+    init(cx);
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    wait_until(cx, |cx| cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Allow");
+    let store = ws.read_with(cx, |ws, _| ws.plugins_for_test());
+    wait_until(cx, |cx| store.read_with(cx, |s, _| !s.panels().is_empty()));
+    let panel = store.read_with(cx, |s, _| s.panels()[0].clone());
+    assert_eq!((panel.plugin_id.as_str(), panel.title.as_str()), ("acme.tasks", "Tasks"));
+    assert_eq!(panel.items.len(), 3);
+
+    // The Plugins view lists the rows; clicking "Unit tests" runs its command.
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.show_plugin_panels_for_test(window, cx)));
+    cx.run_until_parked();
+    assert!(ws.read_with(cx, |ws, _| ws.sidebar_shows_plugin_panels_for_test()));
+    let row = cx.debug_bounds("plugin-panel-row-0-1").expect("the second row is drawn").center();
+    cx.simulate_click(row, gpui::Modifiers::none());
+    wait_until(cx, |cx| store.read_with(cx, |s, _| s.panels()[0].items[1].description == "done"));
+    assert_eq!(store.read_with(cx, |s, _| s.panels()[0].items[0].description.clone()), "", "only that row ran");
+
+    // The plugin hides its panel (and with it the activity-bar button).
+    cx.update(|_, cx| ws.update(cx, |ws, cx| ws.run_plugin_panel_command("acme.tasks".into(), "hide".into(), cx)));
+    wait_until(cx, |cx| store.read_with(cx, |s, _| s.panels().is_empty()));
 }
 
 /// The real CSS Peek and Python plugins (built with `ember-plugin build` in
@@ -4358,4 +4441,53 @@ fn helper() {}
     cx.update(|_, cx| outline.update(cx, |o, cx| o.toggle_for_test(cx)));
     cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(file.clone(), window, cx)));
     wait_until(cx, |cx| rows(cx).len() == 3);
+}
+
+fn trace_lines(path: &std::path::Path) -> Vec<String> {
+    std::fs::read_to_string(path).unwrap_or_default().lines().map(str::to_owned).collect()
+}
+
+#[gpui::test]
+fn the_perf_trace_records_the_first_paint_and_each_typed_key(cx: &mut TestAppContext) {
+    let trace_dir = tempfile::tempdir().unwrap();
+    let trace = trace_dir.path().join("trace.jsonl");
+    crate::perf::start_for_test(&trace, None);
+    let (_ws, editor, _dir, cx) = workspace_with_file("fn main() {}\n", cx);
+    cx.update(|window, cx| window.focus(&editor.focus_handle(cx)));
+    cx.run_until_parked();
+    let lines = trace_lines(&trace);
+    assert_eq!(lines.len(), 1, "only the first paint so far: {lines:?}");
+    assert!(lines[0].starts_with(r#"{"event":"interactive","since_start_ms":"#), "{lines:?}");
+
+    cx.simulate_input("a");
+    cx.run_until_parked();
+    cx.simulate_input("b");
+    cx.run_until_parked();
+    let lines = trace_lines(&trace);
+    crate::perf::stop_for_test();
+    let keys: Vec<_> = lines.iter().filter(|l| l.starts_with(r#"{"event":"key","ms":"#)).collect();
+    assert_eq!(keys.len(), 2, "one line per typed key: {lines:?}");
+    assert_eq!(lines.iter().filter(|l| l.contains("interactive")).count(), 1);
+}
+
+#[gpui::test]
+fn the_perf_trace_can_type_by_itself_and_never_saves(cx: &mut TestAppContext) {
+    let trace_dir = tempfile::tempdir().unwrap();
+    let trace = trace_dir.path().join("trace.jsonl");
+    crate::perf::start_for_test(&trace, Some(5));
+    let (_ws, editor, dir, cx) = workspace_with_file("fn main() {}\n", cx);
+    cx.run_until_parked();
+    for _ in 0..40 {
+        cx.executor().advance_clock(std::time::Duration::from_millis(100));
+        cx.run_until_parked();
+    }
+    let lines = trace_lines(&trace);
+    crate::perf::stop_for_test();
+    assert_eq!(lines.iter().filter(|l| l.starts_with(r#"{"event":"key""#)).count(), 5, "{lines:?}");
+    let summary = lines.last().expect("trace written");
+    assert!(summary.starts_with(r#"{"event":"typing","count":5,"#), "{lines:?}");
+    let text = editor.read_with(cx, |e, _| e.state.buffer.text());
+    assert!(text.starts_with("the q"), "typed into the opened file: {text:?}");
+    let on_disk = std::fs::read_to_string(dir.path().join("notes.txt")).unwrap();
+    assert_eq!(on_disk, "fn main() {}\n", "nothing typed is saved");
 }

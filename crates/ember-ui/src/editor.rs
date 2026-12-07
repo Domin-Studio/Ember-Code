@@ -513,6 +513,17 @@ fn apply_editorconfig(state: &mut EditorState, props: &ember_settings::editorcon
 
 impl Editor {
     pub fn new(buffer: Buffer, path: Option<PathBuf>, cx: &mut Context<Self>) -> Self {
+        Self::with_syntax(buffer, path, None, cx)
+    }
+
+    /// Like [`Editor::new`], with highlighting already parsed off the UI
+    /// thread (see [`parse_for_path`]); it's used if it's for this file's language.
+    pub fn with_syntax(
+        buffer: Buffer,
+        path: Option<PathBuf>,
+        parsed: Option<ember_syntax::Syntax>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let mut state = EditorState::new(buffer);
         let editor_settings = &cx.settings().editor;
         state.tab_size = editor_settings.tab_size;
@@ -522,7 +533,14 @@ impl Editor {
         apply_editorconfig(&mut state, &editorconfig);
         let language = path.as_deref().map(language_for_path).unwrap_or(PLAIN_TEXT);
         let last_version = state.buffer.version();
-        let syntax = init_syntax(&mut state, language);
+        let grammar = ember_syntax::grammar(language.id);
+        let syntax = match parsed {
+            Some(s) if grammar.is_some_and(|g| std::ptr::eq(g, s.grammar())) => {
+                state.buffer.set_track_edits(true);
+                Some(s)
+            }
+            _ => init_syntax(&mut state, language),
+        };
         Self {
             state,
             path,
@@ -1673,6 +1691,7 @@ impl EntityInputHandler for Editor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        crate::perf::key_received();
         let target = range_utf16.map(|r| self.range_from_utf16(&r)).or(self.marked_range.clone());
         if let Some(r) = target {
             self.state.set_selections(SelectionSet::single(Selection::new(r.start, r.end)));
@@ -1740,9 +1759,29 @@ impl EntityInputHandler for Editor {
     }
 }
 
+/// Parses `buffer` for the language of `path` (if it has a grammar), for
+/// [`Editor::with_syntax`]. Meant for a background thread: a large file can
+/// take a few hundred milliseconds.
+pub fn parse_for_path(path: &Path, buffer: &Buffer) -> Option<ember_syntax::Syntax> {
+    let grammar = ember_syntax::grammar(language_for_path(path).id)?;
+    let mut syntax = ember_syntax::Syntax::new(grammar);
+    syntax.reparse(buffer.rope());
+    Some(syntax)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How often an editor parsed a whole file itself (on the UI thread).
+    pub(crate) static UI_THREAD_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Sets up highlighting for `language`, if it has a grammar.
 fn init_syntax(state: &mut EditorState, language: Language) -> Option<ember_syntax::Syntax> {
     let grammar = ember_syntax::grammar(language.id);
+    #[cfg(test)]
+    if grammar.is_some() {
+        UI_THREAD_PARSES.with(|n| n.set(n.get() + 1));
+    }
     state.buffer.set_track_edits(grammar.is_some());
     grammar.map(|g| {
         let mut syntax = ember_syntax::Syntax::new(g);
@@ -2786,6 +2825,8 @@ impl Element for EditorElement {
                 window.refresh();
             }
         });
+        let shows_file = self.editor.read(cx).path.is_some();
+        crate::perf::editor_painted(shows_file, &focus_handle, window, cx);
     }
 }
 

@@ -74,8 +74,9 @@ but is packaged for VS Code. Running it standalone (its `dapDebugServer.js`) is 
 ### Declarative content: small share, cheap to support
 - **Snippets** (VS Code JSON format) work today through plugins (API 0.5).
 - **Icon themes:** VS Code's `iconDefinitions`, `fileExtensions`, `fileNames` and `folderNames` map
-  one-to-one onto Ember's `[icon_theme]`. A converter in `ember-plugin` is straightforward. It applies
-  to Material Icon Theme and vscode-icons, if their licences allow the icons to be repackaged.
+  one-to-one onto Ember's `[icon_theme]`. `ember-plugin import-icons` converts them (tested on
+  vscode-icons: 1032 icons, 3528 mappings; Material Icon Theme: 1136 icons, 12 939 mappings). Publishing
+  the result is only allowed if the theme's licence lets the icons be repackaged.
 - **Colour themes:** Ember's themes are built in, and plugins can't add one yet. VS Code themes map
   well:
   - workbench `colors` → Ember's UI colours;
