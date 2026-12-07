@@ -43,6 +43,8 @@ The Command Palette always shows the shortcut that is currently in use.
 | Command Palette | `Ctrl+Shift+P`, `F1` |
 | Go to File | `Ctrl+P` |
 | Go to Symbol in File (from the language server; nested symbols indented) | `Ctrl+Shift+O` |
+| Problems list (all files' errors and warnings; click one to go there) | `Ctrl+Shift+M`, or click the counts in the status bar |
+| Go to Symbol in Workspace (searches every running language server as you type; in a terminal, `Ctrl+T` goes to the shell) | `Ctrl+T` |
 | Open Folder | `Ctrl+K Ctrl+O` |
 | Open File | `Ctrl+O` |
 | New Untitled File | `Ctrl+N` |

@@ -8,6 +8,34 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
   keep secrets such as API tokens in the system's credential store (`secret-get`, `secret-set`, `secret-delete`;
   permission `secrets`). Windows uses the Credential Manager, macOS the Keychain, and Linux a file only you can read.
   Requests are logged, and redirects aren't followed. A manifest asking for `net:` with a URL, port or path is refused.
+- **Problems from task output**: tasks with a problem matcher have the errors and warnings they print put in
+  the Problems list and underlined in their files, replaced on each run. Built in: `$rustc` (Clippy too),
+  `$tsc`, `$tsc-watch`, `$gcc` (Clang too), `$go`, `$eslint-stylish`, `$eslint-compact`, or your own regular
+  expression in `.ember/tasks.toml`. Cargo tasks and `package.json` scripts running `tsc` or `eslint` get one
+  automatically. **Background tasks** (watchers) take their problems from the last finished run, between a
+  `begins` and an `ends` line.
+- **Problems** (`Ctrl+Shift+M`, or click the error/warning counts in the status bar): every problem the language
+  servers report, grouped by file with a count per file, errors first. Click a file to fold it and a problem to
+  go there. The list shares the bottom panel with the terminal. The status bar now always shows the counts when a
+  folder is open. VS Code's `workbench.actions.view.problems` shortcut is imported.
+- **Semantic highlighting**: language servers that classify code (rust-analyzer, clangd, gopls, the TypeScript
+  server…) colour it on top of the grammar, so parameters, constants, modules, macros and methods get their own
+  colours. The colours move with the text while you type and are refreshed when the server has caught up; a
+  server still loading the project is asked again. Punctuation and brackets keep the grammar's colours. Turn it
+  off with `editor.semantic_highlighting` (VS Code's `editor.semanticHighlighting.enabled` is imported).
+- **Language server settings** (`[lsp."<name>"]` in settings.toml): switch a server off, run a different
+  program or arguments, pass `initialization_options`, answer its `workspace/configuration` requests
+  (merged over the defaults), or add a server Ember doesn't know with `command` and `languages`. Saving a
+  change restarts only that server. See the user guide's *Language servers* section.
+- **Inlay hints** from the language server (inferred types, parameter names, return types) are drawn
+  inside the code in a faded style. The cursor and selections skip over them, and they move with the text
+  as you type until the server sends fresh ones. Servers that are still loading the project (rust-analyzer
+  answers "content modified") are asked again a few times. Turn them off with `editor.inlay_hints`; an
+  imported VS Code `editor.inlayHints.enabled` is honoured.
+- **Go to Symbol in Workspace** (`Ctrl+T`): searches the symbols of the whole project as you type, using
+  every running language server that supports it, and opens the chosen one. Each result shows its kind,
+  the type or module it belongs to, and its file. A server only knows about its own language, so open a
+  file of that language first. Imported VS Code shortcuts for `workbench.action.showAllSymbols` map to it.
 - **Embedded languages are highlighted**: `<script>` and `<style>` in HTML, the HTML around PHP code, Markdown code blocks
   in their tagged language (` ```rust `, ` ```js `, ` ```sql ` …), and Markdown's emphasis, links and code spans. Also
   covered: JavaScript tagged templates (``css`…` `` and ``html`…` ``) and shell in Dockerfile `RUN` lines. Embedded code

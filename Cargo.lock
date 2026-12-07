@@ -1985,6 +1985,7 @@ dependencies = [
  "ember-updater",
  "futures",
  "gpui",
+ "regex",
  "ropey",
  "semver",
  "serde",

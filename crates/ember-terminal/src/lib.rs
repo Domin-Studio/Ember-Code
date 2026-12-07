@@ -622,6 +622,38 @@ impl Terminal {
             .collect()
     }
 
+    /// All output, scrollback and screen, as lines of text: rows the terminal
+    /// wrapped are joined back into one line, trailing spaces are trimmed and
+    /// the empty rows below the last output are left out.
+    pub fn logical_lines(&self) -> Vec<String> {
+        let term = self.term.lock();
+        let grid = term.grid();
+        let cols = term.columns();
+        let mut lines = Vec::new();
+        let mut current = String::new();
+        for l in grid.topmost_line().0..=grid.bottommost_line().0 {
+            let row = &grid[Line(l)];
+            for c in 0..cols {
+                let cell = &row[Column(c)];
+                if cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
+                    continue;
+                }
+                current.push(if cell.c == '\0' { ' ' } else { cell.c });
+            }
+            if !row[Column(cols - 1)].flags.contains(Flags::WRAPLINE) {
+                lines.push(current.trim_end().to_string());
+                current.clear();
+            }
+        }
+        if !current.is_empty() {
+            lines.push(current.trim_end().to_string());
+        }
+        while lines.last().is_some_and(|l| l.is_empty()) {
+            lines.pop();
+        }
+        lines
+    }
+
     /// The visible screen as plain text (one line per row, trailing spaces trimmed).
     pub fn screen_text(&self) -> String {
         let snap = self.snapshot(&Palette::dark());
@@ -642,6 +674,25 @@ impl Drop for Terminal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn logical_lines_join_wrapped_rows_and_keep_scrollback() {
+        let term = Terminal::spawn_deferred(Profile::new("none", "none", &[]), None, size(), 100, |_| {});
+        let long = format!("src/main.rs:1:1: error: {}", "x".repeat(100));
+        let mut out = String::new();
+        for i in 0..30 {
+            out.push_str(&format!("line {i}\r\n"));
+        }
+        out.push_str(&long);
+        out.push_str("\r\nwide 日本 end\r\n");
+        term.feed_for_test(out.as_bytes());
+        let lines = term.logical_lines();
+        assert_eq!(lines[0], "line 0", "scrolled-off output is included");
+        assert_eq!(lines[30], long, "a row the terminal wrapped is one line again");
+        assert_eq!(lines[31], "wide 日本 end");
+        assert_eq!(lines.len(), 32);
+    }
+
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
 
