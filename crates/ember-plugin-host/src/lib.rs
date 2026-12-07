@@ -132,6 +132,16 @@ fn http_agent() -> &'static ureq::Agent {
     })
 }
 
+/// The open folder as a plugin sees it, shared with the app so it can be
+/// changed while the plugin is running (a call may take a while in `fetch`).
+pub type WorkspaceHandle = Arc<std::sync::RwLock<Option<PathBuf>>>;
+
+impl State {
+    fn workspace(&self) -> Option<PathBuf> {
+        self.workspace.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
 pub struct State {
     plugin_id: String,
     granted: HashSet<String>,
@@ -142,7 +152,7 @@ pub struct State {
     config: BTreeMap<String, String>,
     /// The Discord application last used, so `discord-clear` knows it.
     discord_client: Option<String>,
-    workspace: Option<PathBuf>,
+    workspace: WorkspaceHandle,
     active_file: Option<String>,
     effects: Vec<Effect>,
     notices: u32,
@@ -200,7 +210,7 @@ impl ember::plugin::host::Host for State {
         if !self.allowed("workspace.read", "read-file") {
             return Err("permission \"workspace.read\" not granted".into());
         }
-        let root = self.workspace.clone().ok_or("no folder is open")?;
+        let root = self.workspace().ok_or("no folder is open")?;
         let full = confine(&root, &path)?;
         let meta = std::fs::metadata(&full).map_err(|e| e.to_string())?;
         if meta.len() > MAX_READ {
@@ -255,7 +265,7 @@ impl ember::plugin::integrations::Host for State {
         if !self.allowed("workspace.read", "workspace-name") {
             return None;
         }
-        self.workspace.as_ref()?.file_name().map(|n| n.to_string_lossy().into_owned())
+        self.workspace()?.file_name().map(|n| n.to_string_lossy().into_owned())
     }
 
     fn platform(&mut self) -> String {
@@ -369,7 +379,7 @@ impl ember::plugin::integrations::Host for State {
         if !self.allowed("workspace.read", "find-files") {
             return Vec::new();
         }
-        let Some(root) = self.workspace.clone() else { return Vec::new() };
+        let Some(root) = self.workspace() else { return Vec::new() };
         find_files(&root, &pattern, limit.min(MAX_FIND) as usize)
     }
 }
@@ -471,7 +481,7 @@ impl Host {
             fetches: 0,
             config,
             discord_client: None,
-            workspace,
+            workspace: Arc::new(std::sync::RwLock::new(workspace)),
             active_file: None,
             effects: Vec::new(),
             notices: 0,
@@ -599,7 +609,12 @@ impl Plugin {
     }
 
     pub fn set_workspace(&mut self, root: Option<PathBuf>) {
-        self.store.data_mut().workspace = root;
+        *self.store.data().workspace.write().unwrap_or_else(|e| e.into_inner()) = root;
+    }
+
+    /// The plugin's open folder, to change without waiting for a running call.
+    pub fn workspace_handle(&self) -> WorkspaceHandle {
+        self.store.data().workspace.clone()
     }
 }
 

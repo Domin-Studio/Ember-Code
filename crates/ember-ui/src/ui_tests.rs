@@ -1738,6 +1738,22 @@ fn plugins_ask_for_permission_then_add_commands_and_status(cx: &mut TestAppConte
     // Opening a file updates the plugin's status-bar text.
     cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(folder.path().join("notes.txt"), window, cx)));
     wait_until(cx, |cx| store.read_with(cx, |s, _| s.statuses()) == ["5 words"]);
+
+    // While a plugin call runs (a `fetch` can take seconds; here the test holds
+    // the plugin list), the UI reads what it last knew instead of waiting, and
+    // a new folder reaches the plugin without waiting either.
+    let other = tempfile::tempdir().unwrap();
+    cx.update(|_, cx| {
+        store.update(cx, |s, cx| {
+            let list = s.plugins_for_test();
+            let busy = list.lock().unwrap();
+            assert_eq!(s.statuses(), ["5 words"]);
+            assert_eq!(s.commands().len(), 1);
+            s.set_workspace(Some(other.path().to_path_buf()), cx);
+            drop(busy);
+        })
+    });
+    assert_eq!(store.read_with(cx, |s, _| s.plugin_workspaces_for_test()), [Some(other.path().to_path_buf())]);
 }
 
 /// Tests run side by side: one switching the language mustn't change another's
