@@ -10,6 +10,9 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
   reparses incrementally as you type. It is skipped in files over 1 MB.
 - **Kotlin, PowerShell and Dockerfile highlighting**. `Containerfile`, `Dockerfile.*` and `*.dockerfile` are recognised
   as Dockerfiles.
+- **Split terminals**: `Ctrl+Shift+5` (or the split button) opens a new shell beside the current one, in the same
+  tab. `Alt+Left` / `Alt+Right` move between panes. A tab with several panes shows their count, and closing a
+  pane keeps focus in its tab.
 - **Mouse reporting in the terminal**: programs that ask for the mouse (vim, htop, less, tmux, Midnight Commander…)
   get clicks, drags, motion and the wheel, in the classic, UTF-8 and SGR encodings xterm uses. Hold Shift to
   select text instead.
