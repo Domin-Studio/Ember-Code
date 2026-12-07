@@ -46,7 +46,12 @@ pub enum TerminalViewEvent {
     Close,
     /// Ctrl+click on a file path: open it (1-based line and column).
     OpenFile(PathBuf, Option<usize>, Option<usize>),
+    /// The process could not be started.
+    Failed(String),
 }
+
+/// A terminal that is never drawn (its panel hidden) still starts after this long.
+const START_ANYWAY: std::time::Duration = std::time::Duration::from_millis(1000);
 
 /// What a link in the output points to, once checked.
 #[derive(Clone, Debug, PartialEq)]
@@ -72,6 +77,7 @@ pub struct TerminalView {
     /// Set when the process has ended (with its exit code, if known).
     exited: Option<Option<i32>>,
     _events: Task<()>,
+    _start_anyway: Option<Task<()>>,
     #[cfg(test)]
     pub(crate) sent: Vec<Vec<u8>>,
 }
@@ -91,12 +97,19 @@ impl TerminalView {
         let scrollback = cx.settings().terminal.scrollback;
         let size = TermSize { cols: 80, rows: 24, cell_width: 8, cell_height: 16 };
         let title = profile.name.clone();
-        let terminal = Terminal::spawn(profile, cwd.clone(), size, scrollback, move |e| {
+        // The process starts at the first paint, at the size it is shown at:
+        // resizing a Windows console right after a program started can lose
+        // the output of programs that end at once.
+        let terminal = Terminal::spawn_deferred(profile, cwd.clone(), size, scrollback, move |e| {
             let _ = tx.unbounded_send(e);
-        })?;
+        });
         Ok(cx.new(|cx| {
             let mut view = Self::with_terminal(terminal, title, rx, cx);
             view.cwd = cwd;
+            view._start_anyway = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(START_ANYWAY).await;
+                this.update(cx, |view, cx| view.start(cx)).ok();
+            }));
             view
         }))
     }
@@ -150,9 +163,22 @@ impl TerminalView {
             keep_open_on_exit: false,
             exited: None,
             _events: events,
+            _start_anyway: None,
             #[cfg(test)]
             sent: Vec::new(),
         }
+    }
+
+    /// Starts the process now if it hasn't started (at the current size).
+    fn start(&mut self, cx: &mut Context<Self>) {
+        if let Err(e) = self.terminal.start() {
+            self.failed(e, cx);
+        }
+    }
+
+    fn failed(&mut self, error: std::io::Error, cx: &mut Context<Self>) {
+        self.exited = Some(None);
+        cx.emit(TerminalViewEvent::Failed(error.to_string()));
     }
 
     /// The tab label: the program's title, unless that's just the path of an
@@ -585,17 +611,19 @@ impl Element for TerminalElement {
         let cols = ((f32::from(bounds.size.width) - 2. * PADDING) / f32::from(cell_w)).floor().max(2.) as usize;
         let rows = ((f32::from(bounds.size.height) - 2. * PADDING) / f32::from(line_height)).floor().max(1.) as usize;
 
-        let snapshot: Snapshot = self.view.update(cx, |view, _| {
+        let snapshot: Snapshot = self.view.update(cx, |view, cx| {
             view.cell = (cell_w, line_height);
             view.origin = origin;
             // A program that has ended can't redraw: resizing would lose its output.
-            if view.exited.is_none() {
-                view.terminal.resize(TermSize {
+            if view.exited.is_none()
+                && let Err(e) = view.terminal.resize(TermSize {
                     cols,
                     rows,
                     cell_width: f32::from(cell_w).round() as u16,
                     cell_height: f32::from(line_height).round() as u16,
-                });
+                })
+            {
+                view.failed(e, cx);
             }
             view.terminal.snapshot(&palette)
         });
@@ -865,6 +893,11 @@ impl TerminalPanel {
             TerminalViewEvent::Exited | TerminalViewEvent::Close => this.remove(&view, cx),
             TerminalViewEvent::OpenFile(path, line, col) => {
                 cx.emit(TerminalPanelEvent::OpenFile(path.clone(), *line, *col))
+            }
+            TerminalViewEvent::Failed(error) => {
+                let name = view.read(cx).title.clone();
+                cx.emit(TerminalPanelEvent::Error(tf("terminal.couldnt_start", &[("name", &name), ("error", error)])));
+                this.remove(&view, cx);
             }
         });
         window.focus(&view.focus_handle(cx));

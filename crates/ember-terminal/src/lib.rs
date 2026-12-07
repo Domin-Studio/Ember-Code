@@ -144,10 +144,16 @@ pub struct Snapshot {
 
 pub struct Terminal {
     term: Arc<FairMutex<Term<Listener>>>,
-    notifier: Notifier,
+    /// None until the process has started (see [`Terminal::spawn_deferred`]).
+    notifier: Option<Notifier>,
     size: TermSize,
     window_size: Arc<FairMutex<WindowSize>>,
     pub profile: Profile,
+    /// How to start the process, until it has started.
+    pending: Option<tty::Options>,
+    listener: Listener,
+    /// Input sent before the process started, delivered when it does.
+    early_input: std::sync::Mutex<Vec<Vec<u8>>>,
 }
 
 impl Terminal {
@@ -159,6 +165,22 @@ impl Terminal {
         scrollback: usize,
         on_event: impl Fn(TerminalEvent) + Send + Sync + 'static,
     ) -> std::io::Result<Self> {
+        let mut t = Self::spawn_deferred(profile, cwd, size, scrollback, on_event);
+        t.start()?;
+        Ok(t)
+    }
+
+    /// Like [`Terminal::spawn`], but the process starts at the first
+    /// [`Terminal::resize`] (or [`Terminal::start`]), so it begins at the size
+    /// it is shown at. Resizing a Windows console right after a program
+    /// started can lose the output of programs that end at once.
+    pub fn spawn_deferred(
+        profile: Profile,
+        cwd: Option<PathBuf>,
+        size: TermSize,
+        scrollback: usize,
+        on_event: impl Fn(TerminalEvent) + Send + Sync + 'static,
+    ) -> Self {
         let mut env = HashMap::new();
         env.insert("TERM".to_string(), "xterm-256color".to_string());
         env.insert("COLORTERM".to_string(), "truecolor".to_string());
@@ -176,12 +198,38 @@ impl Terminal {
             Listener { callback: Arc::new(on_event), pty: Arc::new(OnceLock::new()), size: window_size.clone() };
         let config = Config { scrolling_history: scrollback, ..Config::default() };
         let term = Arc::new(FairMutex::new(Term::new(config, &size, listener.clone())));
-        let pty = tty::new(&options, size.window_size(), 0)?;
-        let event_loop = EventLoop::new(term.clone(), listener.clone(), pty, true, false)?;
+        Self {
+            term,
+            notifier: None,
+            size,
+            window_size,
+            profile,
+            pending: Some(options),
+            listener,
+            early_input: Default::default(),
+        }
+    }
+
+    /// Whether the process has started.
+    pub fn started(&self) -> bool {
+        self.notifier.is_some()
+    }
+
+    /// Starts the process at the current size (nothing if it already runs),
+    /// then delivers any input sent before.
+    pub fn start(&mut self) -> std::io::Result<()> {
+        let Some(options) = self.pending.take() else { return Ok(()) };
+        let pty = tty::new(&options, self.size.window_size(), 0)?;
+        let event_loop = EventLoop::new(self.term.clone(), self.listener.clone(), pty, true, false)?;
         let sender = event_loop.channel();
-        let _ = listener.pty.set(sender.clone());
+        let _ = self.listener.pty.set(sender.clone());
         event_loop.spawn();
-        Ok(Self { term, notifier: Notifier(sender), size, window_size, profile })
+        let notifier = Notifier(sender);
+        for bytes in std::mem::take(&mut *self.early_input.lock().unwrap_or_else(|e| e.into_inner())) {
+            notifier.notify(bytes);
+        }
+        self.notifier = Some(notifier);
+        Ok(())
     }
 
     pub fn size(&self) -> TermSize {
@@ -192,7 +240,10 @@ impl Terminal {
     pub fn write(&self, bytes: impl Into<Cow<'static, [u8]>>) {
         // Typing jumps back to the live screen, like other terminals.
         self.term.lock().scroll_display(Scroll::Bottom);
-        self.notifier.notify(bytes);
+        match &self.notifier {
+            Some(n) => n.notify(bytes),
+            None => self.early_input.lock().unwrap_or_else(|e| e.into_inner()).push(bytes.into().into_owned()),
+        }
     }
 
     /// Sends typed text.
@@ -225,14 +276,21 @@ impl Terminal {
         }
     }
 
-    pub fn resize(&mut self, size: TermSize) {
-        if size == self.size || size.cols == 0 || size.rows == 0 {
-            return;
+    /// Resizes the screen; a deferred process starts here, at this size.
+    pub fn resize(&mut self, size: TermSize) -> std::io::Result<()> {
+        if size.cols == 0 || size.rows == 0 || (size == self.size && self.started()) {
+            return Ok(());
         }
-        self.size = size;
-        *self.window_size.lock() = size.window_size();
-        self.term.lock().resize(size);
-        self.notifier.on_resize(size.window_size());
+        if size != self.size {
+            self.size = size;
+            *self.window_size.lock() = size.window_size();
+            self.term.lock().resize(size);
+        }
+        match &mut self.notifier {
+            Some(n) => n.on_resize(size.window_size()),
+            None => self.start()?,
+        }
+        Ok(())
     }
 
     /// True while a full-screen program (less, vim, htop…) uses the alternate screen.
@@ -277,8 +335,12 @@ impl Terminal {
     }
 
     /// Stops the shell (closing the terminal).
-    pub fn shutdown(&self) {
-        let _ = self.notifier.0.send(Msg::Shutdown);
+    pub fn shutdown(&mut self) {
+        // A process that never started just doesn't start.
+        self.pending = None;
+        if let Some(n) = &self.notifier {
+            let _ = n.0.send(Msg::Shutdown);
+        }
     }
 
     /// The visible screen with colours resolved through `palette`.
