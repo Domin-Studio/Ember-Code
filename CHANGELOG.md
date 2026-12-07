@@ -3,6 +3,8 @@
 All notable changes are documented here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [SemVer](https://semver.org/).
 
 ## [Unreleased]
+### Fixed
+- Explorer rows highlight from side to side on hover and selection, not just behind the icon and name.
 ### Added
 - Keyboard shortcuts can be changed. **Preferences: Keyboard Shortcuts** (`Ctrl+K Ctrl+S`) lists every
   command with its shortcut and records new ones (single keys or two-step chords) without running

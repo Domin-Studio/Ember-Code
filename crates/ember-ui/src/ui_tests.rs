@@ -2495,3 +2495,14 @@ fn recording_a_shortcut_rebinds_the_command(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("ctrl-p");
     assert!(ws.read_with(cx, |ws, _| ws.palette_for_test()).is_some(), "Ctrl+P works again");
 }
+
+#[gpui::test]
+fn explorer_rows_span_the_full_width(cx: &mut TestAppContext) {
+    let (_ws, _explorer, _dir, cx) = workspace_with_explorer(cx);
+    cx.run_until_parked();
+    // The highlight (hover / selection) covers the row side to side, not just icon and name.
+    let short = cx.debug_bounds("explorer-row-src").expect("src row");
+    let long = cx.debug_bounds("explorer-row-README.md").expect("README row");
+    assert_eq!(short.size.width, long.size.width, "rows are as wide as the explorer");
+    assert!(short.size.width > gpui::px(150.), "{:?}", short.size.width);
+}
