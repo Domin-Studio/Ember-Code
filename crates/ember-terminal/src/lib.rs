@@ -503,4 +503,29 @@ mod tests {
         term.type_text("exit");
         term.press(Key::Enter, false, false, false);
     }
+
+    /// A program that prints several lines and exits at once keeps all of them
+    /// (ConPTY delivered all but the first after the exit was reported).
+    #[test]
+    fn output_printed_just_before_exit_is_kept() {
+        #[cfg(windows)]
+        let profile = Profile::new("cmd", "cmd.exe", &["/d", "/c", "echo first & echo second & echo third"]);
+        #[cfg(not(windows))]
+        let profile = Profile::new("sh", "/bin/sh", &["-c", "echo first; echo second; echo third"]);
+        let exited = Arc::new(Mutex::new(false));
+        let flag = exited.clone();
+        let term = Terminal::spawn(profile, None, size(), 1000, move |e| {
+            if matches!(e, TerminalEvent::Exited(_)) {
+                *flag.lock().unwrap() = true;
+            }
+        })
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !*exited.lock().unwrap() {
+            assert!(Instant::now() < deadline, "no exit");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let text = term.screen_text();
+        assert!(text.contains("first") && text.contains("second") && text.contains("third"), "{text:?}");
+    }
 }
