@@ -2678,3 +2678,69 @@ fn real_todo_tree_and_code_runner_plugins(cx: &mut TestAppContext) {
     let view = panel.read_with(cx, |p, _| p.active_view()).unwrap();
     eprintln!("terminal:\n{}", view.read_with(cx, |v, _| v.screen_for_test()).trim());
 }
+
+#[gpui::test]
+fn plugin_snippets_expand_with_tab_stops(cx: &mut TestAppContext) {
+    init(cx);
+    let plugins = tempfile::tempdir().unwrap();
+    data_plugin(
+        plugins.path(),
+        "acme.snips",
+        "[[snippets]]\nlanguages = [\"javascript\"]\npath = \"snippets/js.json\"\n",
+    );
+    let snippets = plugins.path().join("acme.snips").join("snippets");
+    std::fs::create_dir_all(&snippets).unwrap();
+    std::fs::write(
+        snippets.join("js.json"),
+        r#"{
+            "Event handler": {
+                "prefix": "dcon",
+                "body": ["client.on('${1:ready}', (${2:client}) => {", "\tconsole.log(`${1} as ${2}`);$0", "});"],
+                "description": "discord.js event"
+            }
+        }"#,
+    )
+    .unwrap();
+    crate::workspace::TEST_PLUGINS_DIR.with(|d| *d.borrow_mut() = Some(plugins.path().to_path_buf()));
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("bot.js");
+    std::fs::write(&file, "").unwrap();
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    wait_until(cx, |cx| cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Allow");
+    let store = ws.read_with(cx, |ws, _| ws.plugins_for_test());
+    wait_until(cx, |cx| store.read_with(cx, |s, _| s.installed_plugins().iter().any(|(_, on)| *on)));
+    cx.run_until_parked();
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(file.clone(), window, cx)));
+    cx.run_until_parked();
+    let editor = ws.read_with(cx, |ws, _| ws.active_editor_for_test().unwrap());
+    cx.update(|window, cx| window.focus(&editor.focus_handle(cx)));
+
+    // Typing the prefix offers the snippet; Enter inserts it with the first placeholder selected.
+    cx.simulate_input("dc");
+    assert_eq!(editor.read_with(cx, |e, _| e.completion_labels_for_test()), ["dcon"]);
+    cx.simulate_keystrokes("enter");
+    assert_eq!(text(&editor, cx), "client.on('ready', (client) => {\n    console.log(`ready as client`);\n});");
+    assert_eq!(selection(&editor, cx), 11..16, "the first placeholder is selected");
+    assert!(editor.read_with(cx, |e, _| e.snippet_active_for_test()));
+
+    // Typing replaces it, and its mirror follows; Tab moves to the next placeholder.
+    cx.simulate_input("messageCreate");
+    assert!(text(&editor, cx).contains("console.log(`messageCreate as client`)"), "{}", text(&editor, cx));
+    cx.simulate_keystrokes("tab");
+    cx.simulate_input("msg");
+    assert_eq!(
+        text(&editor, cx),
+        "client.on('messageCreate', (msg) => {\n    console.log(`messageCreate as msg`);\n});"
+    );
+    // Shift+Tab goes back; Tab twice reaches the end ($0) and the snippet is done.
+    cx.simulate_keystrokes("shift-tab");
+    assert_eq!(selection(&editor, cx), 11..24);
+    cx.simulate_keystrokes("tab tab");
+    assert!(!editor.read_with(cx, |e, _| e.snippet_active_for_test()));
+    let end = "client.on('messageCreate', (msg) => {\n    console.log(`messageCreate as msg`);".chars().count();
+    assert_eq!(selection(&editor, cx), end..end);
+    // Tab indents normally again.
+    cx.simulate_keystrokes("tab");
+    assert!(text(&editor, cx).contains("msg`);    \n"), "{}", text(&editor, cx));
+}

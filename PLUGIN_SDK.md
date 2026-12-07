@@ -60,6 +60,37 @@ Plugins that don't export `language` keep working unchanged.
 
 Plugins built for API 0.1–0.3 keep working; set `plugin_api = "0.4"` in `[engines]` to use these.
 
+## Snippets
+A plugin can bring snippets, with no code, as JSON files in VS Code's snippet format:
+
+```toml
+[[snippets]]
+languages = ["javascript", "typescript"]
+path = "snippets/node.json"
+```
+
+```jsonc
+{
+  "Event handler": {
+    "prefix": ["on", "event"],
+    "body": ["client.on('${1:ready}', (${2:client}) => {", "	$0", "});"],
+    "description": "discord.js event handler"
+  }
+}
+```
+
+- When the word being typed starts a snippet prefix, the snippet is offered; it is also listed after
+  `Ctrl+Space`, next to the language server's suggestions.
+- `$1`, `${1:default}`, `${1|a,b|}`, `$0` and nested placeholders are supported. A repeated `$1` mirrors
+  the first one and is edited with it. `$TM_FILENAME`, `$TM_FILENAME_BASE` and `$TM_SELECTED_TEXT` are
+  filled in, and other variables use their default.
+- After inserting, the first placeholder is selected. Tab and Shift+Tab move between placeholders, and
+  Escape or moving away ends the snippet.
+- Tabs in a body become the user's indentation, and each line after the first gets the current line's
+  indentation.
+- Snippet files must be relative `.json` paths in the plugin, at most 32 per plugin. They are packed
+  with it. Language-server snippets get the same tab stops.
+
 ## Settings
 A plugin declares its settings in `plugin.toml`. They appear in **Settings → Plugins → <plugin name>**
 with a switch, text box or drop-down, and are saved under `[plugins."<plugin id>"]` in the user's

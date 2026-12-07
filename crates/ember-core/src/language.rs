@@ -34,6 +34,8 @@ static BY_EXTENSION: &[(&[&str], Language)] = &[
     (&["go"], lang("go", "Go", SLASH)),
     (&["php"], lang("php", "PHP", SLASH)),
     (&["html", "htm"], lang("html", "HTML", None)),
+    // Embedded JavaScript templates: HTML with <% %> tags (highlighted as HTML).
+    (&["ejs"], lang("ejs", "EJS", None)),
     (&["css"], lang("css", "CSS", None)),
     (&["scss"], lang("scss", "SCSS", SLASH)),
     (&["less"], lang("less", "Less", SLASH)),

@@ -1401,9 +1401,9 @@ fn completion_entry(item: lsp::CompletionItem) -> CompletionEntry {
         Some(lsp::CompletionTextEdit::InsertAndReplace(e)) => e.new_text.clone(),
         None => item.insert_text.clone().unwrap_or_else(|| item.label.clone()),
     };
-    let insert =
-        if item.insert_text_format == Some(lsp::InsertTextFormat::SNIPPET) { strip_snippet(&text) } else { text };
-    CompletionEntry { label: item.label, detail: item.detail, insert }
+    let is_snippet = item.insert_text_format == Some(lsp::InsertTextFormat::SNIPPET);
+    let insert = if is_snippet { strip_snippet(&text) } else { text.clone() };
+    CompletionEntry { label: item.label, detail: item.detail, insert, snippet: is_snippet.then_some(text) }
 }
 
 #[cfg(test)]

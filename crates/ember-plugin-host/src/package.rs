@@ -34,6 +34,11 @@ pub fn pack(dir: &Path) -> Result<(Manifest, Vec<u8>)> {
     if let Some(theme) = &manifest.icon_theme {
         names.extend(theme.files().into_iter().map(str::to_string));
     }
+    for s in &manifest.snippets {
+        if !names.contains(&s.path) {
+            names.push(s.path.clone());
+        }
+    }
     names.extend(EXTRAS.iter().filter(|n| dir.join(n).is_file()).map(|n| n.to_string()));
     let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
     let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
@@ -166,6 +171,19 @@ plugin_api = "0.1"
         let dest = write_installed(&contents, plugins.path()).unwrap();
         assert_eq!(std::fs::read(dest.join("plugin.wasm")).unwrap(), b"\0asm fake");
         assert!(!dest.join("old").exists(), "an older copy is replaced");
+    }
+
+    #[test]
+    fn snippet_files_are_packed() {
+        let src = folder();
+        let manifest = format!("{MANIFEST}\n[[snippets]]\nlanguages = [\"javascript\"]\npath = \"snippets/js.json\"\n");
+        std::fs::write(src.path().join("plugin.toml"), manifest).unwrap();
+        std::fs::create_dir(src.path().join("snippets")).unwrap();
+        std::fs::write(src.path().join("snippets/js.json"), "{}").unwrap();
+        let (_, bytes) = pack(src.path()).unwrap();
+        let contents = unpack(&bytes).unwrap();
+        let names: Vec<&str> = contents.files.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["plugin.toml", "plugin.wasm", "snippets/js.json", "README.md"]);
     }
 
     #[test]

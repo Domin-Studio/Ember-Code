@@ -4,6 +4,11 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 ### Added
+- Snippets with tab stops. Plugins can ship snippet files in VS Code's JSON format (`[[snippets]]` in
+  `plugin.toml`), which are offered while typing a prefix and with `Ctrl+Space`. After inserting one,
+  Tab and Shift+Tab move between placeholders, and repeated placeholders are edited together.
+  Language-server snippets get the same tab stops instead of plain text.
+- EJS files (`.ejs`) are recognised and highlighted as HTML.
 - Bracket pair colours: `()`, `[]` and `{}` are coloured by nesting depth (three repeating colours per
   theme), as with VS Code's bracket pair colourisation. Brackets come from the syntax tree, so those in
   strings and comments are left alone. It works in every language with a grammar. Turn it off with

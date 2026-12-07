@@ -152,6 +152,18 @@ pub struct FormatterSpec {
     pub install: String,
 }
 
+/// Snippets for some languages (`[[snippets]]`): a JSON file in the plugin,
+/// in VS Code's snippet format (`{"Name": {"prefix", "body", "description"}}`).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SnippetSpec {
+    pub languages: Vec<String>,
+    pub path: String,
+}
+
+/// At most this many snippet files per plugin.
+const MAX_SNIPPET_FILES: usize = 32;
+
 /// File and folder icons (`[icon_theme]`): SVG or PNG files in the package.
 /// Users pick the theme in Settings -> Workbench -> File icon theme.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -240,6 +252,8 @@ pub struct Manifest {
     pub formatters: Vec<FormatterSpec>,
     #[serde(default)]
     pub icon_theme: Option<IconThemeSpec>,
+    #[serde(default)]
+    pub snippets: Vec<SnippetSpec>,
 }
 
 impl Manifest {
@@ -292,6 +306,18 @@ impl Manifest {
         }
         if let Some(theme) = &self.icon_theme {
             theme.validate()?;
+        }
+        if self.snippets.len() > MAX_SNIPPET_FILES {
+            return Err(format!("too many snippet files (at most {MAX_SNIPPET_FILES})"));
+        }
+        for s in &self.snippets {
+            let p = &s.path;
+            if !p.ends_with(".json") || p.contains("..") || p.starts_with(['/', '\\']) || p.contains(':') {
+                return Err(format!("snippets: \"{p}\" must be a relative .json path in the plugin"));
+            }
+            if s.languages.is_empty() {
+                return Err(format!("snippets: {p} names no languages"));
+            }
         }
         // Every program a plugin brings must be a bare name it asked to run.
         let programs = self
@@ -382,6 +408,19 @@ plugin_api = "0.1"
             let t = format!("[icon_theme]\nname = \"I\"\nfile = \"{bad}\"\n");
             assert!(Manifest::parse(&format!("{GOOD}\n{t}")).unwrap_err().contains("relative"), "{bad}");
         }
+    }
+
+    #[test]
+    fn snippet_files_are_relative_json() {
+        let ok = "[[snippets]]\nlanguages = [\"javascript\", \"typescript\"]\npath = \"snippets/js.json\"\n";
+        let m = Manifest::parse(&format!("{GOOD}\n{ok}")).unwrap();
+        assert_eq!(m.snippets[0].languages, ["javascript", "typescript"]);
+        for bad in ["../x.json", "/x.json", "C:/x.json", "snippets/x.txt"] {
+            let t = format!("[[snippets]]\nlanguages = [\"js\"]\npath = \"{bad}\"\n");
+            assert!(Manifest::parse(&format!("{GOOD}\n{t}")).unwrap_err().contains("relative"), "{bad}");
+        }
+        let none = "[[snippets]]\nlanguages = []\npath = \"a.json\"\n";
+        assert!(Manifest::parse(&format!("{GOOD}\n{none}")).unwrap_err().contains("no languages"));
     }
 
     #[test]

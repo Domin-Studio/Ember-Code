@@ -4,7 +4,7 @@
 use ember_i18n::{t, tf};
 use ember_plugin_host::{Effect, Host, Installed, Manifest, Plugin};
 use gpui::{AppContext, Context, EventEmitter};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -421,6 +421,35 @@ impl PluginStore {
     pub fn icon_theme(&self, id: &str) -> Option<crate::ui_kit::IconTheme> {
         let (dir, m) = self.installed.get(id).filter(|_| self.is_enabled(id))?;
         Some(crate::ui_kit::IconTheme::new(dir.clone(), m.icon_theme.clone()?))
+    }
+
+    /// Snippets of enabled plugins by language, and messages for files that
+    /// could not be read.
+    pub fn snippets(&self) -> (crate::editor::snippet::PluginSnippets, Vec<String>) {
+        let running: HashSet<String> =
+            self.plugins.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|p| p.manifest.id.clone()).collect();
+        let mut map: HashMap<String, Vec<crate::editor::snippet::SnippetDef>> = HashMap::new();
+        let mut errors = Vec::new();
+        for (dir, m) in self.installed.values() {
+            if !(running.contains(&m.id) || self.active_data.contains(&m.id)) {
+                continue;
+            }
+            for spec in &m.snippets {
+                let file = spec.path.split('/').fold(dir.clone(), |p, part| p.join(part));
+                match std::fs::read_to_string(&file)
+                    .map_err(|e| e.to_string())
+                    .and_then(|t| crate::editor::snippet::load_snippet_file(&t))
+                {
+                    Ok(defs) => {
+                        for lang in &spec.languages {
+                            map.entry(lang.clone()).or_default().extend(defs.iter().cloned());
+                        }
+                    }
+                    Err(e) => errors.push(format!("{}: {}: {e}", m.name, spec.path)),
+                }
+            }
+        }
+        (crate::editor::snippet::PluginSnippets(map), errors)
     }
 
     /// Language servers and formatters of enabled plugins, for the LSP store.
