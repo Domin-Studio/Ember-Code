@@ -34,6 +34,7 @@ static ASSETS: &[(&str, &[u8])] = embed![
     "icons/folder.svg",
     "icons/git-branch.svg",
     "icons/palette.svg",
+    "icons/plug.svg",
     "icons/refresh.svg",
     "icons/replace-all.svg",
     "icons/search.svg",

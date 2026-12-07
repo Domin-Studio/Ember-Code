@@ -73,7 +73,23 @@ pub enum Effect {
         title: String,
         items: Vec<Found>,
     },
+    /// The plugin's panel changed (read it from [`Plugin::panel`]).
+    Panel,
 }
+
+/// A row of a plugin's panel.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PanelItem {
+    pub label: String,
+    pub description: String,
+    pub depth: u32,
+    /// Run with `run-command` when clicked; empty: not clickable.
+    pub command: String,
+}
+
+/// At most this many rows in a panel, and this deep.
+const MAX_PANEL_ITEMS: usize = 2000;
+const MAX_PANEL_DEPTH: u32 = 8;
 
 /// A place a plugin points at: a path relative to the open folder, a 0-based
 /// line and character column, and the text shown for it.
@@ -138,6 +154,8 @@ pub struct State {
     secrets: Arc<dyn SecretStore>,
     /// `fetch` calls in the current call into the plugin.
     fetches: u32,
+    /// The plugin's panel (title, rows); `None` when hidden.
+    panel: Option<(String, Vec<PanelItem>)>,
     /// This plugin's own settings (`[plugins."<id>"]`), as text.
     config: BTreeMap<String, String>,
     /// The Discord application last used, so `discord-clear` knows it.
@@ -365,6 +383,28 @@ impl ember::plugin::integrations::Host for State {
         self.secrets.delete(&self.plugin_id, &key)
     }
 
+    fn set_panel(&mut self, title: String, items: Vec<ember::plugin::integrations::PanelItem>) {
+        if !self.allowed("ui.panel", "set-panel") {
+            return;
+        }
+        let clip = |s: String, n: usize| s.replace(['\n', '\r', '\t'], " ").chars().take(n).collect::<String>();
+        let title = clip(title, 60);
+        self.panel = (!title.trim().is_empty()).then(|| {
+            let rows = items
+                .into_iter()
+                .take(MAX_PANEL_ITEMS)
+                .map(|i| PanelItem {
+                    label: clip(i.label, 200),
+                    description: clip(i.description, 200),
+                    depth: i.depth.min(MAX_PANEL_DEPTH),
+                    command: i.command.chars().take(200).collect(),
+                })
+                .collect();
+            (title, rows)
+        });
+        self.effects.push(Effect::Panel);
+    }
+
     fn find_files(&mut self, pattern: String, limit: u32) -> Vec<String> {
         if !self.allowed("workspace.read", "find-files") {
             return Vec::new();
@@ -469,6 +509,7 @@ impl Host {
             granted,
             secrets: self.secrets.clone(),
             fetches: 0,
+            panel: None,
             config,
             discord_client: None,
             workspace,
@@ -596,6 +637,11 @@ impl Plugin {
         self.store.data_mut().active_file = path.clone();
         let ((), effects) = self.call(|b, s| b.ember_plugin_plugin().call_active_file_changed(s, path.as_deref()))?;
         Ok(effects)
+    }
+
+    /// The plugin's panel: its title and rows, if it shows one.
+    pub fn panel(&self) -> Option<&(String, Vec<PanelItem>)> {
+        self.store.data().panel.as_ref()
     }
 
     pub fn set_workspace(&mut self, root: Option<PathBuf>) {

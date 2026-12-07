@@ -1,11 +1,11 @@
-// The Ember Code plugin API, version 0.6 (0.5 added manifest snippets only). Plugins are WebAssembly components
+// The Ember Code plugin API, version 0.7 (0.5 added manifest snippets only). Plugins are WebAssembly components
 // that import `host` (and, since 0.2, `integrations`) and export `plugin`;
 // since 0.3 they may also export `language` (the `language-extension` world).
 // They get no WASI: no files, network, clock or environment except what the
 // host provides, and the host checks the permissions the user granted.
 // The package version stays 0.1.0 so plugins built for API 0.1 keep linking;
 // 0.2 added the `integrations` interface, 0.3 `find-files` and `language`,
-// 0.4 `platform` and `show-locations`, 0.6 `fetch` and secrets.
+// 0.4 `platform` and `show-locations`, 0.6 `fetch` and secrets, 0.7 `set-panel`.
 package ember:plugin@0.1.0;
 
 interface host {
@@ -122,6 +122,24 @@ interface integrations {
 
     /// Removes a secret (nothing if there isn't one). Needs `secrets`. Added in 0.6.
     secret-delete: func(key: string) -> result<_, string>;
+
+    /// A row of the plugin's panel.
+    record panel-item {
+        label: string,
+        /// Muted text after the label (may be empty).
+        description: string,
+        /// Indentation level, 0 for the top: rows below a row with a smaller
+        /// depth look like its children.
+        depth: u32,
+        /// Passed to `run-command` when the row is clicked (any text the
+        /// plugin understands, e.g. "open:3"); empty: not clickable.
+        command: string,
+    }
+
+    /// Shows this plugin's panel in the Plugins view of the sidebar, or
+    /// replaces what it showed. An empty title hides it. At most 2000 rows.
+    /// Needs `ui.panel`. Added in 0.7.
+    set-panel: func(title: string, items: list<panel-item>);
 }
 
 /// Added in plugin API 0.3: answers for the editor's language features.
