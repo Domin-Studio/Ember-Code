@@ -1,0 +1,19 @@
+[package]
+name = "ember-bench"
+description = "Repeatable timings of Ember Code's editor core on large generated inputs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+ember-text.workspace = true
+ember-syntax.workspace = true
+ember-search.workspace = true
+ember-project.workspace = true
+ropey.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

@@ -4,6 +4,8 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 ### Added
+- `ember-bench`: repeatable timings of the editor core on large generated inputs (100 MB of text, a 10 MB line,
+  4 MB of Rust, a 100 000-file project). Results and the comparison with ripgrep are in `PERFORMANCE.md`.
 - **Inlay hints** from the language server (inferred types, parameter names, return types) are drawn
   inside the code in a faded style. The cursor and selections skip over them, and they move with the text
   as you type until the server sends fresh ones. Servers that are still loading the project (rust-analyzer
@@ -247,6 +249,9 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
   palette commands, show status-bar text, notify, and read files in the open folder. *Plugins:
   Install from Folder…*, *Show Running Plugins*, *Open Plugins Folder*. Example: `sdk/examples/word-count`.
 ### Fixed
+- Typing in a file too large to parse within the time budget (about 4 MB of code) no longer stalls: every keystroke
+  used to retry the full parse (up to 0.5 s each). Parsing resumes when the file shrinks to half that size.
+- Opening a large file no longer freezes the window: decoding and the first syntax parse run in the background.
 - Windows: a program that printed several lines and exited at once (for example `cmd /c "echo a & echo b"`, or a
   quick task or Code Runner run) showed only its first line. The terminal now keeps reading the program's
   output for a moment after it exits, and reports the exit only after that.

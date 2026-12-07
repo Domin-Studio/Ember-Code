@@ -84,6 +84,41 @@ fn minimap_follows_the_setting(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn large_files_open_off_the_ui_thread_and_stay_editable(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    // A Rust file is parsed while it loads, so it opens highlighted.
+    let small = dir.path().join("small.rs");
+    std::fs::write(&small, "fn main() { let x = 1; }\n").unwrap();
+    // Over the highlighting limit (4 MB): plain text, but it opens and edits normally.
+    let big = dir.path().join("big.rs");
+    let line = "fn f() { let value = 12345; } // padding padding padding\n";
+    let lines = ember_syntax::MAX_FILE_BYTES / line.len() + 1000;
+    std::fs::write(&big, line.repeat(lines)).unwrap();
+
+    init(cx);
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(small.clone(), window, cx)));
+    cx.run_until_parked();
+    let editor = ws.read_with(cx, |ws, _| ws.active_editor_for_test().unwrap());
+    let names = editor.update(cx, |e, _| e.highlight_names_for_test());
+    assert!(names.contains(&("main".to_string(), "function")), "{names:?}");
+    let parses = crate::editor::UI_THREAD_PARSES.with(|n| n.get());
+    assert_eq!(parses, 0, "the editor used the tree parsed while loading");
+
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(big.clone(), window, cx)));
+    cx.run_until_parked();
+    let editor = ws.read_with(cx, |ws, _| ws.active_editor_for_test().unwrap());
+    assert_eq!(editor.read_with(cx, |e, _| e.path().map(|p| p.to_path_buf())), Some(big.clone()));
+    assert_eq!(editor.read_with(cx, |e, _| e.state.buffer.len_lines()), lines + 1);
+    assert!(editor.update(cx, |e, _| e.highlight_names_for_test()).is_empty(), "too large to highlight");
+    cx.update(|window, cx| window.focus(&editor.focus_handle(cx)));
+    cx.simulate_keystrokes("ctrl-end x y");
+    cx.run_until_parked();
+    let end = editor.read_with(cx, |e, _| e.state.buffer.line(lines).to_string());
+    assert_eq!(end, "xy");
+}
+
+#[gpui::test]
 fn word_wrap_splits_long_lines_into_rows(cx: &mut TestAppContext) {
     use gpui::Modifiers;
     let word = "word ".repeat(200);

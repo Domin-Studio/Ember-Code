@@ -583,21 +583,28 @@ impl Workspace {
             self.insert_editor(view, window, cx);
             return;
         }
+        // Reading, decoding, building the rope and the first parse all happen off
+        // the UI thread (decoding 100 MB or parsing 1 MB of code takes ~0.1 s or more).
         let read = cx.background_spawn({
             let path = path.clone();
-            async move { std::fs::read(&path) }
+            async move {
+                let bytes = std::fs::read(&path)?;
+                Ok::<_, std::io::Error>(String::from_utf8(bytes).ok().map(|text| {
+                    let buffer = Buffer::from_text(&text);
+                    let syntax = crate::editor::parse_for_path(&path, &buffer);
+                    (buffer, syntax)
+                }))
+            }
         });
         cx.spawn_in(window, async move |this, cx| {
-            let bytes = read.await;
-            this.update_in(cx, |this, window, cx| match bytes {
-                Ok(bytes) => match String::from_utf8(bytes) {
-                    Ok(text) => {
-                        let buffer = Buffer::from_text(&text);
-                        this.add_editor(buffer, Some(path.clone()), window, cx);
-                        this.explorer.update(cx, |e, cx| e.reveal(&path, cx));
-                    }
-                    Err(_) => this.notify(tf("notice.not_utf8", &[("path", &path.display())]), true, cx),
-                },
+            let loaded = read.await;
+            this.update_in(cx, |this, window, cx| match loaded {
+                Ok(Some((buffer, syntax))) => {
+                    let editor = cx.new(|cx| Editor::with_syntax(buffer, Some(path.clone()), syntax, cx));
+                    this.insert_editor(editor, window, cx);
+                    this.explorer.update(cx, |e, cx| e.reveal(&path, cx));
+                }
+                Ok(None) => this.notify(tf("notice.not_utf8", &[("path", &path.display())]), true, cx),
                 Err(e) => this.notify(tf("notice.couldnt_open", &[("path", &path.display()), ("error", &e)]), true, cx),
             })
             .ok();
