@@ -117,6 +117,41 @@ jobs:
           test ! -e /usr/bin/ember
           test ! -e /usr/share/applications/ember-code.desktop
 
+  macos:
+    name: macOS (tests, app bundle)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          # Tests build the example plugins for this target.
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo clippy --workspace --all-targets --locked
+      - run: cargo test --workspace --locked
+      - run: cargo build --release -p ember-app --locked
+      - name: Build the app and disk image
+        run: bash packaging/macos/build-app.sh target/release/ember dist --dmg
+      - name: The app starts and keeps running
+        run: |
+          "dist/Ember Code.app/Contents/MacOS/ember" &
+          pid=$!
+          sleep 20
+          if ! kill -0 "$pid" 2>/dev/null; then
+            wait "$pid" || true
+            echo "::error::Ember Code exited during start-up"
+            exit 1
+          fi
+          kill "$pid"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos-app
+          path: dist/*.dmg
+          retention-days: 7
+
   audit:
     name: Dependency audit
     runs-on: ubuntu-latest

@@ -13,7 +13,22 @@ There are no published releases yet. Once there are, the [Releases page](https:/
   files that the package manager owns.
 - **Other Linux and Windows without installing:** the plain `ember-linux-x86_64` / `ember-windows-x86_64.exe` binary.
   It updates itself if it's in a folder you can write to.
-- **macOS:** not built yet.
+- **macOS (Apple Silicon, macOS 11 or later):** `Ember-Code-<version>-macos-arm64.dmg`. Open it and drag
+  **Ember Code** to **Applications**. For a new version, download the newer disk image and replace the app;
+  the Mac app doesn't update itself.
+
+### The first launch warns you
+The downloads aren't signed with a code-signing certificate yet, so your system warns you the first time:
+
+- **Windows:** SmartScreen says *Windows protected your PC*. Click **More info**, then **Run anyway**.
+  This happens once per version.
+- **macOS:** Gatekeeper says the app can't be opened because Apple can't check it. Close the message,
+  then in **Applications** right-click **Ember Code**, choose **Open**, and click **Open** again.
+  On macOS 15 or later, go to **System Settings → Privacy & Security** instead and click **Open Anyway**
+  under the message about Ember Code.
+
+Only do this for files downloaded from the
+[Releases page](https://github.com/Domin-Studio/Ember-Code/releases).
 
 To build from source instead:
 

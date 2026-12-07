@@ -47,7 +47,7 @@ Builds without `update-key.pub`, and all builds from source, never update themse
 |---|---|---|---|
 | Windows x86-64 | yes | per-user MSI (WiX 5); CI installs, checks and uninstalls it | apply/rollback logic tested, including replacing a running `.exe`; no end-to-end test against a real release yet (none published) |
 | Linux x86-64 | yes | `.deb` (cargo-deb); CI installs, checks and removes it | unit tests only; the GUI hasn't been run on Linux yet. `.deb` installs never update themselves (the package manager owns `/usr/bin/ember`) |
-| macOS | no | — | — |
+| macOS arm64 | yes | `.app` in a `.dmg`, ad-hoc signed, not notarised; CI builds it and checks the app starts | none: the Mac app never updates itself (replacing the binary would break the bundle's signature); users install the newer `.dmg` |
 
 ## Installers
 - **Windows MSI**:
@@ -55,6 +55,10 @@ Builds without `update-key.pub`, and all builds from source, never update themse
   - It is per-user, in `%LOCALAPPDATA%\Programs\Ember Code`, so the in-app updater can still replace `ember.exe`. A newer MSI upgrades an older one.
   - **Never change the `UpgradeCode`.** Windows uses it to recognise the installed app.
   - The MSI isn't code-signed yet, so SmartScreen warns on first run. Signing needs a certificate the owner provides.
+- **macOS app**: [`packaging/macos/build-app.sh`](../../packaging/macos/build-app.sh) `<ember binary> <out dir> --dmg` builds
+  `Ember Code.app` from [`Info.plist`](../../packaging/macos/Info.plist) and the icon, signs it ad hoc and packs a disk image.
+  Without a Developer ID certificate and notarisation, Gatekeeper asks before the first launch; the user guide
+  (*Getting started → The first launch warns you*) explains how to open it. Code signing is off for now by the owner's choice.
 - **Debian package**: `cargo deb -p ember-app`, configured in `[package.metadata.deb]` in `crates/ember-app/Cargo.toml`. The desktop entry is `packaging/linux/ember-code.desktop`.
 - **App icon**: `packaging/icons/ember.svg` is the source. After changing it, regenerate the PNGs and `ember.ico` with
   `cargo run --release --manifest-path packaging/icon-tool/Cargo.toml -- packaging/icons`. `crates/ember-app/build.rs` puts the icon and version information into `ember.exe`.

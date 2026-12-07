@@ -88,6 +88,6 @@ Each milestone ships as reviewed pull requests. Nothing is called "supported" un
 - ✅ VS Code extension compatibility study (Open VSX top 100; `docs/research/VSCODE_EXTENSION_COMPAT.md`): no extension host; language servers, debug adapters and converters instead
 
 ## Phase 7 — Release preparation
-- 🔨 Installers: Windows per-user MSI ✅, Debian package ✅ (both installed and removed in CI); macOS bundle ⏳; not code-signed for now (owner's choice; first-launch warnings documented)
+- ✅ Installers: Windows per-user MSI, Debian package (both installed and removed in CI), macOS app in a disk image (built and start-checked in CI); not code-signed for now (owner's choice; first-launch warnings documented)
 - ✅ Release CI that builds signed update packages as **draft** releases (publishing stays manual); the signing secret is set
 - ⏳ Release process (publishing requires owner approval)

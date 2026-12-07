@@ -4,8 +4,8 @@
 
 use std::path::Path;
 
-/// Sizes Linux desktops and the .ico use.
-const PNG_SIZES: &[u32] = &[16, 24, 32, 48, 64, 128, 256, 512];
+/// Sizes Linux desktops, the .ico and the macOS .icns (up to 1024 for 512@2x) use.
+const PNG_SIZES: &[u32] = &[16, 24, 32, 48, 64, 128, 256, 512, 1024];
 const ICO_SIZES: &[u32] = &[16, 24, 32, 48, 64, 256];
 
 fn render(tree: &resvg::usvg::Tree, size: u32) -> Vec<u8> {
