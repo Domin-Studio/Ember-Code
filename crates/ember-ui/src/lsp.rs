@@ -88,6 +88,50 @@ pub fn flatten_symbols(response: lsp::DocumentSymbolResponse) -> Vec<Symbol> {
     out
 }
 
+/// A server's config with the user's `[lsp.<name>]` settings applied:
+/// program, arguments and languages replace; `settings` are merged over the
+/// server's own `workspace/configuration` answers.
+fn with_user_settings(mut c: ServerConfig, u: &ember_settings::LspServerSettings) -> ServerConfig {
+    if let Some(command) = &u.command {
+        c.command = command.clone();
+        c.install = tf("lsp.check_settings", &[("name", &c.name)]);
+    }
+    if let Some(args) = &u.args {
+        c.args = args.clone();
+    }
+    if let Some(languages) = &u.languages {
+        c.languages = languages.clone();
+    }
+    if let Some(settings) = &u.settings {
+        let overlay = ember_lsp::serde_json::to_value(settings).unwrap_or_default();
+        let mut merged = c.configuration.take().unwrap_or_else(|| ember_lsp::serde_json::json!({}));
+        merge_json(&mut merged, overlay);
+        c.configuration = Some(merged);
+    }
+    if let Some(options) = &u.initialization_options {
+        c.initialization_options = ember_lsp::serde_json::to_value(options).ok();
+    }
+    c
+}
+
+/// Deep-merges `overlay` into `base`: objects key by key, anything else replaces.
+fn merge_json(base: &mut ember_lsp::serde_json::Value, overlay: ember_lsp::serde_json::Value) {
+    use ember_lsp::serde_json::Value;
+    match (base, overlay) {
+        (Value::Object(b), Value::Object(o)) => {
+            for (k, v) in o {
+                match b.get_mut(&k) {
+                    Some(existing) => merge_json(existing, v),
+                    None => {
+                        b.insert(k, v);
+                    }
+                }
+            }
+        }
+        (b, o) => *b = o,
+    }
+}
+
 /// The LSP error for a request whose answer went stale while it was worked on.
 const CONTENT_MODIFIED: i64 = -32801;
 /// How often, and how long apart, inlay hints are asked for again after that.
@@ -280,6 +324,8 @@ pub struct LspStore {
     configs: Vec<ServerConfig>,
     /// Servers contributed by plugins (tried before the built-in ones).
     plugin_configs: Vec<ServerConfig>,
+    /// The user's `[lsp.<name>]` settings.
+    user: std::collections::BTreeMap<String, ember_settings::LspServerSettings>,
     formatters: Vec<FormatterConfig>,
     launcher: Launcher,
     sync_task: Option<Task<()>>,
@@ -338,6 +384,7 @@ impl LspStore {
             progress: HashMap::new(),
             configs,
             plugin_configs: Vec::new(),
+            user: Default::default(),
             formatters: Vec::new(),
             launcher,
             sync_task: None,
@@ -473,15 +520,74 @@ impl LspStore {
         cx.notify();
     }
 
-    /// The servers for a language: its main server (plugins' first, then the
-    /// built-in ones, preferring an installed one) and every additional one.
-    fn configs_for(&self, language: &str) -> Vec<ServerConfig> {
-        let all: Vec<&ServerConfig> = self
-            .plugin_configs
-            .iter()
-            .chain(self.configs.iter())
-            .filter(|s| s.languages.iter().any(|l| l == language))
+    /// Applies the user's `[lsp.<name>]` settings. Servers whose settings
+    /// changed are stopped, and open documents start them again.
+    pub fn set_user_settings(
+        &mut self,
+        user: std::collections::BTreeMap<String, ember_settings::LspServerSettings>,
+        cx: &mut Context<Self>,
+    ) {
+        if user == self.user {
+            return;
+        }
+        let changed: Vec<String> = user
+            .keys()
+            .chain(self.user.keys())
+            .filter(|name| user.get(*name) != self.user.get(*name))
+            .cloned()
             .collect();
+        self.user = user;
+        for name in &changed {
+            if let Some(Server::Ready(c)) = self.servers.remove(name) {
+                c.shutdown();
+            }
+            for doc in self.docs.values_mut() {
+                doc.links.retain(|l| &l.server != name);
+            }
+            for diags in self.diagnostics.values_mut() {
+                diags.remove(name);
+            }
+            self.progress.remove(name);
+        }
+        let editors: Vec<Entity<Editor>> = self.docs.values().filter_map(|d| d.editor()).collect();
+        for e in editors {
+            self.open_editor(&e, cx);
+        }
+        let paths: Vec<PathBuf> = self.docs.keys().cloned().collect();
+        for p in paths {
+            self.push_diagnostics(&p, cx);
+        }
+        cx.notify();
+    }
+
+    /// Every server: ones the user added first, then plugins' and the
+    /// built-in ones, with the user's changes applied and disabled ones left out.
+    fn all_configs(&self) -> Vec<ServerConfig> {
+        let added = self.user.iter().filter(|(name, u)| {
+            u.enabled
+                && !self.plugin_configs.iter().chain(self.configs.iter()).any(|c| &c.name == *name)
+                && u.command.is_some()
+                && u.languages.as_ref().is_some_and(|l| !l.is_empty())
+        });
+        let added = added.map(|(name, u)| {
+            let mut c = ServerConfig::new(name, u.command.as_deref().unwrap_or_default(), &[], &[]);
+            c.install = tf("lsp.check_settings", &[("name", name)]);
+            with_user_settings(c, u)
+        });
+        let known =
+            self.plugin_configs.iter().chain(self.configs.iter()).filter_map(|c| match self.user.get(&c.name) {
+                Some(u) if !u.enabled => None,
+                Some(u) => Some(with_user_settings(c.clone(), u)),
+                None => Some(c.clone()),
+            });
+        added.chain(known).collect()
+    }
+
+    /// The servers for a language: its main server (the user's, plugins', then
+    /// the built-in ones, preferring an installed one) and every additional one.
+    fn configs_for(&self, language: &str) -> Vec<ServerConfig> {
+        let configs = self.all_configs();
+        let all: Vec<&ServerConfig> = configs.iter().filter(|s| s.languages.iter().any(|l| l == language)).collect();
         let main: Vec<&&ServerConfig> = all.iter().filter(|s| !s.additional).collect();
         let installed = |s: &ServerConfig| match &self.root {
             Some(root) => ember_lsp::find_executable_in(root, &s.command).is_some(),
@@ -611,7 +717,9 @@ impl LspStore {
             .detach();
         }
         let folder_name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let init = client.request::<req::Initialize>(Client::initialize_params(&root, &folder_name));
+        let mut params = Client::initialize_params(&root, &folder_name);
+        params.initialization_options = config.initialization_options.clone();
+        let init = client.request::<req::Initialize>(params);
         cx.spawn(async move |this, cx| {
             let result = init.await;
             this.update(cx, |this, cx| match result {

@@ -243,6 +243,7 @@
 "lsp.edit_skipped" = "Nie zastosowano operacji na plikach od serwera języka ({count}) — tworzenie, zmiana nazwy i usuwanie plików nie są jeszcze obsługiwane."
 "lsp.command_failed" = "Polecenie serwera języka nie powiodło się: {error}"
 "lsp.program_missing" = "{name} wymaga programu {command}, który nie jest zainstalowany. {install}"
+"lsp.check_settings" = "Sprawdź `command` w sekcji [lsp.{name}] ustawień."
 
 "cmd.replace_in_files" = "Wyszukiwanie: Zamień w plikach"
 "search.replace_placeholder" = "Zamień"

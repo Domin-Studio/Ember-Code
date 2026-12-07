@@ -39,6 +39,34 @@ file and the rest of that file is kept as it was.
 
 Language-specific blocks (`"[rust]": {…}`) and extension settings are skipped.
 
+## Language servers
+Each language server can be configured in an `[lsp."<name>"]` table, in the user or the workspace file.
+Built-in names: `rust-analyzer`, `TypeScript`, `Pyright`, `gopls`, `clangd`, `JSON`, `CSS`, `HTML`. A
+plugin's server uses the name in its `plugin.toml`. Saving a change restarts that server only.
+
+```toml
+[lsp.rust-analyzer]
+args = []                          # replaces the server's arguments
+command = "D:/tools/rust-analyzer" # a different program (name on PATH or full path)
+initialization_options = { cargo = { features = "all" } }   # sent once at startup
+
+# Answers to the server's `workspace/configuration` requests, merged over its defaults.
+[lsp.rust-analyzer.settings.rust-analyzer]
+checkOnSave = false
+
+[lsp.Pyright]
+enabled = false                    # never start it
+
+# A server Ember doesn't know: give it a command and the language ids it serves.
+# It is preferred over the built-in server for those languages.
+[lsp.intelephense]
+command = "intelephense"
+args = ["--stdio"]
+languages = ["php"]
+```
+
+If a configured `command` isn't found, a notification says which table to check.
+
 ## Example
 ```toml
 [editor]

@@ -20,6 +20,8 @@ pub struct ServerConfig {
     pub configuration: Option<serde_json::Value>,
     /// How to install the program; when set, a missing program is reported.
     pub install: String,
+    /// Sent as `initializationOptions` when the server starts.
+    pub initialization_options: Option<serde_json::Value>,
 }
 
 impl ServerConfig {
@@ -32,6 +34,7 @@ impl ServerConfig {
             additional: false,
             configuration: None,
             install: String::new(),
+            initialization_options: None,
         }
     }
 

@@ -243,6 +243,7 @@
 "lsp.edit_skipped" = "未应用语言服务器的 {count} 个文件操作（尚不支持创建、重命名或删除文件）。"
 "lsp.command_failed" = "语言服务器命令失败：{error}"
 "lsp.program_missing" = "{name} 需要 {command}，但尚未安装。{install}"
+"lsp.check_settings" = "请检查设置中 [lsp.{name}] 下的 `command`。"
 
 "cmd.replace_in_files" = "搜索：在文件中替换"
 "search.replace_placeholder" = "替换"

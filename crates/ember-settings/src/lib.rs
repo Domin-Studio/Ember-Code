@@ -179,6 +179,33 @@ pub struct Settings {
     /// Each plugin's own settings, by plugin id: `[plugins."ember.discord-presence"]`.
     pub plugins: std::collections::BTreeMap<String, toml::Table>,
     pub telemetry: TelemetrySettings,
+    /// Language servers by name: `[lsp.rust-analyzer]` changes a known one,
+    /// a new name with `command` and `languages` adds one.
+    pub lsp: std::collections::BTreeMap<String, LspServerSettings>,
+}
+
+/// One language server's settings (`[lsp."<name>"]`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LspServerSettings {
+    /// False: never start this server.
+    pub enabled: bool,
+    /// The program (a name on PATH or a full path) and its arguments.
+    pub command: Option<String>,
+    pub args: Option<Vec<String>>,
+    /// Language ids it serves (needed for a new server).
+    pub languages: Option<Vec<String>>,
+    /// Answers to the server's `workspace/configuration` requests, merged
+    /// over the defaults (e.g. `[lsp.rust-analyzer.settings.rust-analyzer]`).
+    pub settings: Option<toml::Table>,
+    /// Sent once at startup as `initializationOptions`.
+    pub initialization_options: Option<toml::Table>,
+}
+
+impl Default for LspServerSettings {
+    fn default() -> Self {
+        Self { enabled: true, command: None, args: None, languages: None, settings: None, initialization_options: None }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -360,6 +387,39 @@ mod tests {
         assert_eq!(s.editor.font_size, 16.0);
         assert_eq!(s.editor.tab_size, 8);
         assert!(s.editor.insert_spaces);
+    }
+
+    #[test]
+    fn language_server_settings_layer_per_server() {
+        let user = "[lsp.rust-analyzer]
+args = [\"--x\"]
+[lsp.rust-analyzer.settings.rust-analyzer]
+checkOnSave = false
+";
+        let ws = "[lsp.rust-analyzer]
+enabled = false
+[lsp.my-php]
+command = \"intelephense\"
+languages = [\"php\"]
+";
+        let (s, errs) = resolve(&[(Layer::User, &p("u.toml"), user), (Layer::Workspace, &p("w.toml"), ws)]);
+        assert!(errs.is_empty(), "{errs:?}");
+        let ra = &s.lsp["rust-analyzer"];
+        assert!(!ra.enabled, "the folder switches it off");
+        assert_eq!(ra.args.as_deref(), Some(&["--x".to_string()][..]), "the user's arguments are kept");
+        assert_eq!(ra.settings.as_ref().unwrap()["rust-analyzer"]["checkOnSave"].as_bool(), Some(false));
+        let php = &s.lsp["my-php"];
+        assert!(php.enabled, "on unless switched off");
+        assert_eq!(php.command.as_deref(), Some("intelephense"));
+        // A misspelt key is reported, not silently ignored.
+        let (_, errs) = resolve(&[(
+            Layer::User,
+            &p("u.toml"),
+            "[lsp.x]
+comand = \"y\"
+",
+        )]);
+        assert_eq!(errs.len(), 1);
     }
 
     #[test]

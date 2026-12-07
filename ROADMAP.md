@@ -51,10 +51,11 @@ Each milestone ships as reviewed pull requests. Nothing is called "supported" un
 - ✅ LSP client: diagnostics (underlines + status-bar counts), hover, go to definition (F12 / Ctrl+Click), completion (Ctrl+Space + trigger characters), format document; servers found on PATH (rust-analyzer, typescript-language-server, pyright, gopls, clangd, vscode-*-language-server)
 - ✅ LSP: references, rename, code actions (with server `workspace/applyEdit`), signature help, incremental sync
 - ✅ LSP: document symbols (Go to Symbol in File, Ctrl+Shift+O)
-- ✅ LSP: inlay hints (types, parameter names; `editor.inlay_hints`)
+- ✅ LSP: per-server settings (`[lsp.<name>]`: enable, command, args, settings, initialization options, new servers)
 - ✅ LSP: outline (symbols of the active file under the Explorer)
+- ✅ LSP: inlay hints (types, parameter names; `editor.inlay_hints`)
 - ✅ LSP: workspace symbols (Go to Symbol in Workspace, Ctrl+T)
-- ⏳ LSP: per-language server settings, semantic tokens
+- ⏳ LSP: semantic tokens
 - ✅ DAP debugger: breakpoints, stepping, variables, watch, call stack, debug console (debugpy, lldb-dap, CodeLLDB, gdb, custom)
 - ✅ Debugger: conditional breakpoints, hit counts and logpoints
 - ⏳ Debugger: exception breakpoints, multi-thread UI, breakpoints following edits, run-in-terminal

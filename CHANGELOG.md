@@ -4,6 +4,10 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 ### Added
+- **Language server settings** (`[lsp."<name>"]` in settings.toml): switch a server off, run a different
+  program or arguments, pass `initialization_options`, answer its `workspace/configuration` requests
+  (merged over the defaults), or add a server Ember doesn't know with `command` and `languages`. Saving a
+  change restarts only that server. See the user guide's *Language servers* section.
 - **Inlay hints** from the language server (inferred types, parameter names, return types) are drawn
   inside the code in a faded style. The cursor and selections skip over them, and they move with the text
   as you type until the server sends fresh ones. Servers that are still loading the project (rust-analyzer

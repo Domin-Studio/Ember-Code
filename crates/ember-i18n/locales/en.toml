@@ -244,6 +244,7 @@
 "lsp.edit_skipped" = "{count} file operation(s) from the language server were not applied (creating, renaming or deleting files isn't supported yet)."
 "lsp.command_failed" = "The language server command failed: {error}"
 "lsp.program_missing" = "{name} needs {command}, which isn't installed. {install}"
+"lsp.check_settings" = "Check `command` under [lsp.{name}] in your settings."
 
 "cmd.replace_in_files" = "Search: Replace in Files"
 "search.replace_placeholder" = "Replace"
