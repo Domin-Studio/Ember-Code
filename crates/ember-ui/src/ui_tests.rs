@@ -2678,3 +2678,49 @@ fn real_todo_tree_and_code_runner_plugins(cx: &mut TestAppContext) {
     let view = panel.read_with(cx, |p, _| p.active_view()).unwrap();
     eprintln!("terminal:\n{}", view.read_with(cx, |v, _| v.screen_for_test()).trim());
 }
+
+#[gpui::test]
+fn dragging_the_divider_resizes_editor_groups(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton, point, px};
+    let (_ws, _left, _dir, cx) = workspace_with_file("one\n", cx);
+    cx.simulate_keystrokes("ctrl-\\");
+    cx.run_until_parked();
+    let width = |cx: &mut VisualTestContext, g: usize| {
+        cx.debug_bounds(if g == 0 { "editor-group-0" } else { "editor-group-1" }).unwrap().size.width
+    };
+    let (w0, w1) = (width(cx, 0), width(cx, 1));
+    assert!((w0 - w1).abs() < px(2.), "equal at first: {w0:?} {w1:?}");
+
+    // Drag the divider 150 px to the left.
+    let divider = cx.debug_bounds("group-divider-1").expect("a divider between the groups");
+    let start = divider.center();
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(point(start.x - px(150.), start.y), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(point(start.x - px(150.), start.y), MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    let (n0, n1) = (width(cx, 0), width(cx, 1));
+    assert!((n0 - (w0 - px(150.))).abs() < px(3.), "left group shrank: {n0:?}");
+    assert!((n1 - (w1 + px(150.))).abs() < px(3.), "right group grew: {n1:?}");
+
+    // Groups keep a minimum width however far it is dragged.
+    let divider = cx.debug_bounds("group-divider-1").unwrap();
+    cx.simulate_mouse_down(divider.center(), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(point(px(0.), divider.center().y), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(point(px(0.), divider.center().y), MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    assert!(width(cx, 0) >= px(119.), "{:?}", width(cx, 0));
+
+    // A double-click evens them out again.
+    let divider = cx.debug_bounds("group-divider-1").unwrap();
+    cx.simulate_click(divider.center(), Modifiers::none());
+    cx.simulate_event(gpui::MouseDownEvent {
+        position: divider.center(),
+        button: MouseButton::Left,
+        modifiers: Modifiers::none(),
+        click_count: 2,
+        first_mouse: false,
+    });
+    cx.simulate_mouse_up(divider.center(), MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    assert!((width(cx, 0) - width(cx, 1)).abs() < px(2.));
+}
