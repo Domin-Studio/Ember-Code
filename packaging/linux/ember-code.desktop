@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Ember Code
+GenericName=Code Editor
+Comment=A fast, native code editor
+Exec=ember %F
+Icon=ember-code
+Terminal=false
+Categories=Development;TextEditor;IDE;
+MimeType=text/plain;inode/directory;
+Keywords=editor;code;programming;
+StartupWMClass=ember-code
+StartupNotify=true

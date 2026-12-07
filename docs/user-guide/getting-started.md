@@ -3,15 +3,25 @@
 > Ember Code is **pre-alpha**. This page describes only what works today.
 
 ## Install
-There are no release builds yet. Build from source:
+There are no published releases yet. Once there are, the [Releases page](https://github.com/Domin-Studio/Ember-Code/releases) will have:
+
+- **Windows:** `Ember-Code-<version>-x64.msi`. It installs for your account only, so it needs no administrator
+  rights. It goes to `%LOCALAPPDATA%\Programs\Ember Code` with a Start menu shortcut. Ember Code updates
+  itself in place. Uninstall it from **Settings → Apps**; your settings in `%APPDATA%\ember-code` are kept.
+- **Debian and Ubuntu:** `ember-code_<version>_amd64.deb`. Install it with `sudo apt install ./ember-code_*.deb`,
+  which adds `ember` to `/usr/bin` and a menu entry. Updates come from a newer `.deb`: Ember Code doesn't replace
+  files that the package manager owns.
+- **Other Linux and Windows without installing:** the plain `ember-linux-x86_64` / `ember-windows-x86_64.exe` binary.
+  It updates itself if it's in a folder you can write to.
+- **macOS:** not built yet.
+
+To build from source instead:
 
 ```sh
 git clone https://github.com/Domin-Studio/Ember-Code
 cd Ember-Code
 cargo run --release -p ember-app
 ```
-
-Once releases start, downloads will be on the [Releases page](https://github.com/Domin-Studio/Ember-Code/releases), and Ember Code will update itself from there.
 
 ## Open a project
 - **Open Folder:** `Ctrl+K Ctrl+O`, the button in the empty sidebar, or pass a path: `ember path/to/project`

@@ -14,5 +14,33 @@ path = "src/main.rs"
 [dependencies]
 ember-ui.workspace = true
 
+# The app icon and version info in ember.exe (Windows only; see build.rs).
+[build-dependencies]
+embed-resource = "3"
+
 [lints]
 workspace = true
+
+# `cargo deb -p ember-app` (cargo-deb): the Linux package. The binary goes to
+# /usr/bin, so the in-app updater leaves updates to the package manager.
+[package.metadata.deb]
+name = "ember-code"
+maintainer = "Domin Studio"
+copyright = "Domin Studio and Ember Code contributors"
+section = "editors"
+priority = "optional"
+depends = "$auto"
+extended-description = "A native code editor written in Rust: tree-sitter highlighting, language servers, debugging, Git, an integrated terminal and sandboxed WebAssembly plugins."
+assets = [
+    ["target/release/ember", "usr/bin/", "755"],
+    ["../../packaging/linux/ember-code.desktop", "usr/share/applications/", "644"],
+    ["../../packaging/icons/ember.svg", "usr/share/icons/hicolor/scalable/apps/ember-code.svg", "644"],
+    ["../../packaging/icons/png/ember-16.png", "usr/share/icons/hicolor/16x16/apps/ember-code.png", "644"],
+    ["../../packaging/icons/png/ember-24.png", "usr/share/icons/hicolor/24x24/apps/ember-code.png", "644"],
+    ["../../packaging/icons/png/ember-32.png", "usr/share/icons/hicolor/32x32/apps/ember-code.png", "644"],
+    ["../../packaging/icons/png/ember-48.png", "usr/share/icons/hicolor/48x48/apps/ember-code.png", "644"],
+    ["../../packaging/icons/png/ember-64.png", "usr/share/icons/hicolor/64x64/apps/ember-code.png", "644"],
+    ["../../packaging/icons/png/ember-128.png", "usr/share/icons/hicolor/128x128/apps/ember-code.png", "644"],
+    ["../../packaging/icons/png/ember-256.png", "usr/share/icons/hicolor/256x256/apps/ember-code.png", "644"],
+    ["../../packaging/icons/png/ember-512.png", "usr/share/icons/hicolor/512x512/apps/ember-code.png", "644"],
+]

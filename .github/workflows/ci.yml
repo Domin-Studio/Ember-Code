@@ -72,6 +72,50 @@ jobs:
       - name: Trace smoke test (time-to-interactive, typing)
         shell: pwsh
         run: ./benches/trace-ember.ps1 -Runs 1 -Keys 50 -Check
+      - name: Build, install and uninstall the MSI
+        shell: pwsh
+        run: |
+          dotnet tool install --global wix --version 5.0.2
+          wix msi validate (./packaging/windows/build-msi.ps1 -Exe target/release/ember.exe -Out dist)
+          ./packaging/windows/test-msi.ps1 -Msi (Get-Item dist/*.msi).FullName
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-installer
+          path: dist/*.msi
+          retention-days: 7
+
+  linux-package:
+    name: Linux package (.deb)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Linux system libraries (GPUI) and desktop-file-utils
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev \
+            libxcb1-dev libfontconfig-dev libfreetype-dev libvulkan-dev libasound2-dev \
+            libzstd-dev libssl-dev pkg-config desktop-file-utils
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deb
+      - run: cargo deb -p ember-app --locked
+      - name: Install, check and remove the package
+        run: |
+          deb=$(ls target/debian/ember-code_*.deb)
+          dpkg-deb --info "$deb"
+          dpkg-deb --contents "$deb"
+          sudo apt-get install -y "./$deb"
+          test -x /usr/bin/ember
+          if ldd /usr/bin/ember | grep "not found"; then exit 1; fi
+          desktop-file-validate /usr/share/applications/ember-code.desktop
+          test -f /usr/share/icons/hicolor/256x256/apps/ember-code.png
+          test -f /usr/share/icons/hicolor/scalable/apps/ember-code.svg
+          sudo apt-get remove -y ember-code
+          test ! -e /usr/bin/ember
+          test ! -e /usr/share/applications/ember-code.desktop
 
   audit:
     name: Dependency audit
