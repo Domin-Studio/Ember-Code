@@ -192,7 +192,8 @@ pub struct IconThemeSpec {
 }
 
 /// At most this many icon mappings per theme.
-const MAX_ICON_MAPPINGS: usize = 4000;
+/// Material Icon Theme, one of the largest, has about 13 000.
+const MAX_ICON_MAPPINGS: usize = 20_000;
 
 impl IconThemeSpec {
     /// Every icon file the theme uses (relative to the plugin folder).
@@ -408,6 +409,19 @@ plugin_api = "0.1"
             let t = format!("[icon_theme]\nname = \"I\"\nfile = \"{bad}\"\n");
             assert!(Manifest::parse(&format!("{GOOD}\n{t}")).unwrap_err().contains("relative"), "{bad}");
         }
+    }
+
+    #[test]
+    fn icon_themes_as_large_as_material_load_but_huge_ones_are_refused() {
+        let theme = |n: usize| {
+            let mut t = String::from("[icon_theme]\nname = \"Big\"\n[icon_theme.file_names]\n");
+            for i in 0..n {
+                t.push_str(&format!("\"f{i}\" = \"i.svg\"\n"));
+            }
+            format!("{GOOD}\n{t}")
+        };
+        assert!(Manifest::parse(&theme(13_000)).is_ok(), "Material Icon Theme has about 13 000 mappings");
+        assert!(Manifest::parse(&theme(MAX_ICON_MAPPINGS + 1)).unwrap_err().contains("mappings"));
     }
 
     #[test]

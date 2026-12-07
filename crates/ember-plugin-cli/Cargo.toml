@@ -17,6 +17,8 @@ ed25519-dalek = "3.0.0"
 ember-plugin-host.workspace = true
 getrandom = "0.3"
 serde_json = "1.0.155"
+serde.workspace = true
+toml.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

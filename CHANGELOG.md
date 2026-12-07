@@ -4,6 +4,9 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 ### Added
+- **`ember-plugin import-icons`** converts a VS Code file icon theme (such as vscode-icons or Material Icon
+  Theme) into an Ember Code plugin: icons, file extensions, file names and folder names. Font icons,
+  `languageIds` and light variants are left out and counted. Themes may now have up to 20 000 mappings.
 - **Problems** (`Ctrl+Shift+M`, or click the error/warning counts in the status bar): every problem the language
   servers report, grouped by file with a count per file, errors first. Click a file to fold it and a problem to
   go there. The list shares the bottom panel with the terminal. The status bar now always shows the counts when a

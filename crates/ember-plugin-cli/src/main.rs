@@ -7,6 +7,7 @@
 //! ember-plugin keygen <key-file>            make an ed25519 signing key (prints the public key)
 //! ember-plugin sign <package> <key-file>    print the registry fields (sha256, size, signature)
 //! ember-plugin verify <package> <signature> <public-key>
+//! ember-plugin import-icons <vscode-extension-dir> <publisher.name> [out-dir] [--theme id]
 //! ```
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -17,6 +18,8 @@ use ember_plugin_host::package;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+mod import_icons;
+
 const WIT: &str = include_str!("../../../sdk/wit/ember-plugin.wit");
 
 const USAGE: &str = "ember-plugin - create, build, package and sign Ember Code plugins
@@ -26,7 +29,9 @@ const USAGE: &str = "ember-plugin - create, build, package and sign Ember Code p
   ember-plugin package [dir] [-o file]      check it loads, then pack <id>-<version>.ember-plugin
   ember-plugin keygen <key-file>            create an ed25519 signing key (prints the public key)
   ember-plugin sign <package> <key-file>    print the registry fields (sha256, size, signature)
-  ember-plugin verify <package> <signature> <public-key>";
+  ember-plugin verify <package> <signature> <public-key>
+  ember-plugin import-icons <vscode-extension-dir> <publisher.name> [out-dir] [--theme id]
+                                            convert a VS Code file icon theme into a plugin";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -76,6 +81,36 @@ fn run(args: &[String]) -> Result<()> {
                 println!("valid signature");
             } else {
                 bail!("the signature does not match this package and key");
+            }
+        }
+        Some("import-icons") => {
+            let usage =
+                "usage: ember-plugin import-icons <vscode-extension-dir> <publisher.name> [out-dir] [--theme id]";
+            let theme_at = args.iter().position(|a| a == "--theme");
+            let theme = theme_at.and_then(|i| args.get(i + 1)).map(String::as_str);
+            let positional: Vec<&str> = args
+                .iter()
+                .enumerate()
+                .skip(1)
+                .filter(|(i, _)| theme_at.is_none_or(|t| *i != t && *i != t + 1))
+                .map(|(_, a)| a.as_str())
+                .collect();
+            let (Some(ext), Some(id)) = (positional.first(), positional.get(1)) else { bail!(usage) };
+            let out = PathBuf::from(positional.get(2).copied().unwrap_or_else(|| id.split('.').nth(1).unwrap_or(id)));
+            let r = import_icons::import(Path::new(ext), id, &out, theme)?;
+            println!("Created {} with {} icons and {} name mappings.", out.display(), r.icons_copied, r.mappings);
+            if r.skipped_icons > 0 {
+                println!("Skipped {} mappings whose icon is a font glyph or not an SVG/PNG file.", r.skipped_icons);
+            }
+            if r.skipped_language_ids > 0 {
+                println!("Skipped {} language-id mappings (Ember picks icons by file name).", r.skipped_language_ids);
+            }
+            if r.licence_copied {
+                println!(
+                    "The original licence is in LICENSE-ICONS. Check that it allows redistribution before publishing."
+                );
+            } else {
+                println!("No licence file was found: check the icons' licence before publishing.");
             }
         }
         _ => println!("{USAGE}"),
