@@ -1762,7 +1762,7 @@ impl LspStore {
                 by_server
                     .iter()
                     .flat_map(|(server, ds)| {
-                        let encoding = self.client(server).map_or(Encoding::Utf16, |c| c.encoding);
+                        let encoding = self.encoding_of(server);
                         ds.iter().map(move |d| (encoding, d.clone()))
                     })
                     .collect()
@@ -1775,8 +1775,12 @@ impl LspStore {
                 let marks = diags
                     .into_iter()
                     .map(|(encoding, d)| DiagnosticMark {
-                        range: position_to_char(&rope, d.range.start, encoding)
-                            ..position_to_char(&rope, d.range.end, encoding),
+                        range: {
+                            let start = position_to_char(&rope, d.range.start, encoding);
+                            let end = position_to_char(&rope, d.range.end, encoding);
+                            // A problem at a point (task output) underlines the word there.
+                            start..if end > start { end } else { word_end(&rope, start) }
+                        },
                         severity: match d.severity {
                             Some(lsp::DiagnosticSeverity::ERROR) => Severity::Error,
                             Some(lsp::DiagnosticSeverity::WARNING) => Severity::Warning,
@@ -1788,6 +1792,88 @@ impl LspStore {
                 e.set_diagnostics(marks, cx);
             });
         }
+    }
+
+    /// How a source's positions count columns: its server's encoding; tasks'
+    /// output counts chars.
+    fn encoding_of(&self, source: &str) -> Encoding {
+        if source.starts_with(TASK_SOURCE) {
+            return Encoding::Utf32;
+        }
+        self.client(source).map_or(Encoding::Utf16, |c| c.encoding)
+    }
+
+    /// Replaces the problems found in a task's output (`owner`: the tool that
+    /// printed them) and shows them in the editors of their files.
+    pub fn set_task_problems(
+        &mut self,
+        task: &str,
+        owner: &str,
+        problems: Vec<crate::problem_matchers::TaskProblem>,
+        cx: &mut Context<Self>,
+    ) {
+        let key = format!("{TASK_SOURCE}{task}");
+        let mut touched: Vec<PathBuf> =
+            self.diagnostics.iter().filter(|(_, by)| by.contains_key(&key)).map(|(p, _)| p.clone()).collect();
+        for by in self.diagnostics.values_mut() {
+            by.remove(&key);
+        }
+        self.diagnostics.retain(|_, by| !by.is_empty());
+        for p in problems {
+            let path = self.docs.keys().find(|k| same_path(k, &p.path)).cloned().unwrap_or(p.path);
+            let at = lsp::Position::new(p.line, p.column);
+            let diagnostic = lsp::Diagnostic {
+                range: lsp::Range::new(at, at),
+                severity: Some(match p.severity {
+                    Severity::Error => lsp::DiagnosticSeverity::ERROR,
+                    Severity::Warning => lsp::DiagnosticSeverity::WARNING,
+                    Severity::Info => lsp::DiagnosticSeverity::INFORMATION,
+                }),
+                code: p.code.map(lsp::NumberOrString::String),
+                source: (!owner.is_empty()).then(|| owner.to_string()),
+                message: p.message,
+                ..Default::default()
+            };
+            self.diagnostics.entry(path.clone()).or_default().entry(key.clone()).or_default().push(diagnostic);
+            if !touched.contains(&path) {
+                touched.push(path);
+            }
+        }
+        for path in touched {
+            self.push_diagnostics(&path, cx);
+        }
+        cx.notify();
+    }
+
+    /// Every file's problems (hints left out), files by path and each
+    /// file's problems by severity, then position.
+    pub fn problems(&self) -> Vec<FileProblems> {
+        let mut files: Vec<FileProblems> = self
+            .diagnostics
+            .iter()
+            .map(|(path, by_server)| {
+                let mut items: Vec<Problem> = by_server
+                    .iter()
+                    .flat_map(|(server, ds)| {
+                        let encoding = self.encoding_of(server);
+                        ds.iter().filter_map(move |d| {
+                            let severity = match d.severity {
+                                Some(lsp::DiagnosticSeverity::ERROR) => Severity::Error,
+                                Some(lsp::DiagnosticSeverity::WARNING) => Severity::Warning,
+                                Some(lsp::DiagnosticSeverity::HINT) => return None,
+                                _ => Severity::Info,
+                            };
+                            Some(Problem { severity, message: diagnostic_message(d), range: d.range, encoding })
+                        })
+                    })
+                    .collect();
+                items.sort_by_key(|p| (p.severity, p.range.start.line, p.range.start.character));
+                FileProblems { path: path.clone(), items }
+            })
+            .filter(|f| !f.items.is_empty())
+            .collect();
+        files.sort_by(|a, b| a.path.cmp(&b.path));
+        files
     }
 
     /// (errors, warnings) across all files.
@@ -1809,6 +1895,39 @@ impl LspStore {
     pub fn status(&self) -> Option<String> {
         self.progress.iter().next().map(|(server, title)| format!("{server}: {title}"))
     }
+}
+
+/// Problems from a task's output are kept as if from a server of this name
+/// plus the task's.
+const TASK_SOURCE: &str = "task: ";
+
+/// The end of the word at `at` (one char when there is no word there).
+fn word_end(rope: &ropey::Rope, at: usize) -> usize {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut end = at;
+    while end < rope.len_chars() && word(rope.char(end)) {
+        end += 1;
+    }
+    if end == at && at < rope.len_chars() && rope.char(at) != '\n' {
+        end += 1;
+    }
+    end
+}
+
+/// A file's entry in the Problems list.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FileProblems {
+    pub path: PathBuf,
+    pub items: Vec<Problem>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Problem {
+    pub severity: Severity,
+    pub message: String,
+    /// In the reporting server's `encoding`.
+    pub range: lsp::Range,
+    pub encoding: Encoding,
 }
 
 /// The problem's text with where it came from: "message (eslint: no-var)".

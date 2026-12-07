@@ -45,7 +45,7 @@ Syntax highlighting (tree-sitter) covers Rust, Python, JavaScript/JSX, TypeScrip
 See the [roadmap](../../ROADMAP.md) for what is still planned.
 
 ## Language servers
-Ember Code uses language servers that are **already installed** and on your `PATH`; it doesn't download anything. For Rust: `rustup component add rust-analyzer`. Others: `typescript-language-server`, `pyright-langserver`, `gopls`, `clangd`, `vscode-json-language-server` / `-css-` / `-html-`. When one is found, you get error underlines (counts in the status bar), hover, `F12` go to definition, `Shift+F12` find references, `F2` rename, `Ctrl+.` quick fixes, parameter hints, `Ctrl+Space` completion and `Shift+Alt+F` formatting. Edits are sent incrementally when the server supports it. The **Outline** section under the Explorer lists the active file's symbols, highlights the one the cursor is in, and jumps to a symbol when you click it; click its title to fold it away.
+Ember Code uses language servers that are **already installed** and on your `PATH`; it doesn't download anything. For Rust: `rustup component add rust-analyzer`. Others: `typescript-language-server`, `pyright-langserver`, `gopls`, `clangd`, `vscode-json-language-server` / `-css-` / `-html-`. When one is found, you get error underlines (counts in the status bar; click them, or press `Ctrl+Shift+M`, for the **Problems** list of every file's errors and warnings), hover, `F12` go to definition, `Shift+F12` find references, `F2` rename, `Ctrl+.` quick fixes, parameter hints, `Ctrl+Space` completion and `Shift+Alt+F` formatting. Edits are sent incrementally when the server supports it. The **Outline** section under the Explorer lists the active file's symbols, highlights the one the cursor is in, and jumps to a symbol when you click it; click its title to fold it away.
 
 ## Git
 In a Git repository the status bar shows the branch, the explorer marks changed (**M**), new (**U**) and conflicted files, and the gutter marks lines changed since the last commit. `Ctrl+Shift+G` opens Source Control to stage, discard and commit. Ember Code runs your installed `git`, so your hooks, credential helper and commit signing apply as usual.
@@ -65,4 +65,30 @@ terminal tab, with your usual shell and `PATH`. *Tasks: Rerun Last Task* repeats
 [[task]]
 name = "Serve docs"
 command = "mdbook serve docs"
+
+[[task]]
+name = "Build"
+command = "make"
+problem_matcher = "$gcc"
+
+# Your own pattern: the numbers are the regular expression's groups.
+[[task]]
+name = "Lint"
+command = "mylint src"
+problem_matcher = { regexp = '^(.+):(\d+):(\d+) (error|warning) (.*)$', file = 1, line = 2, column = 3, severity = 4, message = 5, owner = "mylint" }
+
+# A task that keeps running: problems come from its last finished run.
+[[task]]
+name = "Watch"
+command = "node build.js --watch"
+problem_matcher = "$gcc"
+background = { begins = "build started", ends = "build finished" }
 ```
+
+**Problems from task output.** A task with a `problem_matcher` has its output read as it runs: errors and
+warnings it prints go to the **Problems** list (`Ctrl+Shift+M`) and are underlined in the files they point at.
+Running the task again replaces them. Built-in matchers: `$rustc` (also Clippy), `$tsc`, `$tsc-watch`,
+`$gcc` (also Clang), `$go`, `$eslint-stylish`, `$eslint-compact`. Cargo tasks use `$rustc` on their own, and
+`package.json` scripts that run `tsc` or `eslint` get the matching one (`tsc --watch` / `-w` as a background
+task). In a pattern, `column`, `severity` (`error`, `warning`, `info`) and `code` are optional;
+`default_severity` sets the severity when there's no such group. Relative paths are relative to the folder.

@@ -43,6 +43,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ("workbench.view.search", "workspace::FindInFiles"),
     ("workbench.action.replaceInFiles", "workspace::ReplaceInFiles"),
     ("workbench.action.terminal.toggleTerminal", "workspace::ToggleTerminal"),
+    ("workbench.actions.view.problems", "workspace::ToggleProblems"),
     ("workbench.action.togglePanel", "workspace::ToggleTerminal"),
     ("workbench.action.terminal.new", "workspace::NewTerminal"),
     ("workbench.action.terminal.kill", "workspace::KillTerminal"),
