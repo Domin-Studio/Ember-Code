@@ -73,7 +73,8 @@ Each milestone ships as reviewed pull requests. Nothing is called "supported" un
 - ✅ First comparison with VS Code: start-up and idle memory (`benches/compare-vscode.ps1`, results in `PERFORMANCE.md`)
 - ⏳ Benchmark suite vs VS Code: time-to-interactive, typing latency, large files, project search
 - ⏳ Large-workspace and large-file testing
-- ⏳ VS Code settings/keybinding import
+- ✅ VS Code settings import (`settings.json` → Ember settings, with a preview)
+- ⏳ VS Code keybinding import (needs user keybindings first)
 - ⏳ VS Code extension compatibility study (Open VSX only)
 
 ## Phase 7 — Release preparation

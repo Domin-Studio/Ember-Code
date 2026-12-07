@@ -4,6 +4,12 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 ### Added
+- **Preferences: Import VS Code Settings** reads your VS Code (or VSCodium) `settings.json`, including
+  comments and trailing commas. It shows which settings it will bring over and writes them into your Ember
+  settings file after you confirm. Covered: font, size, line height, tabs, line numbers, cursor,
+  word wrap, minimap, format on save, whitespace trimming, final newline, `files.exclude`, the
+  built-in light and dark themes, terminal font size, scrollback and profile. Everything else is
+  listed as skipped. Importing never switches telemetry on.
 - Programs plugins run in a terminal tab (Run Python File, Claude Code, …) keep the tab open after
   they end, with a footer saying so. Enter closes it. A plugin program given as a relative path
   (`.venv/bin/python`) is taken from the open folder.
