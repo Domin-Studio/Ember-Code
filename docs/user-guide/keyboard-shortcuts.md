@@ -34,6 +34,7 @@ The Command Palette always shows the shortcut that is currently in use.
 |---|---|
 | Command Palette | `Ctrl+Shift+P`, `F1` |
 | Go to File | `Ctrl+P` |
+| Go to Symbol in File (from the language server; nested symbols indented) | `Ctrl+Shift+O` |
 | Open Folder | `Ctrl+K Ctrl+O` |
 | Open File | `Ctrl+O` |
 | New Untitled File | `Ctrl+N` |

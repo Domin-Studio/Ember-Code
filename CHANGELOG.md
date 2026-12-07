@@ -4,6 +4,9 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 ### Added
+- **Go to Symbol in File** (`Ctrl+Shift+O`): the active file's functions, types, methods and fields from the
+  language server, in document order with nested symbols indented. Type to filter, Enter to jump. Ember
+  now asks servers for nested symbols, and flat lists from older servers work too.
 - Editor groups can be resized: drag the line between two groups (each keeps at least 120 px); double-click
   it to make all groups equal. A new split takes half of the group it was split from.
 - Bracket pair colours: `()`, `[]` and `{}` are coloured by nesting depth (three repeating colours per

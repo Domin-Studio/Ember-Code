@@ -240,6 +240,21 @@ impl Workspace {
                 let palette = cx.new(|cx| Palette::locations(items, cx));
                 this.attach_palette(palette, window, cx);
             }
+            LspEvent::Symbols { path, symbols, encoding } => {
+                if symbols.is_empty() {
+                    this.notify(t("lsp.no_symbols_found"), false, cx);
+                    return;
+                }
+                let items = symbols
+                    .iter()
+                    .map(|s| {
+                        let label = format!("{}{}", "    ".repeat(s.depth.min(6)), s.name);
+                        (label, Some(s.kind.to_string()), path.clone(), s.range, *encoding)
+                    })
+                    .collect();
+                let palette = cx.new(|cx| Palette::locations(items, cx).with_placeholder(t("palette.symbols").into()));
+                this.attach_palette(palette, window, cx);
+            }
             LspEvent::CodeActions(titles) => {
                 let palette = cx.new(|cx| Palette::code_actions(titles.clone(), cx));
                 this.attach_palette(palette, window, cx);
@@ -1611,6 +1626,12 @@ impl Workspace {
     fn close_extensions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.extensions_page = None;
         self.close_page(Page::Extensions, window, cx);
+    }
+
+    /// Lists the active file's symbols (functions, types…) to jump to.
+    fn on_go_to_symbol(&mut self, _: &GoToSymbol, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.active_editor().cloned() else { return };
+        self.lsp.update(cx, |l, cx| l.document_symbols(editor, cx));
     }
 
     /// Opens (or shows) the Keyboard Shortcuts tab.
@@ -3342,6 +3363,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_show_explorer))
             .on_action(cx.listener(Self::on_show_extensions))
             .on_action(cx.listener(Self::on_open_keyboard_shortcuts))
+            .on_action(cx.listener(Self::on_go_to_symbol))
             .on_action(cx.listener(Self::on_open_keybindings_file))
             .on_action(cx.listener(Self::on_show_run_and_debug))
             .on_action(cx.listener(Self::on_start_debugging))

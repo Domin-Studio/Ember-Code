@@ -49,7 +49,8 @@ Each milestone ships as reviewed pull requests. Nothing is called "supported" un
 - ⏳ Language injections (CSS/JS inside HTML, Markdown inline + fenced code), Kotlin, PowerShell, Dockerfile
 - ✅ LSP client: diagnostics (underlines + status-bar counts), hover, go to definition (F12 / Ctrl+Click), completion (Ctrl+Space + trigger characters), format document; servers found on PATH (rust-analyzer, typescript-language-server, pyright, gopls, clangd, vscode-*-language-server)
 - ✅ LSP: references, rename, code actions (with server `workspace/applyEdit`), signature help, incremental sync
-- ⏳ LSP: per-language server settings, document symbols / outline, inlay hints, semantic tokens
+- ✅ LSP: document symbols (Go to Symbol in File, Ctrl+Shift+O)
+- ⏳ LSP: per-language server settings, outline panel, workspace symbols, inlay hints, semantic tokens
 - ✅ DAP debugger: breakpoints, stepping, variables, watch, call stack, debug console (debugpy, lldb-dap, CodeLLDB, gdb, custom)
 - ✅ Debugger: conditional breakpoints, hit counts and logpoints
 - ⏳ Debugger: exception breakpoints, multi-thread UI, breakpoints following edits, run-in-terminal
