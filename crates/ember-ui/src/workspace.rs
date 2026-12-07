@@ -1435,6 +1435,9 @@ impl Workspace {
                 cx.notify();
             }
             TerminalPanelEvent::Error(e) => this.notify(e.clone(), true, cx),
+            TerminalPanelEvent::TaskProblems(task, owner, problems) => {
+                this.lsp.update(cx, |l, cx| l.set_task_problems(task, owner, problems.clone(), cx));
+            }
             TerminalPanelEvent::OpenFile(path, line, col) => {
                 let line = line.unwrap_or(1).saturating_sub(1);
                 let col = col.unwrap_or(1).saturating_sub(1);
@@ -1453,7 +1456,7 @@ impl Workspace {
     }
 
     /// Shows the Problems list in the bottom panel (in place of the terminal), or hides it.
-    fn on_toggle_problems(&mut self, _: &ToggleProblems, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn on_toggle_problems(&mut self, _: &ToggleProblems, window: &mut Window, cx: &mut Context<Self>) {
         if self.problems_visible {
             self.problems_visible = false;
             self.focus_editor_or_workspace(window, cx);
@@ -1568,9 +1571,25 @@ impl Workspace {
         let panel = self.terminal_panel(window, cx);
         self.terminal_visible = true;
         self.problems_visible = false;
-        panel.update(cx, |p, cx| p.run_command(&task.command, window, cx));
+        // With a problem matcher, errors in the output go to the Problems list.
+        let output = task.matcher.clone().zip(self.root.as_ref()).map(|(matcher, root)| crate::terminal::TaskOutput {
+            name: task.name.clone(),
+            matcher,
+            background: task.background.clone(),
+            root: root.path.clone(),
+        });
+        panel.update(cx, |p, cx| p.run_task(&task.command, output, window, cx));
         self.last_task = Some(task);
         cx.notify();
+    }
+
+    /// Runs the folder's task called `name` (debug builds: `EMBER_DEV_OPEN=task=NAME`).
+    #[cfg(debug_assertions)]
+    pub(crate) fn run_task_named(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.root.as_ref().map(|r| r.path.clone()) else { return };
+        if let Some(task) = crate::tasks::detect(&root).0.into_iter().find(|t| t.name == name) {
+            self.run_task(task, window, cx);
+        }
     }
 
     #[cfg(test)]
