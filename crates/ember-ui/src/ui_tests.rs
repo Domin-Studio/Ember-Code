@@ -921,11 +921,32 @@ fn git_status_markers_and_commit(cx: &mut TestAppContext) {
     assert_eq!(hunks, vec![ember_git::Hunk { kind: ember_git::HunkKind::Added, lines: 2..3 }]);
 
     // Commit from the Source Control panel (nothing staged = commit all).
+    // The message box takes several lines: Enter starts a new line (it doesn't
+    // commit), Up/End/Ctrl+Home move around, Ctrl+Enter commits.
     cx.simulate_keystrokes("ctrl-shift-g");
     cx.simulate_input("Add b.txt");
+    cx.simulate_keystrokes("enter enter");
+    cx.simulate_input("Body line one");
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("two");
+    cx.run_until_parked();
+    assert_eq!(git(&root, &["log", "-1", "--format=%s"]).trim(), "init", "Enter didn't commit");
+    cx.simulate_keystrokes("up end");
+    cx.simulate_input(" extra");
+    cx.simulate_keystrokes("ctrl-home");
+    cx.simulate_input("[ui] ");
+    cx.simulate_keystrokes("down down home");
+    cx.simulate_input("> ");
     cx.simulate_keystrokes("ctrl-enter");
     cx.run_until_parked();
-    assert_eq!(git(&root, &["log", "-1", "--format=%s"]).trim(), "Add b.txt");
+    assert_eq!(git(&root, &["log", "-1", "--format=%s"]).trim(), "[ui] Add b.txt");
+    assert_eq!(
+        git(&root, &["log", "-1", "--format=%B"]).trim_end(),
+        "[ui] Add b.txt
+
+> Body line one extra
+two"
+    );
     assert!(git(&root, &["status", "--porcelain"]).is_empty(), "b.txt committed; a.txt edits are unsaved");
     let entries = model.read_with(cx, |g, _| g.status.as_ref().map(|s| s.entries.len()));
     assert_eq!(entries, Some(0));
@@ -1062,14 +1083,14 @@ fn fake_language_server_with(
                             {"label": "print", "detail": "fn print()"}
                         ])),
                     ),
-                    "textDocument/documentSymbol" => send(
-                        &mut out,
+                    "textDocument/documentSymbol" => send(&mut out, {
+                        log.lock().unwrap().push(json!({"documentSymbol": msg["params"]["textDocument"]["uri"]}));
                         reply(json!([
                             {"name": "main", "kind": 12, "range": range(0, 0, 0, 12), "selectionRange": range(0, 3, 0, 7),
                              "children": [{"name": "inner", "kind": 13, "range": range(0, 10, 0, 11), "selectionRange": range(0, 10, 0, 11)}]},
                             {"name": "helper", "kind": 12, "range": range(1, 0, 1, 14), "selectionRange": range(1, 3, 1, 9)}
-                        ])),
-                    ),
+                        ]))
+                    }),
                     // A return-type hint after `helper()` on line 1. Like rust-analyzer, the first
                     // answer is empty (still indexing), then the server asks the client to ask again,
                     // and the next answer is "content modified" (the project is still loading).
@@ -1794,8 +1815,9 @@ fn language_server_references_rename_code_actions_and_signatures(cx: &mut TestAp
     cx.simulate_keystrokes("ctrl-end");
     cx.simulate_input("x");
     cx.executor().advance_clock(std::time::Duration::from_millis(200)); // the sync debounce
-    wait_until(cx, |_| !log.lock().unwrap().is_empty());
-    let change = log.lock().unwrap()[0][0].clone();
+    // (The log also notes symbol requests from the Outline: changes are the arrays.)
+    wait_until(cx, |_| log.lock().unwrap().iter().any(|m| m.is_array()));
+    let change = log.lock().unwrap().iter().find(|m| m.is_array()).unwrap()[0].clone();
     assert_eq!(change["text"], "x");
     assert_eq!(change["range"]["start"]["line"], 2, "{change}");
     cx.simulate_keystrokes("backspace");
@@ -3574,4 +3596,121 @@ fn inlay_hints_are_drawn_inside_the_text_and_follow_edits(cx: &mut TestAppContex
     cx.update(|window, _| window.refresh());
     cx.run_until_parked();
     assert_eq!(editor.read_with(cx, |e, _| e.row_texts_for_test())[1], "fn abhelper() {}");
+}
+
+#[gpui::test]
+fn multiline_input_moves_between_lines_and_keeps_pasted_newlines(cx: &mut TestAppContext) {
+    init(cx);
+    // In a 400 px wide box, as in a panel (on its own it would be 0 px wide).
+    struct Holder(Entity<crate::input::TextInput>);
+    impl gpui::Render for Holder {
+        fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+            use gpui::{ParentElement, Styled};
+            gpui::div().w(gpui::px(400.)).child(self.0.clone())
+        }
+    }
+    let (holder, cx) = cx
+        .add_window_view(|_, cx| Holder(gpui::AppContext::new(cx, |cx| crate::input::TextInput::multiline("", 5, cx))));
+    let input = holder.read_with(cx, |h, _| h.0.clone());
+    cx.update(|window, cx| window.focus(&input.focus_handle(cx)));
+    cx.simulate_input("one");
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("two");
+    // Up then Home: the start of the first line; Up again on the first row: the very start.
+    cx.simulate_keystrokes("up home");
+    cx.simulate_input(">");
+    cx.simulate_keystrokes("up");
+    assert_eq!(input.read_with(cx, |i, _| i.selection_for_test()), (0..0, false));
+    // Ctrl+End, then a paste with Windows line endings keeps its lines (as \n).
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("a\r\nb".into()));
+    cx.simulate_keystrokes("ctrl-end ctrl-v");
+    assert_eq!(input.read_with(cx, |i, _| i.text().to_string()), ">one\ntwoa\nb");
+    // Shift+Up selects back to the line above.
+    cx.simulate_keystrokes("shift-up shift-home");
+    let (sel, reversed) = input.read_with(cx, |i, _| i.selection_for_test());
+    assert_eq!((sel.end, reversed), (11, true));
+    assert_eq!(&">one\ntwoa\nb"[sel.start..], "twoa\nb");
+
+    // A line longer than the box wraps: Down from its start goes to the
+    // second row of the same line, not past it.
+    let long = "word ".repeat(30);
+    cx.update(|_, cx| input.update(cx, |i, cx| i.set_text(&long, cx)));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("ctrl-home down");
+    let (sel, _) = input.read_with(cx, |i, _| i.selection_for_test());
+    assert!(sel.is_empty() && sel.start > 20 && sel.start < 80, "{sel:?}");
+    cx.simulate_keystrokes("up");
+    assert_eq!(input.read_with(cx, |i, _| i.selection_for_test()).0, 0..0);
+}
+
+#[gpui::test]
+fn outline_lists_symbols_follows_the_cursor_and_reveals(cx: &mut TestAppContext) {
+    init(cx);
+    let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    crate::lsp::TEST_LAUNCHER.with(|t| *t.borrow_mut() = Some(fake_language_server_with(log.clone())));
+    let symbol_requests = move || log.lock().unwrap().iter().filter(|m| m.get("documentSymbol").is_some()).count();
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("main.rs");
+    std::fs::write(
+        &file,
+        "fn main() {}
+fn helper() {}
+",
+    )
+    .unwrap();
+    let root = dir.path().to_path_buf();
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_folder(root.clone(), window, cx)));
+    let outline = ws.read_with(cx, |ws, _| ws.outline_for_test());
+    let rows = |cx: &mut VisualTestContext| outline.read_with(cx, |o, _| o.rows_for_test());
+    let current = |cx: &mut VisualTestContext| outline.read_with(cx, |o, _| o.current_for_test());
+
+    // Opening a file fills the outline once its server is up (it may start after
+    // the outline first asks).
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(file.clone(), window, cx)));
+    wait_until(cx, |cx| !rows(cx).is_empty());
+    assert_eq!(rows(cx), ["main", "  inner", "helper"]);
+    let editor = ws.read_with(cx, |ws, _| ws.active_editor_for_test().unwrap());
+
+    // The symbol the cursor is in is highlighted, the innermost one first.
+    assert_eq!(current(cx).as_deref(), Some("inner"), "the cursor starts on line 0");
+    cx.update(|_, cx| editor.update(cx, |e, cx| e.reveal_range(16..16, cx)));
+    cx.run_until_parked();
+    assert_eq!(current(cx).as_deref(), Some("helper"));
+
+    // Clicking a symbol selects its name.
+    cx.update(|_, cx| editor.update(cx, |e, cx| e.reveal_range(0..0, cx)));
+    cx.update(|_, cx| outline.update(cx, |o, cx| o.reveal_for_test("helper", cx)));
+    cx.run_until_parked();
+    assert_eq!(selection(&editor, cx), 16..22);
+
+    // Typing asks again once it pauses: one request for several keys.
+    let before = symbol_requests();
+    cx.update(|window, cx| window.focus(&editor.focus_handle(cx)));
+    cx.simulate_input("a");
+    cx.simulate_input("b");
+    cx.executor().advance_clock(std::time::Duration::from_millis(500));
+    wait_until(cx, |_| symbol_requests() > before);
+    cx.executor().advance_clock(std::time::Duration::from_millis(500));
+    cx.run_until_parked();
+    assert_eq!(symbol_requests(), before + 1);
+
+    // Closed, the section asks for nothing; opened again, it catches up.
+    cx.update(|_, cx| outline.update(cx, |o, cx| o.toggle_for_test(cx)));
+    let before = symbol_requests();
+    cx.simulate_input("c");
+    cx.executor().advance_clock(std::time::Duration::from_millis(500));
+    cx.run_until_parked();
+    assert_eq!(symbol_requests(), before, "closed: no request");
+    cx.update(|_, cx| outline.update(cx, |o, cx| o.toggle_for_test(cx)));
+    cx.update(|_, cx| outline.update(cx, |o, cx| o.toggle_for_test(cx)));
+    cx.update(|window, cx| window.focus(&editor.focus_handle(cx)));
+    cx.simulate_keystrokes("ctrl-s"); // saved, so it closes without asking
+    cx.run_until_parked();
+    cx.simulate_keystrokes("ctrl-w");
+    cx.run_until_parked();
+    assert!(rows(cx).is_empty(), "no file, no symbols");
+    cx.update(|_, cx| outline.update(cx, |o, cx| o.toggle_for_test(cx)));
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(file.clone(), window, cx)));
+    wait_until(cx, |cx| rows(cx).len() == 3);
 }
