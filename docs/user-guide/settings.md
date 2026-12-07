@@ -39,6 +39,34 @@ file and the rest of that file is kept as it was.
 
 Language-specific blocks (`"[rust]": {…}`) and extension settings are skipped.
 
+## Language servers
+Each language server can be configured in an `[lsp."<name>"]` table, in the user or the workspace file.
+Built-in names: `rust-analyzer`, `TypeScript`, `Pyright`, `gopls`, `clangd`, `JSON`, `CSS`, `HTML`. A
+plugin's server uses the name in its `plugin.toml`. Saving a change restarts that server only.
+
+```toml
+[lsp.rust-analyzer]
+args = []                          # replaces the server's arguments
+command = "D:/tools/rust-analyzer" # a different program (name on PATH or full path)
+initialization_options = { cargo = { features = "all" } }   # sent once at startup
+
+# Answers to the server's `workspace/configuration` requests, merged over its defaults.
+[lsp.rust-analyzer.settings.rust-analyzer]
+checkOnSave = false
+
+[lsp.Pyright]
+enabled = false                    # never start it
+
+# A server Ember doesn't know: give it a command and the language ids it serves.
+# It is preferred over the built-in server for those languages.
+[lsp.intelephense]
+command = "intelephense"
+args = ["--stdio"]
+languages = ["php"]
+```
+
+If a configured `command` isn't found, a notification says which table to check.
+
 ## Example
 ```toml
 [editor]
@@ -56,6 +84,7 @@ minimap = true             # code overview beside the scrollbar (View: Toggle Mi
 format_on_save = false     # format with a plugin's formatter (e.g. Prettier) or the language server before saving
 bracket_colors = true      # colour (), [] and {} by nesting depth (files with a grammar)
 inline_diagnostics = true  # each line's worst error/warning after its end, with a tinted line (like Error Lens)
+semantic_highlighting = true  # colours from the language server (parameters, constants, macros…) over the grammar's
 inlay_hints = true         # the language server's inline hints: parameter names, inferred types
 inline_blame = true        # author, date and commit of the cursor's line, after its end (Git)
 word_wrap = false          # soft-wrap long lines at the window edge (Alt+Z); files over 4 MB never wrap

@@ -51,15 +51,16 @@ Each milestone ships as reviewed pull requests. Nothing is called "supported" un
 - ✅ LSP client: diagnostics (underlines + status-bar counts), hover, go to definition (F12 / Ctrl+Click), completion (Ctrl+Space + trigger characters), format document; servers found on PATH (rust-analyzer, typescript-language-server, pyright, gopls, clangd, vscode-*-language-server)
 - ✅ LSP: references, rename, code actions (with server `workspace/applyEdit`), signature help, incremental sync
 - ✅ LSP: document symbols (Go to Symbol in File, Ctrl+Shift+O)
-- ✅ LSP: inlay hints (types, parameter names; `editor.inlay_hints`)
+- ✅ LSP: per-server settings (`[lsp.<name>]`: enable, command, args, settings, initialization options, new servers)
 - ✅ LSP: outline (symbols of the active file under the Explorer)
+- ✅ LSP: inlay hints (types, parameter names; `editor.inlay_hints`)
 - ✅ LSP: workspace symbols (Go to Symbol in Workspace, Ctrl+T)
-- ⏳ LSP: per-language server settings, semantic tokens
+- ✅ LSP: semantic highlighting (semantic tokens over the grammar's colours; `editor.semantic_highlighting`)
 - ✅ DAP debugger: breakpoints, stepping, variables, watch, call stack, debug console (debugpy, lldb-dap, CodeLLDB, gdb, custom)
 - ✅ Debugger: conditional breakpoints, hit counts and logpoints
 - ⏳ Debugger: exception breakpoints, multi-thread UI, breakpoints following edits, run-in-terminal
 - ✅ Task runner (tasks.toml, Cargo, npm/pnpm/yarn scripts; runs in a terminal tab)
-- ⏳ Tasks: problem matchers (errors from task output into the Problems list), background tasks
+- ✅ Tasks: problem matchers (errors from task output into the Problems list), background tasks
 
 ## Phase 4 — Plugin ecosystem
 - ✅ WIT API `ember:plugin@0.1`, Wasmtime plugin host (no WASI, permission-checked host calls, memory cap, per-call fuel), permission prompt with remembered approvals, palette commands, status-bar text, install from folder, example plugin
@@ -83,7 +84,7 @@ Each milestone ships as reviewed pull requests. Nothing is called "supported" un
 - ✅ Large-workspace and large-file testing: 100 MB text, 10 MB single line, 4 MB code, 100 000-file project (`ember-bench`, results in `PERFORMANCE.md`)
 - ✅ VS Code settings import (`settings.json` → Ember settings, with a preview)
 - ✅ VS Code keybinding import (`keybindings.json` → `keybindings.toml`, with a preview)
-- ⏳ VS Code extension compatibility study (Open VSX only)
+- ✅ VS Code extension compatibility study (Open VSX top 100; `docs/research/VSCODE_EXTENSION_COMPAT.md`): no extension host; language servers, debug adapters and converters instead
 
 ## Phase 7 — Release preparation
 - ⏳ Windows installer (MSIX/MSI), Linux packages, macOS bundle

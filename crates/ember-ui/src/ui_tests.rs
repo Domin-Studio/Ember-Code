@@ -1106,6 +1106,7 @@ fn fake_language_server_with(
             let mut reader = std::io::BufReader::new(server_read);
             let mut out = server_write;
             let mut doc_uri = Value::Null;
+            let mut token_requests = 0;
             let mut hint_requests = 0;
             while let Ok(Some(msg)) = ember_lsp::read_message(&mut reader) {
                 let id = msg.get("id").cloned();
@@ -1135,6 +1136,11 @@ fn fake_language_server_with(
                             "executeCommandProvider": {"commands": ["fake.applyEdit"]},
                             "documentFormattingProvider": true,
                             "documentSymbolProvider": true,
+                            "semanticTokensProvider": {
+                                "legend": {"tokenTypes": ["function", "keyword", "punctuation", "variable"],
+                                           "tokenModifiers": ["declaration", "readonly"]},
+                                "full": true
+                            },
                             "inlayHintProvider": true,
                             "workspaceSymbolProvider": true,
                             "completionProvider": {"triggerCharacters": ["."]}
@@ -1209,6 +1215,25 @@ fn fake_language_server_with(
                             {"name": "helper", "kind": 12, "range": range(1, 0, 1, 14), "selectionRange": range(1, 3, 1, 9)}
                         ]))
                     }),
+                    // The first answer says the project is still loading.
+                    "textDocument/semanticTokens/full" => {
+                        token_requests += 1;
+                        log.lock().unwrap().push(json!({"semanticTokens": token_requests}));
+                        if token_requests == 1 {
+                            send(
+                                &mut out,
+                                json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32801, "message": "content modified"}}),
+                            );
+                        } else {
+                            // fn(keyword) main(function) ((punctuation) helper(function) x(readonly variable)
+                            send(
+                                &mut out,
+                                reply(
+                                    json!({"data": [0, 0, 2, 1, 0,  0, 3, 4, 0, 1,  0, 4, 1, 2, 0,  1, 3, 6, 0, 0,  0, 7, 1, 3, 2]}),
+                                ),
+                            );
+                        }
+                    }
                     // A return-type hint after `helper()` on line 1. Like rust-analyzer, the first
                     // answer is empty (still indexing), then the server asks the client to ask again,
                     // and the next answer is "content modified" (the project is still loading).
@@ -1284,10 +1309,14 @@ fn named_language_servers(
                     continue;
                 }
                 match msg["method"].as_str().unwrap_or("") {
-                    "initialize" => send(
-                        &mut out,
-                        reply(json!({"capabilities": {"textDocumentSync": 1, "codeActionProvider": true}})),
-                    ),
+                    "initialize" => {
+                        let options = msg["params"]["initializationOptions"].clone();
+                        log.lock().unwrap().push((format!("init:{name}"), options));
+                        send(
+                            &mut out,
+                            reply(json!({"capabilities": {"textDocumentSync": 1, "codeActionProvider": true}})),
+                        )
+                    }
                     "initialized" => send(
                         &mut out,
                         json!({"jsonrpc": "2.0", "id": 900, "method": "workspace/configuration",
@@ -1725,6 +1754,114 @@ console.log( answer )
 }
 
 #[gpui::test]
+fn problems_panel_lists_problems_by_file_and_opens_them(cx: &mut TestAppContext) {
+    init(cx);
+    crate::lsp::TEST_LAUNCHER.with(|t| *t.borrow_mut() = Some(fake_language_server()));
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("src")).unwrap();
+    let main = dir.path().join("main.rs");
+    let other = dir.path().join("src").join("b.rs");
+    std::fs::write(
+        &main,
+        "fn main() {}
+",
+    )
+    .unwrap();
+    std::fs::write(
+        &other,
+        "fn bbbb() {}
+",
+    )
+    .unwrap();
+    let root = dir.path().to_path_buf();
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_folder(root.clone(), window, cx)));
+
+    // Ctrl+Shift+M shows the list; with no problems yet it says so.
+    cx.update(|window, cx| window.focus(&ws.focus_handle(cx)));
+    cx.simulate_keystrokes("ctrl-shift-m");
+    let panel = ws.read_with(cx, |ws, _| ws.problems_for_test()).expect("the list is shown");
+    let rows = |cx: &mut VisualTestContext| panel.read_with(cx, |p, _| p.rows_for_test());
+    assert!(rows(cx).is_empty());
+
+    // The server's problems appear as files are opened, grouped by file.
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(main.clone(), window, cx)));
+    wait_until(cx, |cx| rows(cx).len() == 2);
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(other.clone(), window, cx)));
+    wait_until(cx, |cx| rows(cx).len() == 4);
+    assert_eq!(rows(cx), ["main.rs", "  unused function [1:4]", "src/b.rs", "  unused function [1:4]"]);
+
+    // A file row folds its problems; a problem opens its file there.
+    cx.update(|_, cx| panel.update(cx, |p, cx| p.click_row_for_test(0, cx)));
+    assert_eq!(rows(cx), ["main.rs", "src/b.rs", "  unused function [1:4]"]);
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(main.clone(), window, cx)));
+    cx.update(|_, cx| panel.update(cx, |p, cx| p.click_row_for_test(2, cx)));
+    cx.run_until_parked();
+    let editor = ws.read_with(cx, |ws, _| ws.active_editor_for_test().unwrap());
+    assert_eq!(editor.read_with(cx, |e, _| e.path().map(|p| p.to_path_buf())), Some(other.clone()));
+    assert_eq!(selection(&editor, cx), 3..7);
+
+    // Toggled again, the list is hidden.
+    cx.simulate_keystrokes("ctrl-shift-m");
+    assert!(ws.read_with(cx, |ws, _| ws.problems_for_test()).is_none());
+}
+
+#[gpui::test]
+fn semantic_tokens_colour_names_follow_edits_and_retry(cx: &mut TestAppContext) {
+    init(cx);
+    let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    crate::lsp::TEST_LAUNCHER.with(|t| *t.borrow_mut() = Some(fake_language_server_with(log.clone())));
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("main.rs");
+    std::fs::write(
+        &file,
+        "fn main() {}
+fn helper(x: u8) {}
+",
+    )
+    .unwrap();
+    let root = dir.path().to_path_buf();
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_folder(root.clone(), window, cx)));
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(file.clone(), window, cx)));
+    cx.run_until_parked();
+    let editor = ws.read_with(cx, |ws, _| ws.active_editor_for_test().unwrap());
+    let spans = |cx: &mut VisualTestContext| {
+        editor.read_with(cx, |e, _| {
+            e.semantic_spans_for_test().iter().map(|s| (s.range.clone(), s.name)).collect::<Vec<_>>()
+        })
+    };
+
+    // The first answer is "content modified"; it is asked again and then shown.
+    // Punctuation keeps the grammar's colour; a readonly variable is a constant.
+    wait_until(cx, |cx| {
+        cx.executor().advance_clock(std::time::Duration::from_millis(100));
+        !spans(cx).is_empty()
+    });
+    assert_eq!(spans(cx), [(0..2, "keyword"), (3..7, "function"), (16..22, "function"), (23..24, "constant")]);
+
+    // Typing moves the colours with the text before the server answers again.
+    cx.update(|window, cx| window.focus(&editor.focus_handle(cx)));
+    cx.simulate_keystrokes("ctrl-home");
+    cx.simulate_input(
+        "//
+",
+    );
+    assert_eq!(spans(cx), [(3..5, "keyword"), (6..10, "function"), (19..25, "function"), (26..27, "constant")]);
+
+    // Turning the setting off stops the requests.
+    let asked = log.lock().unwrap().iter().filter(|v| v.get("semanticTokens").is_some()).count();
+    cx.update(|_, cx| {
+        gpui::BorrowAppContext::update_global::<SettingsState, _>(cx, |s, _| s.0.editor.semantic_highlighting = false)
+    });
+    cx.simulate_input("x");
+    cx.executor().advance_clock(std::time::Duration::from_secs(2));
+    cx.run_until_parked();
+    let after = log.lock().unwrap().iter().filter(|v| v.get("semanticTokens").is_some()).count();
+    assert_eq!(asked, after);
+}
+
+#[gpui::test]
 fn language_server_features(cx: &mut TestAppContext) {
     init(cx);
     crate::lsp::TEST_LAUNCHER.with(|t| *t.borrow_mut() = Some(fake_language_server()));
@@ -2073,7 +2210,7 @@ fn settings_page_changes_apply_at_once(cx: &mut TestAppContext) {
     cx.update(|window, cx| window.focus(&ws.focus_handle(cx)));
     cx.simulate_keystrokes("ctrl-,");
     let page = ws.read_with(cx, |ws, _| ws.settings_page_for_test()).expect("settings tab is shown");
-    assert_eq!(page.read_with(cx, |p, cx| p.visible_for_test(cx)), 30);
+    assert_eq!(page.read_with(cx, |p, cx| p.visible_for_test(cx)), 31);
 
     // Search narrows the list (labels, descriptions and keys).
     cx.update(|_, cx| page.update(cx, |p, cx| p.set_search_for_test("minimap", cx)));
@@ -2143,7 +2280,7 @@ fn plugin_settings_appear_in_the_settings_page_and_restart_the_plugin(cx: &mut T
     cx.update(|window, cx| window.focus(&ws.focus_handle(cx)));
     cx.simulate_keystrokes("ctrl-,");
     let page = ws.read_with(cx, |ws, _| ws.settings_page_for_test()).expect("settings tab is shown");
-    assert_eq!(page.read_with(cx, |p, cx| p.visible_for_test(cx)), 30 + 3);
+    assert_eq!(page.read_with(cx, |p, cx| p.visible_for_test(cx)), 31 + 3);
     cx.update(|_, cx| page.update(cx, |p, cx| p.set_search_for_test("word count", cx)));
     assert_eq!(page.read_with(cx, |p, cx| p.visible_for_test(cx)), 3, "the plugin's name finds its settings");
 
@@ -2279,6 +2416,94 @@ fn dragging_a_file_onto_a_folder_moves_it(cx: &mut TestAppContext) {
     assert!(!root.join("a.txt").exists());
     let paths = ws.read_with(cx, |ws, cx| ws.editor_paths_for_test(cx));
     assert_eq!(paths, vec![Some(root.join("src/a.txt"))], "the open tab follows the file");
+}
+
+#[gpui::test]
+fn task_output_problems_go_to_the_problems_list_and_editors(cx: &mut TestAppContext) {
+    init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    std::fs::create_dir_all(root.join(".ember")).unwrap();
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(
+        root.join(".ember/tasks.toml"),
+        "[[task]]\nname = \"Build\"\ncommand = \"echo build\"\nproblem_matcher = \"$rustc\"\n",
+    )
+    .unwrap();
+    let main = root.join("src").join("main.rs");
+    std::fs::write(&main, "fn main() {\n    let total = 1;\n}\n").unwrap();
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_folder(root.clone(), window, cx)));
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(main.clone(), window, cx)));
+    cx.run_until_parked();
+    let editor = ws.read_with(cx, |ws, _| ws.active_editor_for_test().unwrap());
+    let run_build = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| window.focus(&ws.focus_handle(cx)));
+        cx.simulate_keystrokes("ctrl-shift-b");
+        cx.simulate_input("Build");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let panel = ws.read_with(cx, |ws, _| ws.terminal_for_test()).expect("terminal shown");
+        panel.read_with(cx, |p, _| p.active_view()).expect("the task's terminal")
+    };
+    // What the compiler prints arrives in the task's terminal; once it pauses, it is searched.
+    let print = |view: &Entity<crate::terminal::TerminalView>, text: &str, cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                v.feed_for_test(text.replace('\n', "\r\n").as_bytes());
+                v.output_changed(cx);
+            })
+        });
+        cx.executor().advance_clock(std::time::Duration::from_millis(400));
+        cx.run_until_parked();
+    };
+    let problems = |cx: &mut VisualTestContext| {
+        ws.read_with(cx, |ws, cx| ws.lsp_for_test().read(cx).problems())
+            .iter()
+            .flat_map(|f| f.items.iter().map(|p| (f.path.clone(), p.message.clone())).collect::<Vec<_>>())
+            .collect::<Vec<_>>()
+    };
+
+    let first = run_build(cx);
+    print(
+        &first,
+        "   Compiling demo v0.1.0\nwarning: unused variable: `total`\n --> src/main.rs:2:9\n  |\n\nerror[E0425]: cannot find value `x` in this scope\n --> src/lib.rs:4:5\n",
+        cx,
+    );
+    assert_eq!(
+        problems(cx),
+        [
+            (root.join("src").join("lib.rs"), "cannot find value `x` in this scope (rustc: E0425)".to_string()),
+            (main.clone(), "unused variable: `total` (rustc)".to_string()),
+        ]
+    );
+    // The open file shows the warning under the word it is about.
+    let marks = editor.read_with(cx, |e, _| e.diagnostics_for_test().to_vec());
+    assert_eq!(marks.len(), 1);
+    assert_eq!((marks[0].range.clone(), marks[0].severity), (20..25, crate::editor::Severity::Warning));
+    // Ctrl+Shift+M swaps the task's terminal for the list (and Ctrl+` back).
+    cx.simulate_keystrokes("ctrl-shift-m");
+    assert!(ws.read_with(cx, |ws, _| ws.terminal_for_test()).is_none());
+    let list = ws.read_with(cx, |ws, _| ws.problems_for_test()).expect("the list is shown");
+    assert_eq!(list.read_with(cx, |p, _| p.rows_for_test()).len(), 4);
+    cx.update(|window, cx| window.focus(&ws.focus_handle(cx)));
+    cx.simulate_keystrokes("ctrl-`");
+    assert!(ws.read_with(cx, |ws, _| ws.problems_for_test()).is_none());
+    assert!(ws.read_with(cx, |ws, _| ws.terminal_for_test()).is_some());
+
+    // Running it again replaces them with what the new run prints; the old
+    // terminal is no longer searched.
+    let second = run_build(cx);
+    assert_ne!(first.entity_id(), second.entity_id());
+    print(&second, "   Compiling demo v0.1.0\n    Finished dev profile\n", cx);
+    assert!(problems(cx).is_empty(), "{:?}", problems(cx));
+    assert!(editor.read_with(cx, |e, _| e.diagnostics_for_test().is_empty()));
+    print(&first, "error: stale\n --> src/main.rs:1:1\n", cx);
+    assert!(problems(cx).is_empty(), "the first run's terminal is not searched any more");
+    for _ in 0..2 {
+        let panel = ws.read_with(cx, |ws, _| ws.terminal_for_test()).unwrap();
+        cx.update(|_, cx| panel.update(cx, |p, cx| p.kill_active(cx)));
+    }
 }
 
 #[gpui::test]
@@ -3970,6 +4195,93 @@ fn multiline_input_moves_between_lines_and_keeps_pasted_newlines(cx: &mut TestAp
     assert!(sel.is_empty() && sel.start > 20 && sel.start < 80, "{sel:?}");
     cx.simulate_keystrokes("up");
     assert_eq!(input.read_with(cx, |i, _| i.selection_for_test()).0, 0..0);
+}
+
+#[gpui::test]
+fn lsp_settings_change_disable_and_add_servers(cx: &mut TestAppContext) {
+    use ember_lsp::serde_json::json;
+    init(cx);
+    let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let launches = std::sync::Arc::new(std::sync::Mutex::new(Vec::<(String, String, Vec<String>)>::new()));
+    let inner = named_language_servers(log.clone());
+    let recorded = launches.clone();
+    let launcher: crate::lsp::Launcher = std::sync::Arc::new(move |config, root, on_event| {
+        recorded.lock().unwrap().push((config.name.clone(), config.command.clone(), config.args.clone()));
+        inner(config, root, on_event)
+    });
+    crate::lsp::TEST_LAUNCHER.with(|t| *t.borrow_mut() = Some(launcher));
+    let set_lsp = |cx: &mut VisualTestContext, toml_text: &str| {
+        let table: std::collections::BTreeMap<String, ember_settings::LspServerSettings> =
+            toml::from_str(toml_text).unwrap();
+        cx.update(|_, cx| gpui::BorrowAppContext::update_global::<SettingsState, _>(cx, |s, _| s.0.lsp = table));
+        cx.run_until_parked();
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("proj");
+    std::fs::create_dir(&root).unwrap();
+    let file = root.join("main.rs");
+    std::fs::write(
+        &file,
+        "fn main() {}
+",
+    )
+    .unwrap();
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+
+    // (Opening a folder reads its settings, so they are set after.)
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_folder(root.clone(), window, cx)));
+    cx.run_until_parked();
+    // The built-in rust-analyzer with other arguments, settings and startup options.
+    set_lsp(
+        cx,
+        r#"
+        [rust-analyzer]
+        args = ["--log", "x"]
+        initialization_options = { cargo = { features = "all" } }
+        settings = { rust-analyzer = { checkOnSave = false } }
+        "#,
+    );
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(file.clone(), window, cx)));
+    cx.run_until_parked();
+    let editor = ws.read_with(cx, |ws, _| ws.active_editor_for_test().unwrap());
+    let messages = |cx: &mut VisualTestContext| {
+        editor.read_with(cx, |e, _| e.diagnostics_for_test().iter().map(|d| d.message.clone()).collect::<Vec<_>>())
+    };
+    let logged = |key: &str| log.lock().unwrap().iter().find(|(n, _)| n == key).map(|(_, v)| v.clone());
+    wait_until(cx, |cx| messages(cx) == ["rust-analyzer says hi"]);
+    assert_eq!(
+        launches.lock().unwrap()[0],
+        ("rust-analyzer".to_string(), "rust-analyzer".to_string(), vec!["--log".to_string(), "x".to_string()])
+    );
+    assert_eq!(logged("init:rust-analyzer"), Some(json!({"cargo": {"features": "all"}})));
+    wait_until(cx, |_| logged("rust-analyzer").is_some());
+    assert_eq!(logged("rust-analyzer"), Some(json!([{"rust-analyzer": {"checkOnSave": false}}])));
+
+    // Switched off, it stops and its problems go.
+    set_lsp(
+        cx,
+        "[rust-analyzer]
+enabled = false
+",
+    );
+    wait_until(cx, |cx| messages(cx).is_empty());
+
+    // A server of one's own for the language starts in its place.
+    set_lsp(
+        cx,
+        r#"
+        [rust-analyzer]
+        enabled = false
+        [my-rust]
+        command = "my-rust-ls"
+        args = ["--stdio"]
+        languages = ["rust"]
+        "#,
+    );
+    wait_until(cx, |cx| messages(cx) == ["my-rust says hi"]);
+    let last = launches.lock().unwrap().last().cloned().unwrap();
+    assert_eq!(last, ("my-rust".to_string(), "my-rust-ls".to_string(), vec!["--stdio".to_string()]));
+    assert_eq!(launches.lock().unwrap().len(), 2, "rust-analyzer wasn't started again");
 }
 
 #[gpui::test]
