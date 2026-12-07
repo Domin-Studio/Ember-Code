@@ -4,6 +4,10 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 ### Added
+- **Multi-line commit messages**: in Source Control, Enter starts a new line in the message box and `Ctrl+Enter`
+  commits. The box grows with the message up to 10 lines, then scrolls, and long lines wrap. Up/Down move
+  between rows, Home/End go to the start or end of the line, and `Ctrl+Home`/`Ctrl+End` to the start or end
+  of the message. Pasted text keeps its line breaks.
 - **Search in the terminal** (`Ctrl+F` inside a terminal): searches the output and scrollback, with match case,
   whole word and regex. All matches on screen are highlighted, and Enter steps up through older output
   (Shift+Enter goes down), scrolling to each match. `Ctrl+F` used to be sent to the shell.

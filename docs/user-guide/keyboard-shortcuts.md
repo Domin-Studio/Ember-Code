@@ -121,6 +121,7 @@ Terminal search starts at the newest match and highlights every match on screen;
 |---|---|
 | Source Control panel | `Ctrl+Shift+G` |
 | Commit (from the message box) | `Ctrl+Enter`; with nothing staged, all changes are committed |
+| New line in the commit message | `Enter` (the box grows up to 10 lines and wraps long lines; `Up`/`Down` move between rows) |
 | Switch branch | click the branch in the status bar, or *Git: Switch Branch…* in the palette |
 | Fetch / Pull / Push | *Git: Fetch*, *Git: Pull*, *Git: Push* in the palette |
 | See a file's changes | click it in Source Control, or *Git: Open Changes* for the current file (the row's file icon opens the file itself) |
