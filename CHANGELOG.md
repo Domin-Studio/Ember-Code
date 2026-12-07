@@ -6,6 +6,11 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 ### Fixed
 - Explorer rows highlight from side to side on hover and selection, not just behind the icon and name.
 ### Added
+- Keyboard shortcuts can be changed. **Preferences: Keyboard Shortcuts** (`Ctrl+K Ctrl+S`) lists every
+  command with its shortcut and records new ones (single keys or two-step chords) without running
+  them. **Remove** clears a shortcut and **Reset** restores the default. Shortcuts shared by several
+  commands are pointed out. Changes go to `keybindings.toml`, which is applied when saved in the
+  editor. The Command Palette shows the shortcuts actually in use.
 - **Preferences: Import VS Code Settings** reads your VS Code (or VSCodium) `settings.json`, including
   comments and trailing commas. It shows which settings it will bring over and writes them into your Ember
   settings file after you confirm. Covered: font, size, line height, tabs, line numbers, cursor,

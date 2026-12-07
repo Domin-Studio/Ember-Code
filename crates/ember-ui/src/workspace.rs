@@ -7,6 +7,7 @@ use crate::explorer::{Explorer, ExplorerEvent};
 use crate::extensions_page::ExtensionsPage;
 use crate::find::{FindBar, FindEvent};
 use crate::git::{GitEvent, GitModel, SourceControlEvent, SourceControlPanel};
+use crate::keybindings_page::{KeybindingsPage, KeybindingsPageEvent};
 use crate::lsp::{LspEvent, LspStore};
 use crate::palette::{Palette, PaletteEvent, PaletteMode};
 use crate::plugins::{PluginEvent, PluginStore};
@@ -18,6 +19,7 @@ use crate::settings_page::{SettingsPage, SettingsPageEvent};
 enum Page {
     Settings,
     Extensions,
+    Keybindings,
 }
 use crate::terminal::{TerminalPanel, TerminalPanelEvent};
 use crate::theme::{ActiveTheme, SettingsState, ThemeState, c};
@@ -119,6 +121,7 @@ pub struct Workspace {
     /// The Settings page tab, and whether it is the one shown.
     settings_page: Option<(Entity<SettingsPage>, Subscription)>,
     extensions_page: Option<Entity<ExtensionsPage>>,
+    keybindings_page: Option<(Entity<KeybindingsPage>, Subscription)>,
     /// The page shown instead of an editor, if any.
     active_page: Option<Page>,
     theme_before_preview: Option<String>,
@@ -298,6 +301,7 @@ impl Workspace {
             blame_task: None,
             settings_page: None,
             extensions_page: None,
+            keybindings_page: None,
             active_page: None,
             task_choices: Vec::new(),
             last_task: None,
@@ -773,6 +777,13 @@ impl Workspace {
                         || root.as_ref().is_some_and(|r| *path == r.join(".ember").join("settings.toml"));
                     if is_settings {
                         this.reload_settings(root.as_deref(), cx);
+                        cx.refresh_windows();
+                    }
+                    // Saving keybindings.toml applies it.
+                    if crate::user_keybindings_path().is_some_and(|p| p == *path) {
+                        for e in crate::load_keybindings(cx) {
+                            this.notify(e, true, cx);
+                        }
                         cx.refresh_windows();
                     }
                 }
@@ -1538,6 +1549,56 @@ impl Workspace {
         self.close_page(Page::Extensions, window, cx);
     }
 
+    /// Opens (or shows) the Keyboard Shortcuts tab.
+    fn on_open_keyboard_shortcuts(&mut self, _: &OpenKeyboardShortcuts, window: &mut Window, cx: &mut Context<Self>) {
+        if self.keybindings_page.is_none() {
+            let page = cx.new(KeybindingsPage::new);
+            let sub = cx.subscribe(&page, |this, _, ev: &KeybindingsPageEvent, cx| match ev {
+                KeybindingsPageEvent::Changed(errors) => {
+                    for e in errors {
+                        this.notify(e.clone(), true, cx);
+                    }
+                    cx.notify();
+                }
+            });
+            self.keybindings_page = Some((page, sub));
+        }
+        self.active_page = Some(Page::Keybindings);
+        self.group = 0;
+        if let Some((page, _)) = &self.keybindings_page {
+            let search = page.read(cx).search_input();
+            window.focus(&search.focus_handle(cx));
+        }
+        self.update_title(window, cx);
+        cx.notify();
+    }
+
+    fn close_keybindings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.keybindings_page = None;
+        self.close_page(Page::Keybindings, window, cx);
+    }
+
+    /// Opens keybindings.toml (created with a header comment if missing).
+    fn on_open_keybindings_file(&mut self, _: &OpenKeybindingsFile, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = crate::user_keybindings_path() else {
+            self.notify(t("notice.theme_session"), false, cx);
+            return;
+        };
+        if !path.exists()
+            && let Err(e) = ember_settings::keybindings::set_command(&path, "", &[])
+        {
+            self.notify(e.to_string(), true, cx);
+        }
+        self.open_file(path, window, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn keybindings_page_for_test(&self) -> Option<Entity<KeybindingsPage>> {
+        (self.active_page == Some(Page::Keybindings))
+            .then(|| self.keybindings_page.as_ref().map(|(p, _)| p.clone()))
+            .flatten()
+    }
+
     fn close_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         if self.active_page == Some(page) {
             self.active_page = None;
@@ -1551,6 +1612,7 @@ impl Workspace {
         match page {
             Page::Settings => t("settings.title"),
             Page::Extensions => t("ext.title"),
+            Page::Keybindings => t("keys.title"),
         }
     }
 
@@ -2030,6 +2092,7 @@ impl Workspace {
         match self.active_page {
             Some(Page::Settings) => self.close_settings(window, cx),
             Some(Page::Extensions) => self.close_extensions(window, cx),
+            Some(Page::Keybindings) => self.close_keybindings(window, cx),
             None => self.close_tab_at(self.cur().active, window, cx),
         }
     }
@@ -2630,109 +2693,72 @@ impl Workspace {
                     }))
             }))
             .when(g == 0 && self.settings_page.is_some(), |d| {
-                let active = self.active_page == Some(Page::Settings);
-                d.child(
-                    div()
-                        .id("tab-settings")
-                        .group("tab-settings")
-                        .relative()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .pl_3()
-                        .pr_1()
-                        .h_full()
-                        .flex_none()
-                        .cursor_pointer()
-                        .border_r_1()
-                        .border_color(c(ui.border))
-                        .text_sm()
-                        .when(active, |d| d.bg(c(ui.tab_active)))
-                        .when(!active, |d| d.hover(|s| s.bg(c(ui.hover))))
-                        .text_color(c(if active { ui.text } else { ui.text_muted }))
-                        .when(active, |d| {
-                            d.child(div().absolute().top_0().left_0().right_0().h(px(2.)).bg(c(ui.accent)))
-                        })
-                        .child(svg().path("icons/settings.svg").size(px(14.)).text_color(c(ui.accent)))
-                        .child(t("settings.title"))
-                        .child(
-                            div()
-                                .id("tab-settings-close")
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .size(px(20.))
-                                .rounded_sm()
-                                .hover(|s| s.bg(c(ui.active)))
-                                .child(
-                                    svg()
-                                        .path("icons/close.svg")
-                                        .size(px(14.))
-                                        .text_color(c(ui.text_muted))
-                                        .when(!active, |s| s.invisible().group_hover("tab-settings", |s| s.visible())),
-                                )
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.close_settings(window, cx)
-                                })),
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| this.on_open_settings(&OpenSettings, window, cx))),
-                )
+                d.child(self.page_tab(Page::Settings, "settings", "icons/settings.svg", cx))
             })
             .when(g == 0 && self.extensions_page.is_some(), |d| {
-                let active = self.active_page == Some(Page::Extensions);
-                d.child(
-                    div()
-                        .id("tab-extensions")
-                        .group("tab-extensions")
-                        .relative()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .pl_3()
-                        .pr_1()
-                        .h_full()
-                        .flex_none()
-                        .cursor_pointer()
-                        .border_r_1()
-                        .border_color(c(ui.border))
-                        .text_sm()
-                        .when(active, |d| d.bg(c(ui.tab_active)))
-                        .when(!active, |d| d.hover(|s| s.bg(c(ui.hover))))
-                        .text_color(c(if active { ui.text } else { ui.text_muted }))
-                        .when(active, |d| {
-                            d.child(div().absolute().top_0().left_0().right_0().h(px(2.)).bg(c(ui.accent)))
-                        })
-                        .child(svg().path("icons/extensions.svg").size(px(14.)).text_color(c(ui.accent)))
-                        .child(t("ext.title"))
-                        .child(
-                            div()
-                                .id("tab-extensions-close")
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .size(px(20.))
-                                .rounded_sm()
-                                .hover(|s| s.bg(c(ui.active)))
-                                .child(
-                                    svg()
-                                        .path("icons/close.svg")
-                                        .size(px(14.))
-                                        .text_color(c(ui.text_muted))
-                                        .when(!active, |s| {
-                                            s.invisible().group_hover("tab-extensions", |s| s.visible())
-                                        }),
-                                )
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.close_extensions(window, cx)
-                                })),
-                        )
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.on_show_extensions(&ShowExtensions, window, cx)),
-                        ),
-                )
+                d.child(self.page_tab(Page::Extensions, "extensions", "icons/extensions.svg", cx))
             })
+            .when(g == 0 && self.keybindings_page.is_some(), |d| {
+                d.child(self.page_tab(Page::Keybindings, "keybindings", "icons/command.svg", cx))
+            })
+    }
+
+    /// The tab of a page (Settings, Extensions, Keyboard Shortcuts).
+    fn page_tab(&self, page: Page, name: &'static str, icon: &'static str, cx: &Context<Self>) -> impl IntoElement {
+        let ui = cx.theme().ui.clone();
+        let active = self.active_page == Some(page);
+        let group: SharedString = format!("tab-{name}").into();
+        div()
+            .id(gpui::ElementId::Name(group.clone()))
+            .group(group.clone())
+            .relative()
+            .flex()
+            .items_center()
+            .gap_2()
+            .pl_3()
+            .pr_1()
+            .h_full()
+            .flex_none()
+            .cursor_pointer()
+            .border_r_1()
+            .border_color(c(ui.border))
+            .text_sm()
+            .when(active, |d| d.bg(c(ui.tab_active)))
+            .when(!active, |d| d.hover(|s| s.bg(c(ui.hover))))
+            .text_color(c(if active { ui.text } else { ui.text_muted }))
+            .when(active, |d| d.child(div().absolute().top_0().left_0().right_0().h(px(2.)).bg(c(ui.accent))))
+            .child(svg().path(icon).size(px(14.)).text_color(c(ui.accent)))
+            .child(Self::page_title(page))
+            .child(
+                div()
+                    .id(gpui::ElementId::Name(format!("tab-{name}-close").into()))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(20.))
+                    .rounded_sm()
+                    .hover(|s| s.bg(c(ui.active)))
+                    .child(
+                        svg()
+                            .path("icons/close.svg")
+                            .size(px(14.))
+                            .text_color(c(ui.text_muted))
+                            .when(!active, |s| s.invisible().group_hover(group.clone(), |s| s.visible())),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        match page {
+                            Page::Settings => this.close_settings(window, cx),
+                            Page::Extensions => this.close_extensions(window, cx),
+                            Page::Keybindings => this.close_keybindings(window, cx),
+                        }
+                    })),
+            )
+            .on_click(cx.listener(move |this, _, window, cx| match page {
+                Page::Settings => this.on_open_settings(&OpenSettings, window, cx),
+                Page::Extensions => this.on_show_extensions(&ShowExtensions, window, cx),
+                Page::Keybindings => this.on_open_keyboard_shortcuts(&OpenKeyboardShortcuts, window, cx),
+            }))
     }
 
     /// One editor group: its tabs, then the page (Settings, Extensions) or
@@ -3155,11 +3181,13 @@ impl Render for Workspace {
         let page: Option<AnyElement> = match self.active_page {
             Some(Page::Settings) => self.settings_page.as_ref().map(|(p, _)| p.clone().into_any_element()),
             Some(Page::Extensions) => self.extensions_page.clone().map(|p| p.into_any_element()),
+            Some(Page::Keybindings) => self.keybindings_page.as_ref().map(|(p, _)| p.clone().into_any_element()),
             None => None,
         };
         let has_tabs = self.groups.iter().any(|g| !g.editors.is_empty())
             || self.settings_page.is_some()
-            || self.extensions_page.is_some();
+            || self.extensions_page.is_some()
+            || self.keybindings_page.is_some();
         let main: AnyElement = if has_tabs {
             let mut page = page;
             let groups: Vec<AnyElement> = (0..self.groups.len())
@@ -3206,6 +3234,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_toggle_word_wrap))
             .on_action(cx.listener(Self::on_show_explorer))
             .on_action(cx.listener(Self::on_show_extensions))
+            .on_action(cx.listener(Self::on_open_keyboard_shortcuts))
+            .on_action(cx.listener(Self::on_open_keybindings_file))
             .on_action(cx.listener(Self::on_show_run_and_debug))
             .on_action(cx.listener(Self::on_start_debugging))
             .on_action(cx.listener(Self::on_stop_debugging))
