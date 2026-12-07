@@ -66,6 +66,12 @@ jobs:
       - name: Report binary size
         shell: pwsh
         run: "'{0:N1} MB' -f ((Get-Item target/release/ember.exe).Length / 1MB)"
+      # Starts the real app on a file; it types into itself, quits without
+      # saving, and must report the first paint and every key. Runner numbers
+      # are printed but not compared: CI machines vary too much.
+      - name: Trace smoke test (time-to-interactive, typing)
+        shell: pwsh
+        run: ./benches/trace-ember.ps1 -Runs 1 -Keys 50 -Check
       - name: Build, install and uninstall the MSI
         shell: pwsh
         run: |

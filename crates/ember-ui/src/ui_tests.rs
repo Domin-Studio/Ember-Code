@@ -4412,3 +4412,52 @@ fn helper() {}
     cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(file.clone(), window, cx)));
     wait_until(cx, |cx| rows(cx).len() == 3);
 }
+
+fn trace_lines(path: &std::path::Path) -> Vec<String> {
+    std::fs::read_to_string(path).unwrap_or_default().lines().map(str::to_owned).collect()
+}
+
+#[gpui::test]
+fn the_perf_trace_records_the_first_paint_and_each_typed_key(cx: &mut TestAppContext) {
+    let trace_dir = tempfile::tempdir().unwrap();
+    let trace = trace_dir.path().join("trace.jsonl");
+    crate::perf::start_for_test(&trace, None);
+    let (_ws, editor, _dir, cx) = workspace_with_file("fn main() {}\n", cx);
+    cx.update(|window, cx| window.focus(&editor.focus_handle(cx)));
+    cx.run_until_parked();
+    let lines = trace_lines(&trace);
+    assert_eq!(lines.len(), 1, "only the first paint so far: {lines:?}");
+    assert!(lines[0].starts_with(r#"{"event":"interactive","since_start_ms":"#), "{lines:?}");
+
+    cx.simulate_input("a");
+    cx.run_until_parked();
+    cx.simulate_input("b");
+    cx.run_until_parked();
+    let lines = trace_lines(&trace);
+    crate::perf::stop_for_test();
+    let keys: Vec<_> = lines.iter().filter(|l| l.starts_with(r#"{"event":"key","ms":"#)).collect();
+    assert_eq!(keys.len(), 2, "one line per typed key: {lines:?}");
+    assert_eq!(lines.iter().filter(|l| l.contains("interactive")).count(), 1);
+}
+
+#[gpui::test]
+fn the_perf_trace_can_type_by_itself_and_never_saves(cx: &mut TestAppContext) {
+    let trace_dir = tempfile::tempdir().unwrap();
+    let trace = trace_dir.path().join("trace.jsonl");
+    crate::perf::start_for_test(&trace, Some(5));
+    let (_ws, editor, dir, cx) = workspace_with_file("fn main() {}\n", cx);
+    cx.run_until_parked();
+    for _ in 0..40 {
+        cx.executor().advance_clock(std::time::Duration::from_millis(100));
+        cx.run_until_parked();
+    }
+    let lines = trace_lines(&trace);
+    crate::perf::stop_for_test();
+    assert_eq!(lines.iter().filter(|l| l.starts_with(r#"{"event":"key""#)).count(), 5, "{lines:?}");
+    let summary = lines.last().expect("trace written");
+    assert!(summary.starts_with(r#"{"event":"typing","count":5,"#), "{lines:?}");
+    let text = editor.read_with(cx, |e, _| e.state.buffer.text());
+    assert!(text.starts_with("the q"), "typed into the opened file: {text:?}");
+    let on_disk = std::fs::read_to_string(dir.path().join("notes.txt")).unwrap();
+    assert_eq!(on_disk, "fn main() {}\n", "nothing typed is saved");
+}
