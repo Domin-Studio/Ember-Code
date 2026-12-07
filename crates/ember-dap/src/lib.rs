@@ -38,8 +38,52 @@ impl std::error::Error for DapError {}
 /// Events from the adapter (and the end of the connection).
 #[derive(Debug, Clone)]
 pub enum AdapterEvent {
-    Event { event: String, body: Value },
+    Event {
+        event: String,
+        body: Value,
+    },
+    /// The adapter asks the IDE to start the program in a terminal; answer
+    /// with [`Client::respond`].
+    RunInTerminal {
+        request_seq: i64,
+        arguments: Value,
+    },
     Exited,
+}
+
+/// What a `runInTerminal` request asks for.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RunInTerminal {
+    pub title: String,
+    pub cwd: Option<String>,
+    pub args: Vec<String>,
+    /// Variables to set; `None` asks for one to be removed (not supported:
+    /// the terminal can only add variables).
+    pub env: Vec<(String, Option<String>)>,
+}
+
+impl RunInTerminal {
+    pub fn parse(arguments: &Value) -> Result<RunInTerminal, String> {
+        let args: Vec<String> = arguments
+            .get("args")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+            .unwrap_or_default();
+        if args.is_empty() {
+            return Err("runInTerminal without a program".into());
+        }
+        let env = arguments
+            .get("env")
+            .and_then(Value::as_object)
+            .map(|m| m.iter().map(|(k, v)| (k.clone(), v.as_str().map(str::to_string))).collect())
+            .unwrap_or_default();
+        Ok(RunInTerminal {
+            title: arguments.get("title").and_then(Value::as_str).unwrap_or("Debug").to_string(),
+            cwd: arguments.get("cwd").and_then(Value::as_str).filter(|c| !c.is_empty()).map(str::to_string),
+            args,
+            env,
+        })
+    }
 }
 
 type Pending = Arc<Mutex<HashMap<i64, oneshot::Sender<Result<Value, DapError>>>>>;
@@ -114,7 +158,13 @@ impl Client {
                                 event: msg.get("event").and_then(Value::as_str).unwrap_or_default().to_string(),
                                 body: msg.get("body").cloned().unwrap_or(Value::Null),
                             }),
-                            // Reverse requests (runInTerminal, startDebugging…) aren't supported yet.
+                            Some("request") if msg.get("command").and_then(Value::as_str) == Some("runInTerminal") => {
+                                on_event(AdapterEvent::RunInTerminal {
+                                    request_seq: msg.get("seq").and_then(Value::as_i64).unwrap_or(0),
+                                    arguments: msg.get("arguments").cloned().unwrap_or(Value::Null),
+                                })
+                            }
+                            // Other reverse requests (startDebugging…) aren't supported.
                             Some("request") => {
                                 let reply = json!({
                                     "type": "response", "seq": 0,
@@ -161,6 +211,23 @@ impl Client {
         }
     }
 
+    /// Answers a reverse request from the adapter.
+    pub fn respond(&self, request_seq: i64, command: &str, result: Result<Value, String>) {
+        let seq = self.seq.fetch_add(1, Ordering::Relaxed);
+        let msg = match result {
+            Ok(body) => json!({
+                "seq": seq, "type": "response", "request_seq": request_seq,
+                "command": command, "success": true, "body": body
+            }),
+            Err(message) => json!({
+                "seq": seq, "type": "response", "request_seq": request_seq,
+                "command": command, "success": false, "message": message
+            }),
+        };
+        let mut w = self.writer.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = write_message(&mut *w, &msg);
+    }
+
     /// The `initialize` arguments Ember Code sends.
     pub fn initialize_arguments(adapter_id: &str) -> Value {
         json!({
@@ -172,7 +239,7 @@ impl Client {
             "columnsStartAt1": true,
             "pathFormat": "path",
             "supportsVariableType": true,
-            "supportsRunInTerminalRequest": false,
+            "supportsRunInTerminalRequest": true,
         })
     }
 }
@@ -293,7 +360,31 @@ pub mod fake {
                         };
                         next(&mut out, json!({"type": "event", "event": "stopped", "body": stop}));
                     }
-                    "launch" => next(&mut out, reply(Value::Null)),
+                    "launch" => {
+                        next(&mut out, reply(Value::Null));
+                        let a = &msg["arguments"];
+                        if a["console"] == "integratedTerminal" {
+                            next(
+                                &mut out,
+                                json!({"type": "request", "command": "runInTerminal", "arguments": {
+                                    "kind": "integrated", "title": "Fake program", "cwd": a["cwd"],
+                                    "args": a["terminalArgs"], "env": {"EMBER_FAKE": "from-the-adapter", "UNSET_ME": null}
+                                }}),
+                            );
+                        }
+                    }
+                    // The answer to runInTerminal.
+                    "runInTerminal" if msg["type"] == "response" => {
+                        let output = if msg["success"] == true {
+                            "runInTerminal ok\n".to_string()
+                        } else {
+                            format!("runInTerminal failed: {}\n", msg["message"].as_str().unwrap_or(""))
+                        };
+                        next(
+                            &mut out,
+                            json!({"type": "event", "event": "output", "body": {"category": "console", "output": output}}),
+                        );
+                    }
                     "threads" => next(
                         &mut out,
                         reply(json!({"threads": [{"id": 1, "name": "main"}, {"id": 2, "name": "worker"}]})),
@@ -559,5 +650,76 @@ mod real_adapter {
         assert_eq!(info["description"], "bad value", "{info}");
         block(client.request("continue", json!({"threadId": thread}))).unwrap();
         wait("terminated");
+    }
+
+    /// `console = "terminal"`: debugpy asks for a terminal with
+    /// runInTerminal; starting what it asks for (as the IDE does in a
+    /// terminal tab) gives a working session.
+    #[test]
+    #[ignore]
+    fn debugpy_runs_the_program_in_a_terminal() {
+        let python = std::env::var("EMBER_TEST_PYTHON").expect("set EMBER_TEST_PYTHON");
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("prog.py");
+        std::fs::write(&script, "import os\nanswer = os.environ.get('EMBER_FROM_TEST', '?')\nprint(answer)\n").unwrap();
+        let (tx, rx) = std::sync::mpsc::channel::<AdapterEvent>();
+        let client = Client::spawn(&[python, "-m".into(), "debugpy.adapter".into()], dir.path(), move |e| {
+            let _ = tx.send(e);
+        })
+        .unwrap();
+        let block = futures::executor::block_on;
+        block(client.request("initialize", Client::initialize_arguments("debugpy"))).unwrap();
+        let config: Configuration = toml::from_str(&format!(
+            "name = \"t\"\ntype = \"debugpy\"\nconsole = \"terminal\"\nprogram = '{}'\nenv = {{ EMBER_FROM_TEST = \"yes\" }}\n",
+            script.display()
+        ))
+        .unwrap();
+        let args = config.arguments(dir.path(), None);
+        assert_eq!(args["console"], "integratedTerminal");
+        let launch = client.request("launch", args);
+        let mut program = None;
+        let mut stopped = None;
+        let mut configured = false;
+        while stopped.is_none() {
+            match rx.recv_timeout(std::time::Duration::from_secs(30)).expect("events") {
+                AdapterEvent::Event { event, .. } if event == "initialized" && !configured => {
+                    configured = true;
+                    let bps = json!({"source": {"path": script}, "breakpoints": [{"line": 3}]});
+                    block(client.request("setBreakpoints", bps)).unwrap();
+                    block(client.request("configurationDone", Value::Null)).unwrap();
+                }
+                AdapterEvent::RunInTerminal { request_seq, arguments } => {
+                    let req = RunInTerminal::parse(&arguments).unwrap();
+                    let mut cmd = Command::new(&req.args[0]);
+                    cmd.args(&req.args[1..]).stdout(Stdio::null()).stderr(Stdio::null());
+                    if let Some(cwd) = &req.cwd {
+                        cmd.current_dir(cwd);
+                    }
+                    for (k, v) in &req.env {
+                        match v {
+                            Some(v) => cmd.env(k, v),
+                            None => cmd.env_remove(k),
+                        };
+                    }
+                    program = Some(cmd.spawn().unwrap());
+                    client.respond(request_seq, "runInTerminal", Ok(json!({})));
+                }
+                AdapterEvent::Event { event, body } if event == "stopped" => stopped = Some(body),
+                AdapterEvent::Exited => panic!("the adapter ended"),
+                _ => {}
+            }
+        }
+        block(launch).unwrap();
+        assert!(program.is_some(), "debugpy asked for a terminal");
+        let thread = stopped.unwrap()["threadId"].as_i64().unwrap();
+        let stack = block(client.request("stackTrace", json!({"threadId": thread}))).unwrap();
+        assert_eq!(stack["stackFrames"][0]["line"], 3, "{stack}");
+        let frame = stack["stackFrames"][0]["id"].as_i64().unwrap();
+        let eval =
+            block(client.request("evaluate", json!({"expression": "answer", "frameId": frame, "context": "repl"})))
+                .unwrap();
+        assert_eq!(eval["result"], "'yes'", "the program got the configuration's environment");
+        block(client.request("continue", json!({"threadId": thread}))).unwrap();
+        let _ = program.unwrap().wait();
     }
 }

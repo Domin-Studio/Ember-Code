@@ -470,6 +470,7 @@
 "debug.starting" = "{name} başlatılıyor…"
 "debug.prelaunch_failed" = "Başlatma öncesi komut başarısız oldu; hata ayıklama başlatılmadı."
 "debug.couldnt_start" = "Hata ayıklama başlatılamadı: {error}"
+"debug.run_in_terminal_failed" = "{program} bir terminalde başlatılamadı"
 "debug.exited" = "Program {code} koduyla çıktı."
 "debug.ended" = "Hata ayıklama oturumu sona erdi."
 "debug.no_value" = "(değer yok)"

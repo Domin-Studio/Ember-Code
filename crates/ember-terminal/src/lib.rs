@@ -216,6 +216,7 @@ impl Terminal {
         env.insert("TERM".to_string(), "xterm-256color".to_string());
         env.insert("COLORTERM".to_string(), "truecolor".to_string());
         env.insert("TERM_PROGRAM".to_string(), "ember-code".to_string());
+        env.extend(profile.env.iter().cloned());
         let options = tty::Options {
             shell: Some(tty::Shell::new(profile.program.clone(), profile.args.clone())),
             working_directory: cwd.filter(|d| d.is_dir()),

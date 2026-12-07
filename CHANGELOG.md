@@ -4,6 +4,10 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 ### Added
+- **Breakpoints follow edits**: adding or removing lines above a breakpoint moves it with its code, in the
+  gutter, the Breakpoints list and a running debug session.
+- **Run in terminal**: with `console = "terminal"` in `.ember/launch.toml`, the debug adapter starts the
+  program in a terminal tab, so it can read input. Works with debugpy, lldb-dap and CodeLLDB.
 - **Exception breakpoints**: the Breakpoints section lists the debug adapter's exception filters (such as
   debugpy's *Raised Exceptions* and *Uncaught Exceptions*) as checkboxes. A stop on an exception says so at the
   top of the Run and Debug view, with the type and message from the adapter.

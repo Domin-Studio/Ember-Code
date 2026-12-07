@@ -7,11 +7,18 @@ pub struct Profile {
     pub name: String,
     pub program: String,
     pub args: Vec<String>,
+    /// Extra environment variables for the process.
+    pub env: Vec<(String, String)>,
 }
 
 impl Profile {
     pub fn new(name: &str, program: &str, args: &[&str]) -> Self {
-        Self { name: name.into(), program: program.into(), args: args.iter().map(|s| s.to_string()).collect() }
+        Self {
+            name: name.into(),
+            program: program.into(),
+            args: args.iter().map(|s| s.to_string()).collect(),
+            env: Vec::new(),
+        }
     }
 }
 

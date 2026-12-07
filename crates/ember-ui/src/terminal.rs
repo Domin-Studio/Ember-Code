@@ -1182,7 +1182,7 @@ impl TerminalPanel {
     /// Splits the active terminal: a new shell beside it in the same tab.
     fn on_split(&mut self, _: &SplitTerminal, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.terminals.get(self.active).map(|p| p.tab) else { return };
-        self.open(None, Some(tab), window, cx);
+        self.open(None, Some(tab), None, window, cx);
     }
 
     fn on_focus_next_pane(&mut self, _: &FocusNextPane, window: &mut Window, cx: &mut Context<Self>) {
@@ -1245,22 +1245,43 @@ impl TerminalPanel {
     /// Runs a program (not a shell) in a new tab that stays after it ends, so
     /// its output can be read; Enter then closes it.
     pub fn run_program(&mut self, profile: Profile, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_program_in(profile, None, window, cx);
+    }
+
+    /// Like [`Self::run_program`], in `cwd` (else the folder). Returns
+    /// whether the tab opened.
+    pub fn run_program_in(
+        &mut self,
+        profile: Profile,
+        cwd: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let before = self.terminals.len();
-        self.new_terminal(Some(profile), window, cx);
+        self.open(Some(profile), None, cwd, window, cx);
         if self.terminals.len() > before
             && let Some(view) = self.active_view()
         {
             view.update(cx, |v, _| v.keep_open_on_exit = true);
+            return true;
         }
+        false
     }
 
     pub fn new_terminal(&mut self, profile: Option<Profile>, window: &mut Window, cx: &mut Context<Self>) {
-        self.open(profile, None, window, cx);
+        self.open(profile, None, None, window, cx);
     }
 
     /// Starts a terminal in a new tab, or as a pane of tab `split` (right of
     /// the active pane).
-    fn open(&mut self, profile: Option<Profile>, split: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+    fn open(
+        &mut self,
+        profile: Option<Profile>,
+        split: Option<usize>,
+        cwd: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.profile_menu = None;
         let profile =
             profile.or_else(|| ember_terminal::resolve_profile(&cx.settings().terminal.shell, &self.profiles));
@@ -1269,7 +1290,7 @@ impl TerminalPanel {
             return;
         };
         let name = profile.name.clone();
-        let cwd = self.cwd.clone();
+        let cwd = cwd.or_else(|| self.cwd.clone());
         let view = match TerminalView::spawn(profile, cwd, cx) {
             Ok(v) => v,
             Err(e) => {

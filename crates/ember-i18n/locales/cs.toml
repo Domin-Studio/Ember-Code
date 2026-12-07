@@ -470,6 +470,7 @@
 "debug.starting" = "Spouštění {name}…"
 "debug.prelaunch_failed" = "Příkaz před spuštěním selhal; ladění nebylo spuštěno."
 "debug.couldnt_start" = "Ladění nelze spustit: {error}"
+"debug.run_in_terminal_failed" = "{program} se nepodařilo spustit v terminálu"
 "debug.exited" = "Program skončil s kódem {code}."
 "debug.ended" = "Relace ladění skončila."
 "debug.no_value" = "(bez hodnoty)"

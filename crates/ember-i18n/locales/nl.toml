@@ -470,6 +470,7 @@
 "debug.starting" = "{name} starten…"
 "debug.prelaunch_failed" = "De opdracht vóór het starten is mislukt; foutopsporing niet gestart."
 "debug.couldnt_start" = "Kan foutopsporing niet starten: {error}"
+"debug.run_in_terminal_failed" = "Kan {program} niet starten in een terminal"
 "debug.exited" = "Het programma is beëindigd met code {code}."
 "debug.ended" = "Foutopsporingssessie beëindigd."
 "debug.no_value" = "(geen waarde)"

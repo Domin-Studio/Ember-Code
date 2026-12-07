@@ -62,6 +62,8 @@ pub enum EditorEvent {
     ToggleBreakpoint(usize),
     /// Add a breakpoint on this (0-based) line if needed and edit its condition.
     EditBreakpoint(usize),
+    /// An edit moved breakpoints: (old line, new line), 0-based.
+    BreakpointsMoved(Vec<(usize, usize)>),
 }
 
 /// Scroll position shared by editors that scroll together (the two sides of
@@ -145,6 +147,9 @@ pub struct Editor {
     cursor_reported: (usize, u64),
     /// Breakpoint lines and the line execution is stopped on (0-based).
     breakpoints: Vec<(usize, BreakpointMark)>,
+    /// Where each breakpoint's line starts (a char position), kept up to
+    /// date through edits so breakpoints move with their code.
+    breakpoint_anchors: Vec<usize>,
     exec_line: Option<usize>,
     /// Scrollbar drag in progress: how far below the thumb's top it was grabbed.
     scrollbar_grab: Option<f32>,
@@ -562,6 +567,7 @@ impl Editor {
             conflicts: None,
             cursor_reported: (usize::MAX, 0),
             breakpoints: Vec::new(),
+            breakpoint_anchors: Vec::new(),
             exec_line: None,
             scrollbar_grab: None,
             drag_minimap: false,
@@ -923,6 +929,7 @@ impl Editor {
                 });
             }
         }
+        self.move_breakpoints(&changes, cx);
         self.push_to_peers(changes, cx);
         let v = self.state.buffer.version();
         if v != self.last_version {
@@ -1045,9 +1052,51 @@ impl Editor {
         exec_line: Option<usize>,
         cx: &mut Context<Self>,
     ) {
+        if !breakpoints.is_empty() {
+            // Edits are needed to move breakpoints with their code.
+            self.state.buffer.set_track_changes(true);
+        }
+        let buffer = &self.state.buffer;
+        let last = buffer.len_lines().saturating_sub(1);
+        self.breakpoint_anchors = breakpoints.iter().map(|(l, _)| buffer.line_to_char((*l).min(last))).collect();
         if self.breakpoints != breakpoints || self.exec_line != exec_line {
             self.breakpoints = breakpoints;
             self.exec_line = exec_line;
+            cx.notify();
+        }
+    }
+
+    /// Moves breakpoints with their code through `changes`, and tells the
+    /// debugger which ones moved. Two that land on one line become one.
+    fn move_breakpoints(&mut self, changes: &[ember_text::Transaction], cx: &mut Context<Self>) {
+        if self.breakpoints.is_empty() || changes.is_empty() {
+            return;
+        }
+        for anchor in &mut self.breakpoint_anchors {
+            for tx in changes {
+                *anchor = tx.map_pos(*anchor, ember_text::Assoc::After);
+            }
+        }
+        let buffer = &self.state.buffer;
+        let len = buffer.len_chars();
+        let mut moved = Vec::new();
+        let mut kept: Vec<(usize, BreakpointMark)> = Vec::new();
+        let mut anchors = Vec::new();
+        for ((line, mark), anchor) in self.breakpoints.iter().zip(&self.breakpoint_anchors) {
+            let anchor = (*anchor).min(len);
+            let new_line = buffer.char_to_line(anchor);
+            if new_line != *line {
+                moved.push((*line, new_line));
+            }
+            if !kept.iter().any(|(l, _)| *l == new_line) {
+                kept.push((new_line, *mark));
+                anchors.push(buffer.line_to_char(new_line));
+            }
+        }
+        if !moved.is_empty() {
+            self.breakpoints = kept;
+            self.breakpoint_anchors = anchors;
+            cx.emit(EditorEvent::BreakpointsMoved(moved));
             cx.notify();
         }
     }

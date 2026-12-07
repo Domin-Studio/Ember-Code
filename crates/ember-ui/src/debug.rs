@@ -83,6 +83,9 @@ pub enum DebugEvent {
     /// Breakpoints changed (editors redraw their gutter dots).
     Breakpoints,
     Notice(String, bool),
+    /// The adapter asks to start the program in a terminal; answer with
+    /// [`DebugModel::respond_run_in_terminal`].
+    RunInTerminal(i64, ember_dap::RunInTerminal),
 }
 
 /// What a breakpoint does besides stopping. Empty strings mean "not set".
@@ -256,6 +259,21 @@ impl DebugModel {
         }
     }
 
+    /// Moves breakpoints after an edit: `moves` are (old line, new line),
+    /// 1-based, all applied at once. Two that meet keep the first.
+    pub fn move_breakpoints(&mut self, path: &Path, moves: &[(usize, usize)], cx: &mut Context<Self>) {
+        let Some(old) = self.breakpoints.get(path) else { return };
+        let mut new = BTreeMap::new();
+        for (line, bp) in old {
+            let to = moves.iter().find(|(from, _)| from == line).map_or(*line, |m| m.1);
+            new.entry(to).or_insert_with(|| bp.clone());
+        }
+        if new != *old {
+            self.breakpoints.insert(path.to_path_buf(), new);
+            self.breakpoints_changed(path, cx);
+        }
+    }
+
     fn breakpoints_changed(&mut self, path: &Path, cx: &mut Context<Self>) {
         self.send_breakpoints(path, cx);
         cx.emit(DebugEvent::Breakpoints);
@@ -389,6 +407,13 @@ impl DebugModel {
                 return;
             }
             AdapterEvent::Event { event, body } => (event, body),
+            AdapterEvent::RunInTerminal { request_seq, arguments } => {
+                match ember_dap::RunInTerminal::parse(&arguments) {
+                    Ok(request) => cx.emit(DebugEvent::RunInTerminal(request_seq, request)),
+                    Err(e) => self.respond_run_in_terminal(request_seq, Err(e)),
+                }
+                return;
+            }
         };
         match name.as_str() {
             "initialized" => {
@@ -578,6 +603,16 @@ impl DebugModel {
             .ok();
         })
         .detach();
+    }
+
+    /// Tells the adapter whether the program's terminal started.
+    pub fn respond_run_in_terminal(&mut self, request_seq: i64, result: Result<(), String>) {
+        if let Err(e) = &result {
+            self.log("stderr", e.clone());
+        }
+        if let Some(client) = &self.client {
+            client.respond(request_seq, "runInTerminal", result.map(|()| json!({})));
+        }
     }
 
     /// The thread whose stack is shown.

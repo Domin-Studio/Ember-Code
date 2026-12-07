@@ -470,6 +470,7 @@
 "debug.starting" = "{name} を開始しています…"
 "debug.prelaunch_failed" = "起動前コマンドが失敗したため、デバッグを開始しません。"
 "debug.couldnt_start" = "デバッグを開始できません: {error}"
+"debug.run_in_terminal_failed" = "{program} をターミナルで起動できませんでした"
 "debug.exited" = "プログラムはコード {code} で終了しました。"
 "debug.ended" = "デバッグ セッションが終了しました。"
 "debug.no_value" = "(値なし)"

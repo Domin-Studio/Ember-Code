@@ -471,6 +471,7 @@
 "debug.starting" = "Starting {name}…"
 "debug.prelaunch_failed" = "The pre-launch command failed; not starting."
 "debug.couldnt_start" = "Couldn't start debugging: {error}"
+"debug.run_in_terminal_failed" = "Couldn't start {program} in a terminal"
 "debug.exited" = "The program exited with code {code}."
 "debug.ended" = "Debug session ended."
 "debug.no_value" = "(no value)"

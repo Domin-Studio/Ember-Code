@@ -43,6 +43,10 @@ pub struct Configuration {
     /// for example); otherwise `python` on PATH.
     #[serde(default)]
     pub python: Option<String>,
+    /// Where the program runs: `internal` (default; its output goes to the
+    /// Debug Console) or `terminal` (a terminal tab, so it can read input).
+    #[serde(default)]
+    pub console: Option<String>,
     /// For `type = "custom"`: the adapter's command line.
     #[serde(default)]
     pub adapter: Vec<String>,
@@ -95,9 +99,15 @@ impl Configuration {
         if !self.env.is_empty() {
             args["env"] = json!(self.env.iter().map(|(k, v)| (k.clone(), sub(v))).collect::<BTreeMap<_, _>>());
         }
+        let terminal = self.console.as_deref() == Some("terminal");
+        match self.kind.as_str() {
+            "lldb-dap" if terminal => args["runInTerminal"] = json!(true),
+            "codelldb" if terminal => args["terminal"] = json!("integrated"),
+            _ => {}
+        }
         if self.kind == "debugpy" {
             args["justMyCode"] = json!(true);
-            args["console"] = json!("internalConsole");
+            args["console"] = json!(if terminal { "integratedTerminal" } else { "internalConsole" });
             if let Some(py) = &self.python {
                 args["python"] = json!(sub(py));
             }
@@ -150,6 +160,7 @@ pub fn default_configurations(
         stop_on_entry: false,
         pre_launch: None,
         python: None,
+        console: None,
         adapter: Vec::new(),
         extra: toml::Table::new(),
     };
