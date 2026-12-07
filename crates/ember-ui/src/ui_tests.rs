@@ -2697,6 +2697,159 @@ fn real_todo_tree_and_code_runner_plugins(cx: &mut TestAppContext) {
     eprintln!("terminal:\n{}", view.read_with(cx, |v, _| v.screen_for_test()).trim());
 }
 
+#[gpui::test]
+fn plugin_snippets_expand_with_tab_stops(cx: &mut TestAppContext) {
+    init(cx);
+    let plugins = tempfile::tempdir().unwrap();
+    data_plugin(
+        plugins.path(),
+        "acme.snips",
+        "[[snippets]]\nlanguages = [\"javascript\"]\npath = \"snippets/js.json\"\n",
+    );
+    let snippets = plugins.path().join("acme.snips").join("snippets");
+    std::fs::create_dir_all(&snippets).unwrap();
+    std::fs::write(
+        snippets.join("js.json"),
+        r#"{
+            "Event handler": {
+                "prefix": "dcon",
+                "body": ["client.on('${1:ready}', (${2:client}) => {", "\tconsole.log(`${1} as ${2}`);$0", "});"],
+                "description": "discord.js event"
+            }
+        }"#,
+    )
+    .unwrap();
+    crate::workspace::TEST_PLUGINS_DIR.with(|d| *d.borrow_mut() = Some(plugins.path().to_path_buf()));
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("bot.js");
+    std::fs::write(&file, "").unwrap();
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    wait_until(cx, |cx| cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Allow");
+    let store = ws.read_with(cx, |ws, _| ws.plugins_for_test());
+    wait_until(cx, |cx| store.read_with(cx, |s, _| s.installed_plugins().iter().any(|(_, on)| *on)));
+    cx.run_until_parked();
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(file.clone(), window, cx)));
+    cx.run_until_parked();
+    let editor = ws.read_with(cx, |ws, _| ws.active_editor_for_test().unwrap());
+    cx.update(|window, cx| window.focus(&editor.focus_handle(cx)));
+
+    // Typing the prefix offers the snippet; Enter inserts it with the first placeholder selected.
+    cx.simulate_input("dc");
+    assert_eq!(editor.read_with(cx, |e, _| e.completion_labels_for_test()), ["dcon"]);
+    cx.simulate_keystrokes("enter");
+    assert_eq!(text(&editor, cx), "client.on('ready', (client) => {\n    console.log(`ready as client`);\n});");
+    assert_eq!(selection(&editor, cx), 11..16, "the first placeholder is selected");
+    assert!(editor.read_with(cx, |e, _| e.snippet_active_for_test()));
+
+    // Typing replaces it, and its mirror follows; Tab moves to the next placeholder.
+    cx.simulate_input("messageCreate");
+    assert!(text(&editor, cx).contains("console.log(`messageCreate as client`)"), "{}", text(&editor, cx));
+    cx.simulate_keystrokes("tab");
+    cx.simulate_input("msg");
+    assert_eq!(
+        text(&editor, cx),
+        "client.on('messageCreate', (msg) => {\n    console.log(`messageCreate as msg`);\n});"
+    );
+    // Shift+Tab goes back; Tab twice reaches the end ($0) and the snippet is done.
+    cx.simulate_keystrokes("shift-tab");
+    assert_eq!(selection(&editor, cx), 11..24);
+    cx.simulate_keystrokes("tab tab");
+    assert!(!editor.read_with(cx, |e, _| e.snippet_active_for_test()));
+    let end = "client.on('messageCreate', (msg) => {\n    console.log(`messageCreate as msg`);".chars().count();
+    assert_eq!(selection(&editor, cx), end..end);
+    // Tab indents normally again.
+    cx.simulate_keystrokes("tab");
+    assert!(text(&editor, cx).contains("msg`);    \n"), "{}", text(&editor, cx));
+}
+
+/// Every snippet file in the plugins repo loads and parses: placeholders become tab stops and none
+/// is left unparsed. Needs EMBER_TEST_PLUGINS_REPO.
+#[test]
+#[ignore]
+fn real_plugin_snippet_files_parse() {
+    let repo = std::path::PathBuf::from(std::env::var("EMBER_TEST_PLUGINS_REPO").expect("set EMBER_TEST_PLUGINS_REPO"));
+    let mut checked = 0;
+    for entry in std::fs::read_dir(repo.join("plugins")).unwrap() {
+        let dir = entry.unwrap().path();
+        let Ok(text) = std::fs::read_to_string(dir.join("plugin.toml")) else { continue };
+        let manifest = ember_plugin_host::Manifest::parse(&text).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
+        for spec in &manifest.snippets {
+            let file = std::fs::read_to_string(dir.join(&spec.path)).unwrap();
+            let defs = crate::editor::snippet::load_snippet_file(&file).unwrap();
+            assert!(!defs.is_empty(), "{}", spec.path);
+            for d in defs {
+                let body = crate::editor::snippet::adapt_body(&d.body, "", "    ");
+                let s = crate::editor::snippet::parse(&body, &Default::default());
+                // A placeholder left unparsed (template literals like `${x}` are fine).
+                let unparsed =
+                    s.text.match_indices("${").any(|(i, _)| s.text[i + 2..].starts_with(|c: char| c.is_ascii_digit()));
+                assert!(!unparsed, "{} `{}`: unparsed placeholder in {:?}", spec.path, d.prefix, s.text);
+                assert!(!s.stops.is_empty() || d.body.contains('$'), "{} `{}` has no tab stops", spec.path, d.prefix);
+                checked += 1;
+            }
+        }
+    }
+    eprintln!("{checked} snippets parsed");
+    assert!(checked > 0);
+}
+
+/// The Node.js plugin (built plugin.wasm) on a real project with node_modules. Needs
+/// EMBER_TEST_PLUGINS_REPO and EMBER_TEST_JS_DEMO (a package.json with a "prettier" devDependency, installed).
+#[gpui::test]
+#[ignore]
+fn real_nodejs_plugin_hover_and_definition(cx: &mut TestAppContext) {
+    let env = |k: &str| std::path::PathBuf::from(std::env::var(k).unwrap_or_else(|_| panic!("set {k}")));
+    let (repo, demo) = (env("EMBER_TEST_PLUGINS_REPO"), env("EMBER_TEST_JS_DEMO"));
+    init(cx);
+    let plugins = tempfile::tempdir().unwrap();
+    let dir = plugins.path().join("ember.nodejs");
+    std::fs::create_dir_all(dir.join("snippets")).unwrap();
+    for f in ["plugin.toml", "plugin.wasm", "snippets/node.json"] {
+        std::fs::copy(repo.join("plugins/nodejs").join(f), dir.join(f)).unwrap();
+    }
+    crate::workspace::TEST_PLUGINS_DIR.with(|d| *d.borrow_mut() = Some(plugins.path().to_path_buf()));
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    wait_until(cx, |cx| cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Allow");
+    let store = ws.read_with(cx, |ws, _| ws.plugins_for_test());
+    wait_until(cx, |cx| store.read_with(cx, |s, _| s.installed_plugins().iter().any(|(_, on)| *on)));
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_folder(demo.clone(), window, cx)));
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(demo.join("package.json"), window, cx)));
+    cx.run_until_parked();
+    let editor = ws.read_with(cx, |ws, _| ws.active_editor_for_test().unwrap());
+    let at = editor.read_with(cx, |e, _| e.state.buffer.text().find("prettier").unwrap() + 2);
+    cx.update(|_, cx| editor.update(cx, |_, cx| cx.emit(crate::editor::EditorEvent::Hover(at))));
+    wait_until(cx, |cx| {
+        editor.read_with(cx, |e, _| e.hover_text_for_test()).is_some_and(|t| t.contains("installed (wants"))
+    });
+    let hover = editor.read_with(cx, |e, _| e.hover_text_for_test().unwrap());
+    eprintln!("hover:\n{hover}");
+    assert!(hover.starts_with("prettier 3."), "{hover}");
+
+    // F12 opens the dependency's own package.json.
+    cx.update(|window, cx| window.focus(&editor.focus_handle(cx)));
+    cx.update(|_, cx| editor.update(cx, |e, cx| e.reveal_range(at..at, cx)));
+    cx.simulate_keystrokes("f12");
+    let target = demo.join("node_modules").join("prettier").join("package.json");
+    wait_until(cx, |cx| {
+        ws.read_with(cx, |ws, cx| ws.active_editor_for_test().and_then(|e| e.read(cx).path().map(|p| p.to_path_buf())))
+            == Some(target.clone())
+    });
+
+    // The plugin's snippets are offered in JavaScript files.
+    let js = demo.join("snippet-check.js");
+    std::fs::write(&js, "").unwrap();
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(js.clone(), window, cx)));
+    cx.run_until_parked();
+    let editor = ws.read_with(cx, |ws, _| ws.active_editor_for_test().unwrap());
+    cx.update(|window, cx| window.focus(&editor.focus_handle(cx)));
+    cx.simulate_input("expre");
+    let labels = editor.read_with(cx, |e, _| e.completion_labels_for_test());
+    std::fs::remove_file(&js).ok();
+    assert_eq!(labels, ["express"]);
+}
+
 /// Go to Symbol with the real rust-analyzer. Needs EMBER_TEST_RS_DEMO (a small Cargo project whose
 /// src/main.rs has `struct Job`, `impl Job { fn run }` and `fn main`) and rust-analyzer on PATH.
 #[gpui::test]
@@ -2780,4 +2933,95 @@ fn dragging_the_divider_resizes_editor_groups(cx: &mut TestAppContext) {
     cx.simulate_mouse_up(divider.center(), MouseButton::Left, Modifiers::none());
     cx.run_until_parked();
     assert!((width(cx, 0) - width(cx, 1)).abs() < px(2.));
+}
+
+/// The Rust & Cargo plugin (built plugin.wasm): hover in a workspace member's Cargo.toml finds the
+/// version in the workspace's Cargo.lock, and Cargo: Check runs cargo. Needs EMBER_TEST_PLUGINS_REPO,
+/// EMBER_TEST_RUST_REPO (a Cargo workspace whose crates/ember-ui/Cargo.toml has `ropey`) and
+/// EMBER_TEST_RS_DEMO (a project whose src/main.rs has a type error), and cargo on PATH.
+#[gpui::test]
+#[ignore]
+fn real_rust_cargo_plugin(cx: &mut TestAppContext) {
+    let env = |k: &str| std::path::PathBuf::from(std::env::var(k).unwrap_or_else(|_| panic!("set {k}")));
+    let (repo, rust_repo, rs_demo) =
+        (env("EMBER_TEST_PLUGINS_REPO"), env("EMBER_TEST_RUST_REPO"), env("EMBER_TEST_RS_DEMO"));
+    init(cx);
+    let plugins = tempfile::tempdir().unwrap();
+    let dir = plugins.path().join("ember.rust-cargo");
+    std::fs::create_dir_all(&dir).unwrap();
+    for f in ["plugin.toml", "plugin.wasm"] {
+        std::fs::copy(repo.join("plugins/rust-cargo").join(f), dir.join(f)).unwrap();
+    }
+    crate::workspace::TEST_PLUGINS_DIR.with(|d| *d.borrow_mut() = Some(plugins.path().to_path_buf()));
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    wait_until(cx, |cx| cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Allow");
+    let store = ws.read_with(cx, |ws, _| ws.plugins_for_test());
+    wait_until(cx, |cx| store.read_with(cx, |s, _| s.installed_plugins().iter().any(|(_, on)| *on)));
+
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_folder(rust_repo.clone(), window, cx)));
+    let manifest = rust_repo.join("crates").join("ember-ui").join("Cargo.toml");
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(manifest.clone(), window, cx)));
+    cx.run_until_parked();
+    let editor = ws.read_with(cx, |ws, _| ws.active_editor_for_test().unwrap());
+    let at = editor.read_with(cx, |e, _| e.state.buffer.text().find("ropey").unwrap() + 1);
+    cx.update(|_, cx| editor.update(cx, |_, cx| cx.emit(crate::editor::EditorEvent::Hover(at))));
+    wait_until(cx, |cx| editor.read_with(cx, |e, _| e.hover_text_for_test()).is_some_and(|t| t.contains("locked")));
+    let hover = editor.read_with(cx, |e, _| e.hover_text_for_test().unwrap());
+    eprintln!("hover:\n{hover}");
+    assert!(hover.starts_with("ropey 1.") && hover.contains("docs.rs/ropey/"), "{hover}");
+
+    // Cargo: Check in a project with a type error shows rustc's error in the terminal.
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_folder(rs_demo.clone(), window, cx)));
+    cx.run_until_parked();
+    cx.update(|_, cx| store.update(cx, |s, cx| s.run_command("ember.rust-cargo".into(), "check".into(), cx)));
+    wait_until_for(cx, 30, |cx| ws.read_with(cx, |ws, _| ws.terminal_for_test()).is_some());
+    let panel = ws.read_with(cx, |ws, _| ws.terminal_for_test()).unwrap();
+    wait_until_for(cx, 300, |cx| {
+        panel
+            .read_with(cx, |p, _| p.active_view())
+            .is_some_and(|v| v.read_with(cx, |v, _| v.screen_for_test()).contains("E0308"))
+    });
+    let view = panel.read_with(cx, |p, _| p.active_view()).unwrap();
+    eprintln!("terminal:\n{}", view.read_with(cx, |v, _| v.screen_for_test()).trim());
+}
+
+/// The CMake plugin (built plugin.wasm) configures, builds and runs a real C++ project. Needs
+/// EMBER_TEST_PLUGINS_REPO, EMBER_TEST_CPP_DEMO (CMakeLists.txt with one add_executable printing
+/// "hello from cmake"), cmake and a C++ compiler.
+#[gpui::test]
+#[ignore]
+fn real_cmake_plugin(cx: &mut TestAppContext) {
+    let env = |k: &str| std::path::PathBuf::from(std::env::var(k).unwrap_or_else(|_| panic!("set {k}")));
+    let (repo, demo) = (env("EMBER_TEST_PLUGINS_REPO"), env("EMBER_TEST_CPP_DEMO"));
+    std::fs::remove_dir_all(demo.join("build")).ok();
+    init(cx);
+    let plugins = tempfile::tempdir().unwrap();
+    let dir = plugins.path().join("ember.cmake");
+    std::fs::create_dir_all(dir.join("snippets")).unwrap();
+    for f in ["plugin.toml", "plugin.wasm", "snippets/cmake.json"] {
+        std::fs::copy(repo.join("plugins/cmake").join(f), dir.join(f)).unwrap();
+    }
+    crate::workspace::TEST_PLUGINS_DIR.with(|d| *d.borrow_mut() = Some(plugins.path().to_path_buf()));
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    wait_until(cx, |cx| cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Allow");
+    let store = ws.read_with(cx, |ws, _| ws.plugins_for_test());
+    wait_until(cx, |cx| store.read_with(cx, |s, _| s.installed_plugins().iter().any(|(_, on)| *on)));
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_folder(demo.clone(), window, cx)));
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(demo.join("CMakeLists.txt"), window, cx)));
+    cx.run_until_parked();
+    wait_until(cx, |cx| store.read_with(cx, |s, _| s.statuses()).contains(&"CMake: Debug".to_string()));
+
+    let screen = |cx: &mut VisualTestContext| {
+        ws.read_with(cx, |ws, _| ws.terminal_for_test())
+            .and_then(|p| p.read_with(cx, |p, _| p.active_view()))
+            .map(|v| v.read_with(cx, |v, _| v.screen_for_test()))
+            .unwrap_or_default()
+    };
+    cx.update(|_, cx| store.update(cx, |s, cx| s.run_command("ember.cmake".into(), "configure".into(), cx)));
+    wait_until_for(cx, 300, |cx| screen(cx).contains("Build files have been written"));
+    cx.update(|_, cx| store.update(cx, |s, cx| s.run_command("ember.cmake".into(), "run".into(), cx)));
+    wait_until_for(cx, 300, |cx| screen(cx).contains("hello from cmake"));
+    eprintln!("terminal:\n{}", screen(cx).trim());
 }

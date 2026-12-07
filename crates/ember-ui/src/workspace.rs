@@ -272,6 +272,11 @@ impl Workspace {
         let plugins_sub = cx.subscribe_in(&plugins, window, |this, store, ev: &PluginEvent, window, cx| match ev {
             PluginEvent::Notice(msg, is_error) => this.notify(msg.clone(), *is_error, cx),
             PluginEvent::ContributionsChanged => {
+                let (snippets, errors) = this.plugins.read(cx).snippets();
+                cx.set_global(snippets);
+                for e in errors {
+                    this.notify(e, true, cx);
+                }
                 let (servers, formatters) = this.plugins.read(cx).contributions();
                 this.lsp.update(cx, |l, cx| l.set_plugin_contributions(servers, formatters, cx));
                 this.apply_icon_theme(cx);

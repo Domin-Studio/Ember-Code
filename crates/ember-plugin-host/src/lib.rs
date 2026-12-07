@@ -12,7 +12,7 @@ pub mod package;
 
 pub use manifest::{
     Engines, FormatterSpec, IconThemeSpec, LanguageServerSpec, Manifest, PLUGIN_API, SUPPORTED_APIS, SettingKind,
-    SettingSpec, SettingValue,
+    SettingSpec, SettingValue, SnippetSpec,
 };
 
 use anyhow::{Context as _, Result, anyhow};

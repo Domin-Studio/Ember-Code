@@ -63,6 +63,8 @@ pub struct CompletionEntry {
     pub detail: Option<String>,
     /// Text inserted on accept (snippet syntax already removed).
     pub insert: String,
+    /// The snippet it came from, for tab stops after inserting.
+    pub snippet: Option<String>,
 }
 
 pub(super) struct CompletionMenu {
@@ -302,13 +304,52 @@ impl Editor {
     }
 
     pub(super) fn trigger_completion(&mut self, _: &TriggerCompletion, _: &mut Window, cx: &mut Context<Self>) {
+        // Plugin snippets at once; the language server's results join them.
+        let snippets = self.plugin_snippet_entries(None, cx);
+        if !snippets.is_empty() {
+            self.show_completions(Vec::new(), cx);
+        }
         cx.emit(EditorEvent::Complete(self.state.selections().primary().head));
     }
 
-    /// Shows completion results for the word at the cursor.
-    pub fn show_completions(&mut self, items: Vec<CompletionEntry>, cx: &mut Context<Self>) {
+    /// Plugin snippets for this file's language, as completion entries
+    /// (those whose prefix starts with `typed`, when given).
+    pub(super) fn plugin_snippet_entries(&self, typed: Option<&str>, cx: &gpui::App) -> Vec<CompletionEntry> {
+        let Some(all) = cx.try_global::<super::snippet::PluginSnippets>() else { return Vec::new() };
+        let Some(defs) = all.0.get(self.language.id) else { return Vec::new() };
+        defs.iter()
+            .filter(|d| typed.is_none_or(|t| d.prefix.starts_with(t)))
+            .map(|d| CompletionEntry {
+                label: d.prefix.clone(),
+                detail: Some(format!("{} ⧉", d.description)),
+                insert: strip_snippet(&d.body),
+                snippet: Some(d.body.clone()),
+            })
+            .collect()
+    }
+
+    /// Typing a word that starts a plugin snippet's prefix offers it.
+    pub(super) fn suggest_snippets(&mut self, cx: &mut Context<Self>) {
+        if self.completion.is_some() || self.state.selections().len() != 1 {
+            return;
+        }
         let cursor = self.state.selections().primary().head;
         let start = self.word_start(cursor);
+        if cursor < start + 2 {
+            return;
+        }
+        let word = self.state.buffer.slice(start..cursor).to_string();
+        if !self.plugin_snippet_entries(Some(&word), cx).is_empty() {
+            self.show_completions(Vec::new(), cx);
+        }
+    }
+
+    /// Shows completion results for the word at the cursor, with the plugin
+    /// snippets for the language.
+    pub fn show_completions(&mut self, mut items: Vec<CompletionEntry>, cx: &mut Context<Self>) {
+        let cursor = self.state.selections().primary().head;
+        let start = self.word_start(cursor);
+        items.extend(self.plugin_snippet_entries(None, cx));
         self.completion = Some(CompletionMenu { items, start, shown: Vec::new(), selected: 0 });
         self.refilter_completions();
         cx.notify();
@@ -372,10 +413,14 @@ impl Editor {
     fn accept_completion(&mut self, ix: Option<usize>, cx: &mut Context<Self>) {
         let Some(menu) = self.completion.take() else { return };
         let Some(&item_ix) = menu.shown.get(ix.unwrap_or(menu.selected)) else { return };
-        let insert = menu.items[item_ix].insert.clone();
+        let item = menu.items[item_ix].clone();
         let cursor = self.state.selections().primary().head;
-        let n = insert.chars().count();
-        self.replace_ranges(vec![(menu.start..cursor, insert)], cx);
+        if let Some(body) = item.snippet {
+            self.insert_snippet(menu.start..cursor, &body, cx);
+            return;
+        }
+        let n = item.insert.chars().count();
+        self.replace_ranges(vec![(menu.start..cursor, item.insert)], cx);
         self.state.select_range(menu.start + n..menu.start + n);
         self.changed(cx);
     }

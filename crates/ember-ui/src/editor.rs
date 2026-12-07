@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 mod lsp;
+pub mod snippet;
 pub use lsp::{
     CompletionAccept, CompletionDismiss, CompletionEntry, CompletionNext, CompletionPrev, DiagnosticMark,
     FindReferences, FormatDocument, GoToDefinition, QuickFix, RenameSymbol, Severity, SignatureDismiss,
@@ -125,6 +126,8 @@ pub struct Editor {
     drag_minimap: bool,
     minimap_cache: Option<MinimapCache>,
     caret: CaretAnim,
+    /// Tab stops of the snippet just inserted, while the cursor stays in them.
+    snippet: Option<snippet::Session>,
     /// Every view of this document, this one included (empty until split).
     peers: std::rc::Rc<std::cell::RefCell<Vec<gpui::WeakEntity<Editor>>>>,
 }
@@ -458,14 +461,86 @@ impl Editor {
             minimap_cache: None,
             caret: CaretAnim::default(),
             peers: Default::default(),
+            snippet: None,
         }
+    }
+
+    /// Replaces `range` with a snippet and selects its first placeholder;
+    /// Tab and Shift+Tab then move between placeholders.
+    pub fn insert_snippet(&mut self, range: Range<usize>, body: &str, cx: &mut Context<Self>) {
+        let line = self.state.buffer.char_to_line(range.start);
+        let indent = self.state.buffer.indentation(line);
+        let unit = if self.state.insert_spaces { " ".repeat(self.state.tab_size) } else { "\t".into() };
+        let body = snippet::adapt_body(body, &indent, &unit);
+        let vars = snippet::Variables {
+            file_name: self
+                .path
+                .as_deref()
+                .and_then(|p| p.file_name())
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            file_stem: self
+                .path
+                .as_deref()
+                .and_then(|p| p.file_stem())
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            selected: self.state.buffer.slice(range.clone()).to_string(),
+        };
+        let parsed = snippet::parse(&body, &vars);
+        let end = range.start + parsed.text.chars().count();
+        self.snippet = None;
+        self.replace_ranges(vec![(range.clone(), parsed.text.clone())], cx);
+        match snippet::Session::new(&parsed, range.start) {
+            Some(session) => {
+                self.state.buffer.set_track_changes(true);
+                self.snippet = Some(session);
+                self.select_snippet_stop(cx);
+            }
+            None => {
+                let at = parsed.stops.iter().find(|(n, _)| *n == 0).map_or(end, |(_, r)| range.start + r.start);
+                self.state.select_range(at..at);
+                self.changed(cx);
+            }
+        }
+    }
+
+    /// Selects every range of the current tab stop (one cursor each).
+    fn select_snippet_stop(&mut self, cx: &mut Context<Self>) {
+        let Some(session) = &self.snippet else { return };
+        let ranges = session.stops[session.current].clone();
+        let last = session.is_last();
+        let sels: Vec<Selection> = ranges.iter().map(|r| Selection::new(r.start, r.end)).collect();
+        self.state.set_selections(SelectionSet::new(sels, 0));
+        if last {
+            self.snippet = None;
+        }
+        self.changed(cx);
+    }
+
+    /// Tab inside a snippet: the next placeholder. False when there is no snippet.
+    fn next_snippet_stop(&mut self, forward: bool, cx: &mut Context<Self>) -> bool {
+        let Some(session) = &mut self.snippet else { return false };
+        if forward {
+            session.current += 1;
+        } else if session.current > 0 {
+            session.current -= 1;
+        }
+        self.select_snippet_stop(cx);
+        true
+    }
+
+    #[cfg(test)]
+    pub(crate) fn snippet_active_for_test(&self) -> bool {
+        self.snippet.is_some()
     }
 
     /// Another view of this document for a split editor: same text and undo
     /// history, its own cursor and scroll position. Edits in either view
     /// reach the other at once.
     pub fn new_view(&mut self, cx: &mut Context<Self>) -> Entity<Editor> {
-        self.push_to_peers(cx);
+        let changes = self.state.buffer.take_changes();
+        self.push_to_peers(changes, cx);
         let state = self.state.new_view();
         let (path, language, diff_base, triggers, sig) = (
             self.path.clone(),
@@ -539,8 +614,7 @@ impl Editor {
     }
 
     /// Sends this view's edits to the other views of the document.
-    fn push_to_peers(&mut self, cx: &mut Context<Self>) {
-        let changes = self.state.buffer.take_changes();
+    fn push_to_peers(&mut self, changes: Vec<ember_text::Transaction>, cx: &mut Context<Self>) {
         if changes.is_empty() {
             return;
         }
@@ -724,7 +798,15 @@ impl Editor {
     }
 
     fn emit_if_edited(&mut self, cx: &mut Context<Self>) {
-        self.push_to_peers(cx);
+        let changes = self.state.buffer.take_changes();
+        if let Some(session) = &mut self.snippet {
+            for tx in &changes {
+                session.map(|pos, after| {
+                    tx.map_pos(pos, if after { ember_text::Assoc::After } else { ember_text::Assoc::Before })
+                });
+            }
+        }
+        self.push_to_peers(changes, cx);
         let v = self.state.buffer.version();
         if v != self.last_version {
             self.last_version = v;
@@ -750,7 +832,8 @@ impl Editor {
         let len = self.state.buffer.len_chars();
         self.state.replace_ranges(vec![(0..len, normalized)]);
         self.state.mark_saved();
-        self.push_to_peers(cx);
+        let changes = self.state.buffer.take_changes();
+        self.push_to_peers(changes, cx);
         self.mark_peers_saved(cx);
         self.last_version = self.state.buffer.version();
         self.marked_range = None;
@@ -873,6 +956,12 @@ impl Editor {
     }
 
     fn changed(&mut self, cx: &mut Context<Self>) {
+        self.emit_if_edited(cx);
+        if let Some(session) = &self.snippet
+            && !self.state.selections().iter().any(|s| session.contains(s.head))
+        {
+            self.snippet = None;
+        }
         self.autoscroll = true;
         self.marked_range = None;
         self.restart_blink(cx);
@@ -1242,8 +1331,6 @@ edit_actions! {
     delete_word_left: DeleteWordLeft => |s| s.delete_word_left();
     delete_word_right: DeleteWordRight => |s| s.delete_word_right();
     newline: Newline => |s| s.newline();
-    indent: Indent => |s| s.indent();
-    outdent: Outdent => |s| s.outdent();
     undo: Undo => |s| s.undo();
     redo: Redo => |s| s.redo();
     select_all: SelectAll => |s| s.select_all();
@@ -1251,7 +1338,32 @@ edit_actions! {
     select_next: SelectNextOccurrence => |s| s.select_next_occurrence();
     add_cursor_above: AddCursorAbove => |s| s.add_cursor_vertical(false);
     add_cursor_below: AddCursorBelow => |s| s.add_cursor_vertical(true);
-    cancel: Cancel => |s| s.collapse_selections();
+}
+
+impl Editor {
+    /// Tab: the next snippet placeholder, else indent.
+    fn indent(&mut self, _: &Indent, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.next_snippet_stop(true, cx) {
+            self.state.indent();
+            self.changed(cx);
+        }
+    }
+
+    /// Shift+Tab: the previous snippet placeholder, else outdent.
+    fn outdent(&mut self, _: &Outdent, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.next_snippet_stop(false, cx) {
+            self.state.outdent();
+            self.changed(cx);
+        }
+    }
+
+    /// Escape: leaves a snippet, else collapses selections.
+    fn cancel(&mut self, _: &Cancel, _: &mut Window, cx: &mut Context<Self>) {
+        if self.snippet.take().is_none() {
+            self.state.collapse_selections();
+        }
+        self.changed(cx);
+    }
 }
 
 impl Editor {
@@ -1393,6 +1505,9 @@ impl EntityInputHandler for Editor {
         }
         self.state.insert_text(text);
         self.changed(cx);
+        if text.chars().all(|c| c.is_alphanumeric() || c == '_') {
+            self.suggest_snippets(cx);
+        }
         if !self.completion_visible() && self.completion_triggers.iter().any(|t| t == text) {
             cx.emit(EditorEvent::Complete(self.state.selections().primary().head));
         }

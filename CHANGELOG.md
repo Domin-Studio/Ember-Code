@@ -4,6 +4,11 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 ### Added
+- Snippets with tab stops (plugin API 0.5). Plugins can ship snippet files in VS Code's JSON format (`[[snippets]]` in
+  `plugin.toml`), which are offered while typing a prefix and with `Ctrl+Space`. After inserting one,
+  Tab and Shift+Tab move between placeholders, and repeated placeholders are edited together.
+  Language-server snippets get the same tab stops instead of plain text.
+- EJS files (`.ejs`) are recognised and highlighted as HTML.
 - **Go to Symbol in File** (`Ctrl+Shift+O`): the active file's functions, types, methods and fields from the
   language server, in document order with nested symbols indented. Type to filter, Enter to jump. Ember
   now asks servers for nested symbols, and flat lists from older servers work too.
