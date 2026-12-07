@@ -40,6 +40,12 @@ jobs:
             platform: linux-x86_64
             bin: ember
             asset: ember-linux-x86_64
+          # Apple Silicon. Only the disk image is attached: the app inside is
+          # updated by installing a newer image, not by the in-app updater.
+          - os: macos-latest
+            platform: macos-aarch64
+            bin: ember
+            asset: ""
     runs-on: ${{ matrix.os }}
     env:
       # Marks the binary as an official build: only these update themselves.
@@ -77,7 +83,9 @@ jobs:
         shell: bash
         run: |
           mkdir dist
-          cp "target/release/${{ matrix.bin }}" "dist/${{ matrix.asset }}"
+          if [ -n "${{ matrix.asset }}" ]; then
+            cp "target/release/${{ matrix.bin }}" "dist/${{ matrix.asset }}"
+          fi
       # Installers, attached next to the plain binaries (which the updater uses).
       - name: Windows installer (MSI)
         if: runner.os == 'Windows'
@@ -94,6 +102,9 @@ jobs:
       - name: Build .deb
         if: runner.os == 'Linux'
         run: cargo deb -p ember-app --no-build --locked --output dist/
+      - name: macOS app and disk image
+        if: runner.os == 'macOS'
+        run: bash packaging/macos/build-app.sh target/release/ember dist --dmg && rm -rf "dist/Ember Code.app"
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.platform }}

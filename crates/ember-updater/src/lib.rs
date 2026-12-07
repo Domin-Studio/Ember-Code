@@ -67,6 +67,14 @@ pub fn installed_by_package_manager(exe: &Path) -> bool {
     cfg!(target_os = "linux") && ["/usr/", "/opt/", "/snap/", "/app/"].iter().any(|p| exe.starts_with(p))
 }
 
+/// True when `exe` runs from inside a macOS app bundle (`….app/Contents/MacOS/`).
+/// Replacing the binary there would break the bundle's signature, so a new
+/// version comes as a new disk image instead.
+pub fn inside_app_bundle(exe: &Path) -> bool {
+    let parts: Vec<_> = exe.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+    parts.windows(3).any(|w| w[0].ends_with(".app") && w[1] == "Contents" && w[2] == "MacOS")
+}
+
 /// Public keys allowed to sign update manifests (from `update-key.pub`).
 pub fn embedded_keys() -> Vec<VerifyingKey> {
     parse_keys(include_str!(concat!(env!("OUT_DIR"), "/update_keys.txt")))
@@ -107,6 +115,8 @@ impl Updater {
             Some("no updates are published for this platform")
         } else if std::env::current_exe().is_ok_and(|exe| installed_by_package_manager(&exe)) {
             Some("it was installed by the system's package manager; update it there")
+        } else if cfg!(target_os = "macos") && std::env::current_exe().is_ok_and(|exe| inside_app_bundle(&exe)) {
+            Some("macOS apps are updated by installing the newer disk image from the Releases page")
         } else {
             None
         }
@@ -160,6 +170,14 @@ mod tests {
         assert_eq!(installed_by_package_manager(Path::new("/opt/ember-code/ember")), linux);
         assert!(!installed_by_package_manager(Path::new("/home/me/.local/bin/ember")));
         assert!(!installed_by_package_manager(Path::new("/usr-local-ish/ember")));
+    }
+
+    #[test]
+    fn mac_app_bundles_are_recognised() {
+        assert!(inside_app_bundle(Path::new("/Applications/Ember Code.app/Contents/MacOS/ember")));
+        assert!(!inside_app_bundle(Path::new("/Applications/Ember Code.app/Contents/Resources/ember")));
+        assert!(!inside_app_bundle(Path::new("/Users/me/bin/ember")));
+        assert!(!inside_app_bundle(Path::new("/Users/me/app/Contents/MacOS/ember")));
     }
 
     #[test]
