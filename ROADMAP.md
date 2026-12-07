@@ -10,7 +10,7 @@ Each milestone ships as reviewed pull requests. Nothing is called "supported" un
 - ✅ Plugin runtime decision → Wasmtime + WIT ([ADR-0002](docs/adr/0002-plugin-runtime-wasm.md))
 - ✅ Architecture → [`ARCHITECTURE.md`](ARCHITECTURE.md)
 - ✅ Repositories created under Domin-Studio. GitHub-only: `Ember-Code` (IDE, SDK, docs) + `Ember-Code-Plugins`
-- ⏳ Quantify VS Code issues via GitHub API (reaction counts)
+- ✅ Quantify VS Code issues via GitHub API (reaction counts) → [`docs/research/VSCODE_ISSUES_BY_REACTIONS.md`](docs/research/VSCODE_ISSUES_BY_REACTIONS.md)
 
 ## Phase 2 — Core application 🔨
 - ✅ Cargo workspace, CI (fmt, clippy, test on Windows + Linux, audit, release build)
@@ -79,7 +79,7 @@ Each milestone ships as reviewed pull requests. Nothing is called "supported" un
 - ⏳ Benchmark suite vs VS Code: time-to-interactive, typing latency, large files, project search
 - ⏳ Large-workspace and large-file testing
 - ✅ VS Code settings import (`settings.json` → Ember settings, with a preview)
-- ⏳ VS Code keybinding import (needs user keybindings first)
+- ✅ VS Code keybinding import (`keybindings.json` → `keybindings.toml`, with a preview)
 - ⏳ VS Code extension compatibility study (Open VSX only)
 
 ## Phase 7 — Release preparation

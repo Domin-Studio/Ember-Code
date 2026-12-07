@@ -8,6 +8,8 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
   Editor groups are now arranged in columns of stacked groups. Drag the line between two stacked groups to
   resize them (each keeps at least 80 px), or double-click it to make the column's groups equal. Moving a
   tab past the last group still opens a new column on the right.
+- **Preferences: Import VS Code Keyboard Shortcuts** translates your VS Code `keybindings.json` (about 70
+  common commands, chords and removed defaults) into `keybindings.toml` after a preview, and applies it.
 - **Claude panel** on the right (`Alt+Y`): a conversation with Claude Code about the open folder.
   Replies and tool use stream in, and each tool can be expanded to see its result. Edits and commands
   wait for **Allow** / **Allow edits this session** / **Deny**, with a −/+ preview of the change or the
