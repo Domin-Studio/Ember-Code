@@ -4,6 +4,9 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 ### Added
+- **Plugin API 0.7: panels**. A plugin with the `ui.panel` permission can show a panel of rows in the sidebar's new
+  Plugins view, with a title, nested rows and muted descriptions. Clicking a row runs one of the plugin's commands.
+  The view's activity-bar button appears only once a plugin shows a panel.
 - **`ember-plugin import-icons`** converts a VS Code file icon theme (such as vscode-icons or Material Icon
   Theme) into an Ember Code plugin: icons, file extensions, file names and folder names. Font icons,
   `languageIds` and light variants are left out and counted. Themes may now have up to 20 000 mappings.
