@@ -50,6 +50,7 @@ The Command Palette always shows the shortcut that is currently in use.
 | Close Editor | `Ctrl+W` (or middle-click the tab) |
 | Next / Previous Editor | `Ctrl+Tab` / `Ctrl+Shift+Tab` |
 | Split Editor Right | `Ctrl+\` |
+| Split Editor Down | `Ctrl+K Ctrl+\` |
 | Focus Next / Previous Editor Group | `Ctrl+K Ctrl+Right` / `Ctrl+K Ctrl+Left` |
 | Move Editor into Next / Previous Group | `Ctrl+Alt+Right` / `Ctrl+Alt+Left` |
 | Toggle Sidebar | `Ctrl+B` |
@@ -61,9 +62,11 @@ The Command Palette always shows the shortcut that is currently in use.
 | Color Theme | `Ctrl+K Ctrl+T` |
 | Quit | `Ctrl+Q` |
 
-Split editors show the same file in two groups side by side: each view keeps its own cursor and
-scroll position, and edits, undo and saving apply to the one document. Closing a group's last tab
-closes the group.
+Split editors show the same file in two groups, side by side (**Split Editor Right**) or one above
+the other (**Split Editor Down**). Each view keeps its own cursor and scroll position, and edits, undo
+and saving apply to the one document. Groups are arranged in columns, and each column can hold
+several groups stacked top to bottom. Drag the line between two columns or two stacked groups to
+resize them, or double-click it to make them equal. Closing a group's last tab closes the group.
 
 ## Editing
 | Action | Keys |

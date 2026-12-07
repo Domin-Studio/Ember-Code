@@ -24,6 +24,8 @@ const COMMANDS: &[(&str, &str)] = &[
     ("editor.action.toggleWordWrap", "workspace::ToggleWordWrap"),
     ("workbench.action.splitEditor", "workspace::SplitEditorRight"),
     ("workbench.action.splitEditorRight", "workspace::SplitEditorRight"),
+    ("workbench.action.splitEditorDown", "workspace::SplitEditorDown"),
+    ("workbench.action.splitEditorOrthogonal", "workspace::SplitEditorDown"),
     ("workbench.action.focusNextGroup", "workspace::FocusNextGroup"),
     ("workbench.action.focusPreviousGroup", "workspace::FocusPreviousGroup"),
     ("workbench.action.moveEditorToNextGroup", "workspace::MoveEditorToNextGroup"),

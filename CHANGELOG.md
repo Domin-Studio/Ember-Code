@@ -4,6 +4,10 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 ### Added
+- **View: Split Editor Down** (`Ctrl+K Ctrl+\`) opens the active file in a new group below the current one.
+  Editor groups are now arranged in columns of stacked groups. Drag the line between two stacked groups to
+  resize them (each keeps at least 80 px), or double-click it to make the column's groups equal. Moving a
+  tab past the last group still opens a new column on the right.
 - **Preferences: Import VS Code Keyboard Shortcuts** translates your VS Code `keybindings.json` (about 70
   common commands, chords and removed defaults) into `keybindings.toml` after a preview, and applies it.
 - **Claude panel** on the right (`Alt+Y`): a conversation with Claude Code about the open folder.
@@ -201,6 +205,7 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
   palette commands, show status-bar text, notify, and read files in the open folder. *Plugins:
   Install from Folder…*, *Show Running Plugins*, *Open Plugins Folder*. Example: `sdk/examples/word-count`.
 ### Fixed
+- Closing one side of a split left the remaining editor group at half the width with an empty area beside it. Groups now always fill the editor area.
 - Windows: programs that print and end at once (plugin programs, Code Runner, tasks) no longer lose their output. Terminals now start their program at the size they are shown at, instead of resizing it right after it started, which made the console drop that output.
 - Explorer rows highlight from side to side on hover and selection, not just behind the icon and name.
 - Opening a folder then a file could give plugins the file before the folder (they then looked in the

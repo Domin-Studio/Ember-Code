@@ -32,7 +32,7 @@ Each milestone ships as reviewed pull requests. Nothing is called "supported" un
 - ✅ Split editors / editor groups (shared document per file: one text, one undo history, a cursor per view)
 - ✅ Keybinding editor (Keyboard Shortcuts page, recorder, `keybindings.toml`)
 - ✅ Resizable editor groups (drag the divider, double-click to even out)
-- ⏳ Vertical splits
+- ✅ Vertical splits
 - ✅ **In-app updater** (`ember-updater`): GitHub Releases check, signed manifest, SHA-256 verify, resumable download, apply with automatic rollback, draft-release workflow ([releasing](docs/maintainers/releasing.md)). Needs the owner's signing key before the first release. Pulled forward from Phase 7 so early testers never need to re-download.
 
 ## Phase 3 — Essential developer tools

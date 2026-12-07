@@ -15,6 +15,7 @@
 "cmd.next_editor" = "View: Next Editor"
 "cmd.prev_editor" = "View: Previous Editor"
 "cmd.split_editor" = "View: Split Editor Right"
+"cmd.split_editor_down" = "View: Split Editor Down"
 "cmd.focus_next_group" = "View: Focus Next Editor Group"
 "cmd.focus_prev_group" = "View: Focus Previous Editor Group"
 "cmd.move_editor_next_group" = "View: Move Editor into Next Group"

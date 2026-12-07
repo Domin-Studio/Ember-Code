@@ -14,6 +14,7 @@
 "cmd.next_editor" = "Affichage : Éditeur suivant"
 "cmd.prev_editor" = "Affichage : Éditeur précédent"
 "cmd.split_editor" = "Affichage : Fractionner l'éditeur à droite"
+"cmd.split_editor_down" = "Affichage : Fractionner l'éditeur en bas"
 "cmd.focus_next_group" = "Affichage : Activer le groupe d'éditeurs suivant"
 "cmd.focus_prev_group" = "Affichage : Activer le groupe d'éditeurs précédent"
 "cmd.move_editor_next_group" = "Affichage : Déplacer l'éditeur vers le groupe suivant"

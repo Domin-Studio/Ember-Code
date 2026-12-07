@@ -32,7 +32,7 @@ Syntax highlighting (tree-sitter) covers Rust, Python, JavaScript/JSX, TypeScrip
 - **Settings:** see [Settings](settings.md).
 
 ## Not available yet
-Debugging, replace across files, split editors and plugins are planned.
+See the [roadmap](../../ROADMAP.md) for what is still planned.
 
 ## Language servers
 Ember Code uses language servers that are **already installed** and on your `PATH`; it doesn't download anything. For Rust: `rustup component add rust-analyzer`. Others: `typescript-language-server`, `pyright-langserver`, `gopls`, `clangd`, `vscode-json-language-server` / `-css-` / `-html-`. When one is found, you get error underlines (counts in the status bar), hover, `F12` go to definition, `Shift+F12` find references, `F2` rename, `Ctrl+.` quick fixes, parameter hints, `Ctrl+Space` completion and `Shift+Alt+F` formatting. Edits are sent incrementally when the server supports it.
