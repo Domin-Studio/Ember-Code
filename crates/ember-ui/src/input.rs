@@ -145,6 +145,8 @@ pub struct TextInput {
     goal_x: Option<Pixels>,
     layout: Option<Layout>,
     selecting: bool,
+    /// A field for a secret: drawn as `*`s and never copied to the clipboard.
+    masked: bool,
 }
 
 impl EventEmitter<InputEvent> for TextInput {}
@@ -174,7 +176,20 @@ impl TextInput {
             goal_x: None,
             layout: None,
             selecting: false,
+            masked: false,
         }
+    }
+
+    /// A one-line field for a secret such as an API key: each character is
+    /// drawn as `*`, and Copy and Cut do nothing.
+    pub fn masked(placeholder: impl Into<SharedString>, cx: &mut Context<Self>) -> Self {
+        Self { masked: true, ..Self::new(placeholder, cx) }
+    }
+
+    /// The text as drawn. A masked field shows one `*` per byte, so every
+    /// offset into the text is also an offset into what is drawn.
+    fn shown(&self) -> std::borrow::Cow<'_, str> {
+        if self.masked { "*".repeat(self.text.len()).into() } else { self.text.as_str().into() }
     }
 
     /// A box for several lines: Enter starts a new line, and the box grows
@@ -462,12 +477,12 @@ impl TextInput {
         self.select_all_text(cx);
     }
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.selection.is_empty() {
+        if !self.selection.is_empty() && !self.masked {
             cx.write_to_clipboard(ClipboardItem::new_string(self.text[self.selection.clone()].to_string()));
         }
     }
     fn cut(&mut self, _: &Cut, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.selection.is_empty() {
+        if !self.selection.is_empty() && !self.masked {
             cx.write_to_clipboard(ClipboardItem::new_string(self.text[self.selection.clone()].to_string()));
             self.replace(self.selection.clone(), "", cx);
         }
@@ -860,7 +875,7 @@ impl Element for TextInputElement {
             let has_text = !input.text.is_empty();
             let wrap = input.is_multiline().then_some(bounds.size.width).filter(|w| *w > px(0.));
             let lines = if has_text {
-                shape_lines(&input.text, &input.line_starts(), &font, font_size, c(ui.text).into(), wrap, window)
+                shape_lines(&input.shown(), &input.line_starts(), &font, font_size, c(ui.text).into(), wrap, window)
             } else {
                 let placeholder = input.placeholder.to_string();
                 shape_lines(&placeholder, &[0], &font, font_size, c(ui.text_muted).into(), wrap, window)

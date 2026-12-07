@@ -186,6 +186,49 @@ pub struct Settings {
     /// Language servers by name: `[lsp.rust-analyzer]` changes a known one,
     /// a new name with `command` and `languages` adds one.
     pub lsp: std::collections::BTreeMap<String, LspServerSettings>,
+    /// Chat with an AI provider using your own API key (`[ai]`).
+    pub ai: AiSettings,
+}
+
+/// `[ai]`: the provider the AI chat uses, and each provider's model and address.
+/// API keys are never kept here: they live in the system's credential store.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AiSettings {
+    /// `anthropic`, `openai`, `gemini`, `openrouter` or `ollama` (empty: not chosen yet).
+    pub provider: String,
+    /// Sent at the start of every chat (empty: none).
+    pub system_prompt: String,
+    pub anthropic: AiProviderSettings,
+    pub openai: AiProviderSettings,
+    pub gemini: AiProviderSettings,
+    pub openrouter: AiProviderSettings,
+    pub ollama: AiProviderSettings,
+}
+
+/// One provider's settings (`[ai.<provider>]`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AiProviderSettings {
+    /// The model to use (empty: the provider's default, if it has one).
+    pub model: String,
+    /// Another address for the API, such as a proxy or Ollama on another port
+    /// (empty: the provider's usual one).
+    pub base_url: String,
+}
+
+impl AiSettings {
+    /// The settings of the provider with this id, if it is one.
+    pub fn provider_settings(&self, id: &str) -> Option<&AiProviderSettings> {
+        match id {
+            "anthropic" => Some(&self.anthropic),
+            "openai" => Some(&self.openai),
+            "gemini" => Some(&self.gemini),
+            "openrouter" => Some(&self.openrouter),
+            "ollama" => Some(&self.ollama),
+            _ => None,
+        }
+    }
 }
 
 /// One language server's settings (`[lsp."<name>"]`).
@@ -391,6 +434,30 @@ mod tests {
         assert_eq!(s.editor.font_size, 16.0);
         assert_eq!(s.editor.tab_size, 8);
         assert!(s.editor.insert_spaces);
+    }
+
+    #[test]
+    fn ai_settings_name_a_provider_and_its_model_but_never_a_key() {
+        let user = "[ai]
+provider = \"openai\"
+[ai.openai]
+model = \"m1\"
+[ai.ollama]
+base_url = \"http://localhost:9999/v1\"
+";
+        let u = p("user.toml");
+        let (s, errs) = resolve(&[(Layer::User, &u, user)]);
+        assert!(errs.is_empty(), "{errs:?}");
+        assert_eq!(s.ai.provider, "openai");
+        assert_eq!(s.ai.provider_settings("openai").unwrap().model, "m1");
+        assert_eq!(s.ai.provider_settings("ollama").unwrap().base_url, "http://localhost:9999/v1");
+        assert!(s.ai.provider_settings("nope").is_none());
+
+        // A key in the settings file is refused: keys belong in the credential store.
+        let (_, errs) = resolve(&[(Layer::User, &u, "[ai.openai]
+api_key = \"sk-1\"
+")]);
+        assert_eq!(errs.len(), 1, "{errs:?}");
     }
 
     #[test]
