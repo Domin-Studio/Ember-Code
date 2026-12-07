@@ -52,7 +52,8 @@ Each milestone ships as reviewed pull requests. Nothing is called "supported" un
 - ✅ LSP: references, rename, code actions (with server `workspace/applyEdit`), signature help, incremental sync
 - ✅ LSP: document symbols (Go to Symbol in File, Ctrl+Shift+O)
 - ✅ LSP: workspace symbols (Go to Symbol in Workspace, Ctrl+T)
-- ⏳ LSP: per-language server settings, outline panel, inlay hints, semantic tokens
+- ✅ LSP: outline (symbols of the active file under the Explorer)
+- ⏳ LSP: per-language server settings, inlay hints, semantic tokens
 - ✅ DAP debugger: breakpoints, stepping, variables, watch, call stack, debug console (debugpy, lldb-dap, CodeLLDB, gdb, custom)
 - ✅ Debugger: conditional breakpoints, hit counts and logpoints
 - ⏳ Debugger: exception breakpoints, multi-thread UI, breakpoints following edits, run-in-terminal
