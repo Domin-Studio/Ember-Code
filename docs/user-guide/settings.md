@@ -67,6 +67,21 @@ languages = ["php"]
 
 If a configured `command` isn't found, a notification says which table to check.
 
+## AI chat
+`[ai]` chooses the provider of the API chat and each provider's model. Keys are never set here: they
+are kept in the system's credential store, and a key in this file is reported as an error. See
+[AI chat with your own API key](ai-chat.md).
+
+```toml
+[ai]
+provider = "anthropic"        # anthropic, openai, gemini, openrouter or ollama
+system_prompt = ""            # sent at the start of every chat
+
+[ai.anthropic]
+model = "claude-opus-5-5"     # empty: the provider's default (only Anthropic has one)
+base_url = ""                 # empty: the provider's usual address
+```
+
 ## Example
 ```toml
 [editor]

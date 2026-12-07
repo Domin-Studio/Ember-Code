@@ -167,6 +167,10 @@ pub struct Workspace {
     debug: Entity<crate::debug::DebugModel>,
     debug_panel: Entity<crate::debug::DebugPanel>,
     claude: Entity<crate::claude_panel::ClaudePanel>,
+    /// Chat with an AI provider using an API key (the other tab of the right panel).
+    ai_chat: Entity<crate::ai_panel::AiPanel>,
+    /// True when the right panel shows the API chat rather than Claude Code.
+    chat_tab_api: bool,
     /// The AI chat panel on the right, its width, and whether it is being resized.
     chat_visible: bool,
     chat_width: f32,
@@ -264,6 +268,7 @@ impl Workspace {
             });
         let debug_panel = cx.new(|cx| crate::debug::DebugPanel::new(debug.clone(), cx));
         let claude = cx.new(crate::claude_panel::ClaudePanel::new);
+        let ai_chat = cx.new(crate::ai_panel::AiPanel::new);
         let claude_sub = cx.subscribe_in(
             &claude,
             window,
@@ -432,6 +437,8 @@ impl Workspace {
             debug,
             debug_panel,
             claude,
+            ai_chat,
+            chat_tab_api: false,
             chat_visible: false,
             chat_width: 380.,
             resizing_chat: false,
@@ -2035,21 +2042,47 @@ impl Workspace {
 
     /// Shows the Claude panel and focuses its message box.
     fn on_show_claude(&mut self, _: &ShowClaude, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_chat(false, window, cx);
+    }
+
+    /// Shows the API chat and focuses its message (or key) box.
+    fn on_show_ai_chat(&mut self, _: &ShowAiChat, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_chat(true, window, cx);
+    }
+
+    /// Shows the right panel on the Claude Code tab or the API chat tab.
+    fn show_chat(&mut self, api: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.chat_visible = true;
-        self.claude.update(cx, |c, cx| c.refresh_account(cx));
-        self.claude.read(cx).focus_input(window, cx);
+        self.chat_tab_api = api;
+        if api {
+            self.ai_chat.read(cx).focus_input(window, cx);
+        } else {
+            self.claude.update(cx, |c, cx| c.refresh_account(cx));
+            self.claude.read(cx).focus_input(window, cx);
+        }
         cx.notify();
     }
 
-    /// The activity-bar button: shows the chat panel, or hides it when shown.
+    /// The activity-bar button: shows the chat panel (on the tab used last),
+    /// or hides it when shown.
     fn toggle_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.chat_visible {
             self.chat_visible = false;
             self.focus_main(window, cx);
             cx.notify();
         } else {
-            self.on_show_claude(&ShowClaude, window, cx);
+            self.show_chat(self.chat_tab_api, window, cx);
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn ai_chat_for_test(&self) -> Entity<crate::ai_panel::AiPanel> {
+        self.ai_chat.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn chat_tab_api_for_test(&self) -> bool {
+        self.chat_tab_api
     }
 
     #[cfg(test)]
@@ -3993,6 +4026,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_go_to_symbol))
             .on_action(cx.listener(Self::on_go_to_workspace_symbol))
             .on_action(cx.listener(Self::on_show_claude))
+            .on_action(cx.listener(Self::on_show_ai_chat))
             .on_action(cx.listener(Self::on_open_keybindings_file))
             .on_action(cx.listener(Self::on_show_run_and_debug))
             .on_action(cx.listener(Self::on_start_debugging))
@@ -4156,14 +4190,46 @@ impl Render for Workspace {
                                     }),
                                 ),
                         )
-                        .child(
+                        .child({
+                            let api = self.chat_tab_api;
+                            let tab = |id: &'static str, label: &'static str, on: bool| {
+                                div()
+                                    .id(id)
+                                    .debug_selector(move || id.into())
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded_md()
+                                    .text_xs()
+                                    .cursor_pointer()
+                                    .when(on, |d| d.bg(c(ui.active)).text_color(c(ui.text)))
+                                    .when(!on, |d| d.text_color(c(ui.text_muted)).hover(|d| d.bg(c(ui.hover))))
+                                    .child(label)
+                            };
                             div()
                                 .debug_selector(|| "chat-panel".into())
                                 .w(px(self.chat_width))
                                 .flex_none()
+                                .flex()
+                                .flex_col()
                                 .bg(c(ui.sidebar))
-                                .child(self.claude.clone()),
-                        )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .gap_1()
+                                        .px_2()
+                                        .pt_1()
+                                        .flex_none()
+                                        .child(tab("chat-tab-claude", t("chat.tab_claude"), !api).on_click(
+                                            cx.listener(|this, _, window, cx| this.show_chat(false, window, cx)),
+                                        ))
+                                        .child(tab("chat-tab-api", t("chat.tab_api"), api).on_click(
+                                            cx.listener(|this, _, window, cx| this.show_chat(true, window, cx)),
+                                        )),
+                                )
+                                .child(div().flex_1().min_h_0().map(|d| {
+                                    if api { d.child(self.ai_chat.clone()) } else { d.child(self.claude.clone()) }
+                                }))
+                        })
                     }),
             )
             .child(self.status_bar(cx))

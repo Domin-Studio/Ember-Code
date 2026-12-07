@@ -6,6 +6,8 @@ All Ember Code documentation lives here, in the main repository, so it's version
 - [Getting started](user-guide/getting-started.md)
 - [Keyboard shortcuts](user-guide/keyboard-shortcuts.md)
 - [Settings](user-guide/settings.md)
+- [Claude in Ember Code](user-guide/claude.md)
+- [AI chat with your own API key](user-guide/ai-chat.md)
 
 ## Plugin development
 - [Plugin SDK overview](../PLUGIN_SDK.md) *(design stage)*

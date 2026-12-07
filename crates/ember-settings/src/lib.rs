@@ -454,9 +454,13 @@ base_url = \"http://localhost:9999/v1\"
         assert!(s.ai.provider_settings("nope").is_none());
 
         // A key in the settings file is refused: keys belong in the credential store.
-        let (_, errs) = resolve(&[(Layer::User, &u, "[ai.openai]
+        let (_, errs) = resolve(&[(
+            Layer::User,
+            &u,
+            "[ai.openai]
 api_key = \"sk-1\"
-")]);
+",
+        )]);
         assert_eq!(errs.len(), 1, "{errs:?}");
     }
 

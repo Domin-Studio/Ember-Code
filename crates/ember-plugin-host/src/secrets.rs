@@ -50,6 +50,26 @@ fn service(plugin: &str) -> String {
     format!("ember-code.plugin.{plugin}")
 }
 
+/// Where Ember Code keeps its own secrets, such as AI providers' API keys.
+/// No plugin can reach it: plugins' services all start with `ember-code.plugin.`.
+const APP_SERVICE: &str = "ember-code.app";
+
+impl SystemSecrets {
+    /// One of Ember Code's own secrets (not a plugin's).
+    pub fn get_app(&self, key: &str) -> Result<Option<String>, String> {
+        check_key(key)?;
+        self.get_in(APP_SERVICE, key)
+    }
+    pub fn set_app(&self, key: &str, value: &str) -> Result<(), String> {
+        check_key(key)?;
+        self.set_in(APP_SERVICE, key, value)
+    }
+    pub fn delete_app(&self, key: &str) -> Result<(), String> {
+        check_key(key)?;
+        self.delete_in(APP_SERVICE, key)
+    }
+}
+
 /// The operating system's credential store.
 #[cfg(any(windows, target_os = "macos"))]
 pub struct SystemSecrets {
@@ -75,26 +95,23 @@ impl SystemSecrets {
         Self { ready }
     }
 
-    fn entry(&self, plugin: &str, key: &str) -> Result<keyring_core::Entry, String> {
+    fn entry(&self, service: &str, key: &str) -> Result<keyring_core::Entry, String> {
         self.ready.clone()?;
-        keyring_core::Entry::new(&service(plugin), key).map_err(|e| e.to_string())
+        keyring_core::Entry::new(service, key).map_err(|e| e.to_string())
     }
-}
 
-#[cfg(any(windows, target_os = "macos"))]
-impl SecretStore for SystemSecrets {
-    fn get(&self, plugin: &str, key: &str) -> Result<Option<String>, String> {
-        match self.entry(plugin, key)?.get_password() {
+    fn get_in(&self, service: &str, key: &str) -> Result<Option<String>, String> {
+        match self.entry(service, key)?.get_password() {
             Ok(v) => Ok(Some(v)),
             Err(keyring_core::Error::NoEntry) => Ok(None),
             Err(e) => Err(e.to_string()),
         }
     }
-    fn set(&self, plugin: &str, key: &str, value: &str) -> Result<(), String> {
-        self.entry(plugin, key)?.set_password(value).map_err(|e| e.to_string())
+    fn set_in(&self, service: &str, key: &str, value: &str) -> Result<(), String> {
+        self.entry(service, key)?.set_password(value).map_err(|e| e.to_string())
     }
-    fn delete(&self, plugin: &str, key: &str) -> Result<(), String> {
-        match self.entry(plugin, key)?.delete_credential() {
+    fn delete_in(&self, service: &str, key: &str) -> Result<(), String> {
+        match self.entry(service, key)?.delete_credential() {
             Ok(()) | Err(keyring_core::Error::NoEntry) => Ok(()),
             Err(e) => Err(e.to_string()),
         }
@@ -140,27 +157,39 @@ impl SystemSecrets {
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
-impl SecretStore for SystemSecrets {
-    fn get(&self, plugin: &str, key: &str) -> Result<Option<String>, String> {
+impl SystemSecrets {
+    fn get_in(&self, service: &str, key: &str) -> Result<Option<String>, String> {
         let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        Ok(self.load().get(&service(plugin)).and_then(|m| m.get(key)).cloned())
+        Ok(self.load().get(service).and_then(|m| m.get(key)).cloned())
     }
-    fn set(&self, plugin: &str, key: &str, value: &str) -> Result<(), String> {
+    fn set_in(&self, service: &str, key: &str, value: &str) -> Result<(), String> {
         let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut all = self.load();
-        all.entry(service(plugin)).or_default().insert(key.into(), value.into());
+        all.entry(service.into()).or_default().insert(key.into(), value.into());
         self.save(&all)
     }
-    fn delete(&self, plugin: &str, key: &str) -> Result<(), String> {
+    fn delete_in(&self, service: &str, key: &str) -> Result<(), String> {
         let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut all = self.load();
-        if let Some(m) = all.get_mut(&service(plugin)) {
+        if let Some(m) = all.get_mut(service) {
             m.remove(key);
             if m.is_empty() {
-                all.remove(&service(plugin));
+                all.remove(service);
             }
         }
         self.save(&all)
+    }
+}
+
+impl SecretStore for SystemSecrets {
+    fn get(&self, plugin: &str, key: &str) -> Result<Option<String>, String> {
+        self.get_in(&service(plugin), key)
+    }
+    fn set(&self, plugin: &str, key: &str, value: &str) -> Result<(), String> {
+        self.set_in(&service(plugin), key, value)
+    }
+    fn delete(&self, plugin: &str, key: &str) -> Result<(), String> {
+        self.delete_in(&service(plugin), key)
     }
 }
 
@@ -194,6 +223,21 @@ mod tests {
         again.delete("a.plugin", "token").unwrap();
         assert_eq!(again.get("a.plugin", "token").unwrap(), None);
         assert_eq!(again.get("b.plugin", "token").unwrap().as_deref(), Some("two"));
+
+        // Ember Code's own secrets are apart from every plugin's.
+        again.set_app("ai.openai", "sk-app").unwrap();
+        assert_eq!(again.get_app("ai.openai").unwrap().as_deref(), Some("sk-app"));
+        assert_eq!(again.get("app", "ai.openai").unwrap(), None);
+        again.delete_app("ai.openai").unwrap();
+        assert_eq!(again.get_app("ai.openai").unwrap(), None);
+    }
+
+    #[test]
+    fn no_plugin_id_reaches_the_app_secrets() {
+        assert!(!APP_SERVICE.starts_with("ember-code.plugin."));
+        for id in ["app", "ember-code.app", "", "."] {
+            assert_ne!(service(id), APP_SERVICE, "{id}");
+        }
     }
 
     /// Writes, reads and deletes one entry in the real store, under a

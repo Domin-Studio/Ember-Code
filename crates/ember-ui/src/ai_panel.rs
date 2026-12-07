@@ -11,9 +11,8 @@ use gpui::{
     App, AppContext, Context, Entity, FocusHandle, Focusable, KeyBinding, ScrollHandle, SharedString, Task, Window,
     actions, div, prelude::*, px, svg,
 };
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 actions!(ai_chat, [SendToAi, StopAi]);
 
@@ -32,9 +31,11 @@ pub trait KeyStore: Send + Sync {
 }
 
 /// Keys in memory, for tests.
+#[cfg(test)]
 #[derive(Default)]
-pub struct MemoryKeys(Mutex<HashMap<Provider, String>>);
+pub struct MemoryKeys(std::sync::Mutex<std::collections::HashMap<Provider, String>>);
 
+#[cfg(test)]
 impl KeyStore for MemoryKeys {
     fn get(&self, provider: Provider) -> Result<Option<String>, String> {
         Ok(self.0.lock().unwrap_or_else(|e| e.into_inner()).get(&provider).cloned())
@@ -91,8 +92,13 @@ fn backend() -> Backend {
     if let Some(b) = TEST_BACKEND.with(|b| b.borrow().clone()) {
         return b;
     }
+    // Tests never reach the real credential store or network.
     #[cfg(test)]
-    panic!("tests must set ai_panel::TEST_BACKEND (never the real credential store or network)");
+    return Backend {
+        keys: Arc::new(MemoryKeys::default()),
+        chat: Arc::new(|_, _, _, _, _| Err(AiError::Network("no network in tests".into()))),
+        models: Arc::new(|_| Err(AiError::Network("no network in tests".into()))),
+    };
     #[allow(unreachable_code)]
     Backend::real()
 }
@@ -166,9 +172,9 @@ impl AiPanel {
     /// stored. `save` writes the choice to the user settings.
     fn select(&mut self, provider: Provider, save: bool, cx: &mut Context<Self>) {
         self.provider = Some(provider);
-        let configured =
-            cx.settings().ai.provider_settings(provider.id()).map(|s| s.model.clone()).unwrap_or_default();
-        self.model = if configured.is_empty() { provider.default_model().unwrap_or_default().into() } else { configured };
+        let configured = cx.settings().ai.provider_settings(provider.id()).map(|s| s.model.clone()).unwrap_or_default();
+        self.model =
+            if configured.is_empty() { provider.default_model().unwrap_or_default().into() } else { configured };
         self.models = None;
         self.models_open = false;
         self.error = None;
@@ -482,11 +488,12 @@ impl Render for AiPanel {
             div().id(id).text_color(c(ui.accent)).cursor_pointer().hover(|d| d.underline()).child(label)
         };
         let providers = Provider::ALL.map(|p| {
-            chip(format!("ai-provider-{}", p.id()), p.name().into(), self.provider == Some(p))
-                .on_click(cx.listener(move |this, _, window, cx| {
+            chip(format!("ai-provider-{}", p.id()), p.name().into(), self.provider == Some(p)).on_click(cx.listener(
+                move |this, _, window, cx| {
                     this.select(p, true, cx);
                     this.focus_input(window, cx);
-                }))
+                },
+            ))
         });
         let ready = self.provider.is_some() && self.has_key;
         let transcript: Vec<gpui::AnyElement> = self
@@ -569,7 +576,7 @@ impl Render for AiPanel {
                         .flex_none()
                         .text_xs()
                         .text_color(c(ui.text_muted))
-                        .child(tf("ai.key_needed", &[("provider", name)]))
+                        .child(tf("ai.key_needed", &[("provider", &name)]))
                         .child(
                             div()
                                 .flex()
@@ -645,9 +652,7 @@ impl Render for AiPanel {
             })
             .when(self.models_open, |d| {
                 let body: gpui::AnyElement = match &self.models {
-                    Some(Models::Loaded(list)) if list.is_empty() => {
-                        div().child(t("ai.no_models")).into_any_element()
-                    }
+                    Some(Models::Loaded(list)) if list.is_empty() => div().child(t("ai.no_models")).into_any_element(),
                     Some(Models::Loaded(list)) => div()
                         .flex()
                         .flex_col()
@@ -699,9 +704,11 @@ impl Render for AiPanel {
                     .flex_col()
                     .gap_3()
                     .when(self.messages.is_empty(), |d| {
-                        d.child(div().pt_6().text_sm().text_color(c(ui.text_muted)).child(
-                            if self.provider.is_none() { t("ai.intro") } else { t("ai.intro_ready") },
-                        ))
+                        d.child(div().pt_6().text_sm().text_color(c(ui.text_muted)).child(if self.provider.is_none() {
+                            t("ai.intro")
+                        } else {
+                            t("ai.intro_ready")
+                        }))
                     })
                     .children(transcript)
                     .when(running, |d| d.child(div().text_xs().text_color(c(ui.text_muted)).child(t("ai.working"))))

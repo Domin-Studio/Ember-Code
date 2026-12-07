@@ -2,6 +2,8 @@
 //! that depends on GPUI; everything below it is UI-independent.
 
 mod actions;
+mod ai_keys;
+mod ai_panel;
 mod assets;
 mod claude;
 mod claude_panel;

@@ -22,6 +22,7 @@ ember-git.workspace = true
 ember-lsp.workspace = true
 ember-discord.workspace = true
 ember-dap.workspace = true
+ember-ai.workspace = true
 ropey.workspace = true
 base64 = "0.22.1"
 ed25519-dalek = "3.0.0"

@@ -188,7 +188,7 @@ impl TextInput {
 
     /// The text as drawn. A masked field shows one `*` per byte, so every
     /// offset into the text is also an offset into what is drawn.
-    fn shown(&self) -> std::borrow::Cow<'_, str> {
+    pub(crate) fn shown(&self) -> std::borrow::Cow<'_, str> {
         if self.masked { "*".repeat(self.text.len()).into() } else { self.text.as_str().into() }
     }
 
