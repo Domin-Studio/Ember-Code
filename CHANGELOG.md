@@ -3,6 +3,8 @@
 All notable changes are documented here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [SemVer](https://semver.org/).
 
 ## [Unreleased]
+### Fixed
+- Explorer rows highlight from side to side on hover and selection, not just behind the icon and name.
 ### Added
 - **Preferences: Import VS Code Settings** reads your VS Code (or VSCodium) `settings.json`, including
   comments and trailing commas. It shows which settings it will bring over and writes them into your Ember
