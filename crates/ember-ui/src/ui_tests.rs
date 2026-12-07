@@ -3614,6 +3614,134 @@ fn importing_vscode_keybindings_asks_then_rebinds(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn merge_conflicts_resolve_from_inline_actions_and_commands(cx: &mut TestAppContext) {
+    use crate::editor::{AcceptBothChanges, AcceptCurrentChange, AcceptIncomingChange, NextConflict, PreviousConflict};
+    use ember_git::Resolution;
+    use gpui::{Modifiers, MouseButton};
+    let original = "top\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> feature\nmiddle\n<<<<<<< HEAD\na\n||||||| base\nold\n=======\nb\n>>>>>>> other\nend";
+    let (editor, cx) = editor_window(original, cx);
+    let line = |cx: &mut VisualTestContext| {
+        editor.read_with(cx, |e, _| e.state.buffer.char_to_line(e.state.selections().primary().head))
+    };
+    cx.run_until_parked();
+    // Three actions after each `<<<<<<<` line.
+    let lenses = editor.read_with(cx, |e, _| e.lenses_for_test());
+    assert_eq!(
+        lenses.iter().map(|l| (l.1, l.2)).collect::<Vec<_>>(),
+        [
+            (0, Resolution::Current),
+            (0, Resolution::Incoming),
+            (0, Resolution::Both),
+            (1, Resolution::Current),
+            (1, Resolution::Incoming),
+            (1, Resolution::Both),
+        ]
+    );
+
+    // A command keeps one side of the conflict below the cursor; undo restores it.
+    cx.dispatch_action(AcceptIncomingChange);
+    assert_eq!(
+        text(&editor, cx),
+        "top\ntheirs\nmiddle\n<<<<<<< HEAD\na\n||||||| base\nold\n=======\nb\n>>>>>>> other\nend"
+    );
+    cx.simulate_keystrokes("ctrl-z");
+    assert_eq!(text(&editor, cx), original);
+
+    // Next / Previous Conflict, wrapping around.
+    cx.simulate_keystrokes("ctrl-home");
+    cx.dispatch_action(NextConflict);
+    assert_eq!(line(cx), 1);
+    cx.dispatch_action(NextConflict);
+    assert_eq!(line(cx), 7);
+    cx.dispatch_action(NextConflict);
+    assert_eq!(line(cx), 1, "wraps to the first");
+    cx.dispatch_action(PreviousConflict);
+    assert_eq!(line(cx), 7, "and back to the last");
+
+    // Clicking "Accept Both Changes" on the second conflict: ours then theirs, no base.
+    cx.run_until_parked();
+    let lenses = editor.read_with(cx, |e, _| e.lenses_for_test());
+    let both = lenses.iter().find(|l| l.1 == 1 && l.2 == Resolution::Both).unwrap().0.center();
+    cx.simulate_mouse_down(both, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(both, MouseButton::Left, Modifiers::none());
+    assert_eq!(text(&editor, cx), "top\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> feature\nmiddle\na\nb\nend");
+
+    // With the cursor inside the first conflict, Accept Current keeps ours.
+    cx.simulate_keystrokes("ctrl-home down down");
+    cx.dispatch_action(AcceptCurrentChange);
+    assert_eq!(text(&editor, cx), "top\nours\nmiddle\na\nb\nend");
+    cx.run_until_parked();
+    assert!(editor.read_with(cx, |e, _| e.lenses_for_test()).is_empty(), "no conflicts left");
+    cx.dispatch_action(AcceptBothChanges);
+    assert_eq!(text(&editor, cx), "top\nours\nmiddle\na\nb\nend", "nothing to do");
+}
+
+#[gpui::test]
+fn merge_conflict_at_the_end_of_the_file(cx: &mut TestAppContext) {
+    // The end marker is the last line, with no newline after it.
+    let (editor, cx) = editor_window("x\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> feature", cx);
+    cx.dispatch_action(crate::editor::AcceptIncomingChange);
+    assert_eq!(text(&editor, cx), "x\ntheirs");
+}
+
+#[gpui::test]
+fn git_file_history_lists_commits_and_opens_their_changes(cx: &mut TestAppContext) {
+    init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path())
+        .map(|p| {
+            let s = p.to_string_lossy().to_string();
+            std::path::PathBuf::from(s.strip_prefix(r"\?\").unwrap_or(&s))
+        })
+        .unwrap();
+    git(&root, &["init", "-q", "-b", "main"]);
+    git(&root, &["config", "user.name", "Ember Test"]);
+    git(&root, &["config", "user.email", "test@example.invalid"]);
+    git(&root, &["config", "commit.gpgsign", "false"]);
+    git(&root, &["config", "core.autocrlf", "false"]);
+    let file = root.join("a.txt");
+    std::fs::write(&file, "one\ntwo\n").unwrap();
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-q", "-m", "First lines"]);
+    std::fs::write(&file, "one\nTWO\nthree\n").unwrap();
+    git(&root, &["commit", "-q", "-am", "Shout and add"]);
+    let older = git(&root, &["rev-parse", "--short", "HEAD~1"]).trim().to_string();
+
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    cx.update(|window, cx| window.focus(&ws.focus_handle(cx)));
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_folder(root.clone(), window, cx)));
+    cx.run_until_parked();
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(file.clone(), window, cx)));
+    cx.run_until_parked();
+
+    // The commits that changed the file, newest first, from the palette.
+    cx.dispatch_action(actions::GitFileHistory);
+    wait_until(cx, |cx| ws.read_with(cx, |ws, _| ws.palette_for_test()).is_some());
+    let palette = ws.read_with(cx, |ws, _| ws.palette_for_test().unwrap());
+    assert_eq!(palette.read_with(cx, |p, _| p.labels_for_test()), ["Shout and add", "First lines"]);
+
+    // Choosing the older one shows what it changed: the whole file, added.
+    cx.simulate_keystrokes("down enter");
+    wait_until(cx, |cx| {
+        ws.read_with(cx, |ws, _| ws.active_editor_for_test())
+            .is_some_and(|e| e.read_with(cx, |e, _| e.title()) == format!("a.txt ({older})"))
+    });
+    let diff = ws.read_with(cx, |ws, _| ws.active_editor_for_test().unwrap());
+    use ember_git::RowKind::*;
+    assert_eq!(diff.read_with(cx, |e, _| e.diff_kinds_for_test()), Some(vec![Added, Added]));
+    assert_eq!(text(&diff, cx), "one\ntwo");
+
+    // The newer one: the changed line and the added one.
+    cx.dispatch_action(actions::GitFileHistory);
+    wait_until(cx, |cx| ws.read_with(cx, |ws, _| ws.palette_for_test()).is_some());
+    cx.simulate_keystrokes("enter");
+    wait_until(cx, |cx| {
+        ws.read_with(cx, |ws, _| ws.active_editor_for_test())
+            .is_some_and(|e| e.read_with(cx, |e, _| e.diff_kinds_for_test()) == Some(vec![Same, Removed, Added, Added]))
+    });
+}
+
+#[gpui::test]
 fn multiline_input_moves_between_lines_and_keeps_pasted_newlines(cx: &mut TestAppContext) {
     init(cx);
     // In a 400 px wide box, as in a panel (on its own it would be 0 px wide).
