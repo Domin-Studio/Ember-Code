@@ -3,14 +3,13 @@
 All notable changes are documented here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [SemVer](https://semver.org/).
 
 ## [Unreleased]
+### Fixed
+- Explorer rows highlight from side to side on hover and selection, not just behind the icon and name.
 ### Added
 - Inline problems, as in the Error Lens extension. Each line with an error, warning or hint shows the most
   severe message after its end, in the problem's colour, with a light tint across the line. "(+2)" means
   more problems on that line. Inline blame steps aside on those lines. Turn it off with
   `editor.inline_diagnostics` (**Settings → Editor → Inline problems**).
-### Fixed
-- Explorer rows highlight from side to side on hover and selection, not just behind the icon and name.
-### Added
 - Keyboard shortcuts can be changed. **Preferences: Keyboard Shortcuts** (`Ctrl+K Ctrl+S`) lists every
   command with its shortcut and records new ones (single keys or two-step chords) without running
   them. **Remove** clears a shortcut and **Reset** restores the default. Shortcuts shared by several
