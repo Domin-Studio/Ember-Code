@@ -4,6 +4,12 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 ### Added
+- **Preferences: Import VS Code Settings** reads your VS Code (or VSCodium) `settings.json`, including
+  comments and trailing commas. It shows which settings it will bring over and writes them into your Ember
+  settings file after you confirm. Covered: font, size, line height, tabs, line numbers, cursor,
+  word wrap, minimap, format on save, whitespace trimming, final newline, `files.exclude`, the
+  built-in light and dark themes, terminal font size, scrollback and profile. Everything else is
+  listed as skipped. Importing never switches telemetry on.
 - Split editors: **View: Split Editor Right** (`Ctrl+\`) opens the active file in a new group beside
   it. Views of one file share its text, undo history and saved state; each keeps its own cursor and
   scroll position. Move tabs between groups with `Ctrl+Alt+Right/Left`, switch groups with
