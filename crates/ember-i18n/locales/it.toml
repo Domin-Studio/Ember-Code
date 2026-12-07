@@ -363,6 +363,8 @@
 "settings.editor.bracket_colors.desc" = "Colora (), [] e {} in base all'annidamento, così le coppie hanno lo stesso colore."
 "settings.editor.inline_diagnostics" = "Problemi in linea"
 "settings.editor.inline_diagnostics.desc" = "Mostra l'errore o l'avviso più grave di ogni riga alla fine della riga e la evidenzia."
+"settings.editor.inlay_hints" = "Suggerimenti inlay"
+"settings.editor.inlay_hints.desc" = "Mostra i suggerimenti del server di linguaggio nel codice, come nomi dei parametri e tipi dedotti."
 "settings.workbench.theme" = "Tema colori"
 "settings.workbench.theme.desc" = "Colori dell'interfaccia e dell'editor."
 "settings.workbench.language" = "Lingua di visualizzazione"

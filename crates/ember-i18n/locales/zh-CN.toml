@@ -363,6 +363,8 @@
 "settings.editor.bracket_colors.desc" = "按嵌套深度为 ()、[] 和 {} 着色，使配对的括号颜色相同。"
 "settings.editor.inline_diagnostics" = "行内问题"
 "settings.editor.inline_diagnostics.desc" = "在每行末尾显示该行最严重的错误或警告，并为该行着色。"
+"settings.editor.inlay_hints" = "内嵌提示"
+"settings.editor.inlay_hints.desc" = "在代码中显示语言服务器的提示，例如参数名称和推断的类型。"
 "settings.workbench.theme" = "颜色主题"
 "settings.workbench.theme.desc" = "界面和编辑器的颜色。"
 "settings.workbench.language" = "显示语言"

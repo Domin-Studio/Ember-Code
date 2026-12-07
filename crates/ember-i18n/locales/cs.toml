@@ -363,6 +363,8 @@
 "settings.editor.bracket_colors.desc" = "Obarví (), [] a {} podle hloubky vnoření, takže párové závorky mají stejnou barvu."
 "settings.editor.inline_diagnostics" = "Problémy v řádku"
 "settings.editor.inline_diagnostics.desc" = "Zobrazí nejzávažnější chybu nebo varování na konci řádku a podbarví řádek."
+"settings.editor.inlay_hints" = "Vložené nápovědy"
+"settings.editor.inlay_hints.desc" = "Zobrazí nápovědy jazykového serveru přímo v kódu, například názvy parametrů a odvozené typy."
 "settings.workbench.theme" = "Barevný motiv"
 "settings.workbench.theme.desc" = "Barvy rozhraní a editoru."
 "settings.workbench.language" = "Jazyk zobrazení"

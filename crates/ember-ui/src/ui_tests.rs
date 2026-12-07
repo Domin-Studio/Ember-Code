@@ -1071,6 +1071,7 @@ fn fake_language_server_with(
             let mut reader = std::io::BufReader::new(server_read);
             let mut out = server_write;
             let mut doc_uri = Value::Null;
+            let mut hint_requests = 0;
             while let Ok(Some(msg)) = ember_lsp::read_message(&mut reader) {
                 let id = msg.get("id").cloned();
                 let reply = |result: Value| json!({"jsonrpc": "2.0", "id": id, "result": result});
@@ -1078,7 +1079,10 @@ fn fake_language_server_with(
                 let send = |out: &mut std::io::PipeWriter, v: Value| ember_lsp::write_message(out, &v).unwrap();
                 let range = |l1, c1, l2, c2| json!({"start": {"line": l1, "character": c1}, "end": {"line": l2, "character": c2}});
                 if msg.get("method").is_none() {
-                    log.lock().unwrap().push(msg.clone()); // the client answering us
+                    // The client answering us (not the hint refresh, which every test triggers).
+                    if msg["id"] != 98 {
+                        log.lock().unwrap().push(msg.clone());
+                    }
                     continue;
                 }
                 match msg["method"].as_str().unwrap_or("") {
@@ -1096,6 +1100,7 @@ fn fake_language_server_with(
                             "executeCommandProvider": {"commands": ["fake.applyEdit"]},
                             "documentFormattingProvider": true,
                             "documentSymbolProvider": true,
+                            "inlayHintProvider": true,
                             "workspaceSymbolProvider": true,
                             "completionProvider": {"triggerCharacters": ["."]}
                         }})),
@@ -1169,6 +1174,30 @@ fn fake_language_server_with(
                             {"name": "helper", "kind": 12, "range": range(1, 0, 1, 14), "selectionRange": range(1, 3, 1, 9)}
                         ]))
                     }),
+                    // A return-type hint after `helper()` on line 1. Like rust-analyzer, the first
+                    // answer is empty (still indexing), then the server asks the client to ask again,
+                    // and the next answer is "content modified" (the project is still loading).
+                    "textDocument/inlayHint" => {
+                        hint_requests += 1;
+                        if hint_requests == 1 {
+                            send(&mut out, reply(json!([])));
+                            send(
+                                &mut out,
+                                json!({"jsonrpc": "2.0", "id": 98, "method": "workspace/inlayHint/refresh"}),
+                            );
+                        } else if hint_requests == 2 {
+                            send(
+                                &mut out,
+                                json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32801, "message": "content modified"}}),
+                            );
+                        } else {
+                            send(
+                                &mut out,
+                                reply(json!([{"position": {"line": 1, "character": 11},
+                                              "label": [{"value": "-> "}, {"value": "()"}], "paddingLeft": true}])),
+                            )
+                        }
+                    }
                     // Symbols whose names contain the query; the client logs which queries it sent.
                     "workspace/symbol" => {
                         let query = msg["params"]["query"].as_str().unwrap_or("").to_lowercase();
@@ -2009,7 +2038,7 @@ fn settings_page_changes_apply_at_once(cx: &mut TestAppContext) {
     cx.update(|window, cx| window.focus(&ws.focus_handle(cx)));
     cx.simulate_keystrokes("ctrl-,");
     let page = ws.read_with(cx, |ws, _| ws.settings_page_for_test()).expect("settings tab is shown");
-    assert_eq!(page.read_with(cx, |p, cx| p.visible_for_test(cx)), 29);
+    assert_eq!(page.read_with(cx, |p, cx| p.visible_for_test(cx)), 30);
 
     // Search narrows the list (labels, descriptions and keys).
     cx.update(|_, cx| page.update(cx, |p, cx| p.set_search_for_test("minimap", cx)));
@@ -2079,7 +2108,7 @@ fn plugin_settings_appear_in_the_settings_page_and_restart_the_plugin(cx: &mut T
     cx.update(|window, cx| window.focus(&ws.focus_handle(cx)));
     cx.simulate_keystrokes("ctrl-,");
     let page = ws.read_with(cx, |ws, _| ws.settings_page_for_test()).expect("settings tab is shown");
-    assert_eq!(page.read_with(cx, |p, cx| p.visible_for_test(cx)), 29 + 3);
+    assert_eq!(page.read_with(cx, |p, cx| p.visible_for_test(cx)), 30 + 3);
     cx.update(|_, cx| page.update(cx, |p, cx| p.set_search_for_test("word count", cx)));
     assert_eq!(page.read_with(cx, |p, cx| p.visible_for_test(cx)), 3, "the plugin's name finds its settings");
 
@@ -3686,6 +3715,53 @@ fn importing_vscode_keybindings_asks_then_rebinds(cx: &mut TestAppContext) {
     assert_eq!((saved[0].command.as_str(), saved[0].keys.as_str()), ("workspace::QuickOpen", "ctrl-e"));
     let notices = ws.read_with(cx, |ws, _| ws.notices_for_test());
     assert!(notices.iter().any(|n| n.contains("1 commands") && n.contains("1 left out")), "{notices:?}");
+}
+
+#[gpui::test]
+fn inlay_hints_are_drawn_inside_the_text_and_follow_edits(cx: &mut TestAppContext) {
+    init(cx);
+    crate::lsp::TEST_LAUNCHER.with(|t| *t.borrow_mut() = Some(fake_language_server()));
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("main.rs");
+    std::fs::write(&file, "fn main() {}\nfn helper() {}\n").unwrap();
+    let root = dir.path().to_path_buf();
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_folder(root.clone(), window, cx)));
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(file.clone(), window, cx)));
+    cx.run_until_parked();
+    let editor = ws.read_with(cx, |ws, _| ws.active_editor_for_test().unwrap());
+    let hints = |cx: &mut VisualTestContext| editor.read_with(cx, |e, _| e.inlay_hints_for_test().to_vec());
+
+    // The hint arrives once the server is ready (after a refresh and a retry) and is
+    // drawn in the row's text.
+    wait_until(cx, |cx| {
+        cx.executor().advance_clock(std::time::Duration::from_millis(600));
+        !hints(cx).is_empty()
+    });
+    assert_eq!(hints(cx), [crate::editor::InlayHint { pos: 24, label: " -> ()".into() }]);
+    cx.run_until_parked();
+    let rows = editor.read_with(cx, |e, _| e.row_texts_for_test());
+    assert_eq!(rows[1], "fn helper() -> () {}");
+    // The cursor after `)` is drawn past the hint; before it, where the text is.
+    let x = |pos: usize, cx: &mut VisualTestContext| editor.read_with(cx, |e, _| e.point_for_test(pos).unwrap().x);
+    let char_w = x(14, cx) - x(13, cx);
+    assert!(x(24, cx) - x(23, cx) > char_w * 6., "the hint takes room");
+
+    // Typing earlier on the line moves the hint with the text right away.
+    cx.update(|window, cx| window.focus(&editor.focus_handle(cx)));
+    cx.update(|_, cx| editor.update(cx, |e, cx| e.reveal_range(16..16, cx)));
+    cx.simulate_input("ab");
+    assert_eq!(hints(cx)[0].pos, 26);
+    cx.run_until_parked();
+    assert_eq!(editor.read_with(cx, |e, _| e.row_texts_for_test())[1], "fn abhelper() -> () {}");
+
+    // Switched off, hints are not drawn.
+    cx.update(|_, cx| {
+        gpui::BorrowAppContext::update_global::<SettingsState, _>(cx, |s, _| s.0.editor.inlay_hints = false)
+    });
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    assert_eq!(editor.read_with(cx, |e, _| e.row_texts_for_test())[1], "fn abhelper() {}");
 }
 
 #[gpui::test]

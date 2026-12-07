@@ -3,7 +3,8 @@
 //! editors and answers the editor's hover / definition / completion / format
 //! requests.
 
-use crate::editor::{CompletionEntry, DiagnosticMark, Editor, EditorEvent, Severity, strip_snippet};
+use crate::editor::{CompletionEntry, DiagnosticMark, Editor, EditorEvent, InlayHint, Severity, strip_snippet};
+use crate::theme::ActiveTheme;
 use ember_i18n::{t, tf};
 use ember_lsp::lsp_types::{self as lsp, notification as notif, request as req};
 use ember_lsp::{Client, Encoding, ServerConfig, ServerNotification, char_to_position, path_to_uri, position_to_char};
@@ -85,6 +86,40 @@ pub fn flatten_symbols(response: lsp::DocumentSymbolResponse) -> Vec<Symbol> {
         }
     }
     out
+}
+
+/// The LSP error for a request whose answer went stale while it was worked on.
+const CONTENT_MODIFIED: i64 = -32801;
+/// How often, and how long apart, inlay hints are asked for again after that.
+const HINT_RETRIES: u32 = 5;
+const HINT_RETRY_DELAY: Duration = Duration::from_millis(500);
+
+/// The most inlay hints shown in one document.
+const MAX_INLAY_HINTS: usize = 5000;
+
+/// Turns the server's inlay hints into labels at char offsets of `rope`.
+/// Label parts are joined; padding becomes a space on that side.
+pub fn inlay_hints_from(hints: Vec<lsp::InlayHint>, rope: &ropey::Rope, encoding: Encoding) -> Vec<InlayHint> {
+    hints
+        .into_iter()
+        .take(MAX_INLAY_HINTS)
+        .filter_map(|h| {
+            let text = match h.label {
+                lsp::InlayHintLabel::String(s) => s,
+                lsp::InlayHintLabel::LabelParts(parts) => parts.into_iter().map(|p| p.value).collect(),
+            };
+            // One line of text: newlines and tabs would break the row.
+            let text = text.replace(['\n', '\r', '\t'], " ");
+            let text = text.trim();
+            if text.is_empty() {
+                return None;
+            }
+            let pos = position_to_char(rope, h.position, encoding);
+            let left = if h.padding_left == Some(true) { " " } else { "" };
+            let right = if h.padding_right == Some(true) { " " } else { "" };
+            Some(InlayHint { pos, label: format!("{left}{text}{right}") })
+        })
+        .collect()
 }
 
 /// A symbol found by a workspace search, with the file it is in.
@@ -252,6 +287,8 @@ pub struct LspStore {
     code_actions: Option<Vec<(String, Encoding, lsp::CodeActionOrCommand)>>,
     /// Documents (and servers) that changed since their diagnostics were last pulled.
     needs_pull: std::collections::HashSet<(PathBuf, String)>,
+    /// Documents whose inlay hints are out of date (asked for after syncing).
+    needs_hints: std::collections::HashSet<PathBuf>,
     /// Plugins that answer hover and go-to-definition too.
     plugins: Option<gpui::WeakEntity<crate::plugins::PluginStore>>,
 }
@@ -306,6 +343,7 @@ impl LspStore {
             sync_task: None,
             code_actions: None,
             needs_pull: Default::default(),
+            needs_hints: Default::default(),
             plugins: None,
         }
     }
@@ -644,6 +682,58 @@ impl LspStore {
             text_document: lsp::TextDocumentItem { uri: path_to_uri(path), language_id, version: 1, text },
         });
         self.pull_diagnostics(path, server, cx);
+        self.inlay_hints(path, cx);
+    }
+
+    /// Asks the document's first server that offers inlay hints for those of
+    /// the whole document, and shows them if the text hasn't changed since.
+    fn inlay_hints(&mut self, path: &Path, cx: &mut Context<Self>) {
+        self.inlay_hints_attempt(path, 0, cx);
+    }
+
+    fn inlay_hints_attempt(&mut self, path: &Path, attempt: u32, cx: &mut Context<Self>) {
+        if !cx.settings().editor.inlay_hints {
+            return;
+        }
+        let Some(doc) = self.docs.get(path) else { return };
+        let Some(editor) = doc.editor() else { return };
+        let client = doc.links.iter().filter_map(|l| self.client(&l.server)).find(|c| {
+            matches!(c.capabilities.inlay_hint_provider, Some(lsp::OneOf::Left(true) | lsp::OneOf::Right(_)))
+        });
+        let Some(client) = client else { return };
+        let views = doc.views();
+        let (version, rope) = editor.read_with(cx, |e, _| (e.state.buffer.version(), e.state.buffer.rope().clone()));
+        let encoding = client.encoding;
+        let end = char_to_position(&rope, rope.len_chars(), encoding);
+        let request = client.request::<req::InlayHintRequest>(lsp::InlayHintParams {
+            work_done_progress_params: Default::default(),
+            text_document: lsp::TextDocumentIdentifier { uri: path_to_uri(path) },
+            range: lsp::Range { start: lsp::Position::new(0, 0), end },
+        });
+        let path = path.to_path_buf();
+        cx.spawn(async move |this, cx| {
+            let hints = match request.await {
+                Ok(hints) => hints,
+                // Still loading the project (rust-analyzer): ask again shortly.
+                Err(ember_lsp::ClientError::Rpc { code: CONTENT_MODIFIED, .. }) if attempt < HINT_RETRIES => {
+                    cx.background_executor().timer(HINT_RETRY_DELAY).await;
+                    this.update(cx, |this, cx| this.inlay_hints_attempt(&path, attempt + 1, cx)).ok();
+                    return;
+                }
+                Err(_) => return,
+            };
+            let hints = inlay_hints_from(hints.unwrap_or_default(), &rope, encoding);
+            for view in views {
+                view.update(cx, |e, cx| {
+                    // Positions are for the text the request was made for.
+                    if e.state.buffer.version() == version {
+                        e.set_inlay_hints(hints.clone(), cx);
+                    }
+                })
+                .ok();
+            }
+        })
+        .detach();
     }
 
     /// Asks a server that uses pull diagnostics (LSP 3.17) for a document's problems.
@@ -705,6 +795,7 @@ impl LspStore {
             };
             link.synced_text = Some(rope.clone());
             link.lsp_version += 1;
+            self.needs_hints.insert(path.to_path_buf());
             if client.capabilities.diagnostic_provider.is_some() {
                 self.needs_pull.insert((path.to_path_buf(), link.server.clone()));
             }
@@ -741,6 +832,9 @@ impl LspStore {
                 }
                 for (path, server) in std::mem::take(&mut this.needs_pull) {
                     this.pull_diagnostics(&path, &server, cx);
+                }
+                for path in std::mem::take(&mut this.needs_hints) {
+                    this.inlay_hints(&path, cx);
                 }
             })
             .ok();
@@ -1331,6 +1425,18 @@ impl LspStore {
                         }
                     }
                     cx.notify();
+                }
+                // The server's hints changed (settings, other files): ask again.
+                "workspace/inlayHint/refresh" => {
+                    let paths: Vec<PathBuf> = self
+                        .docs
+                        .iter()
+                        .filter(|(_, d)| d.links.iter().any(|l| l.server == server))
+                        .map(|(p, _)| p.clone())
+                        .collect();
+                    for p in paths {
+                        self.inlay_hints(&p, cx);
+                    }
                 }
                 // The server's problems changed (settings, other files): ask again.
                 "workspace/diagnostic/refresh" => {
