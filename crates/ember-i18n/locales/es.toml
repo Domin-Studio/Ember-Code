@@ -146,6 +146,7 @@
 "palette.no_match" = "No hay resultados coincidentes"
 "palette.automatic" = "Automático (idioma del sistema)"
 
+"terminal.split" = "Dividir terminal"
 "terminal.no_shell" = "No se encontró ningún shell en este sistema."
 "terminal.couldnt_start" = "No se pudo iniciar {name}: {error}"
 "terminal.exited" = "El programa terminó. Pulsa Intro para cerrar."

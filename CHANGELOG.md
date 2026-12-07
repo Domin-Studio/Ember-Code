@@ -9,6 +9,9 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
   line; clicking one keeps that side and removes the markers, as one undo step. The diff3 style (`|||||||` base section)
   works too. The same actions are commands for the conflict at the cursor, along with *Next/Previous Conflict*. VS Code's
   `merge-conflict.*` key bindings are imported.
+- **Split terminals**: `Ctrl+Shift+5` (or the split button) opens a new shell beside the current one, in the same
+  tab. `Alt+Left` / `Alt+Right` move between panes. A tab with several panes shows their count, and closing a
+  pane keeps focus in its tab.
 - **Mouse reporting in the terminal**: programs that ask for the mouse (vim, htop, less, tmux, Midnight Commander…)
   get clicks, drags, motion and the wheel, in the classic, UTF-8 and SGR encodings xterm uses. Hold Shift to
   select text instead.
@@ -216,6 +219,9 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
   palette commands, show status-bar text, notify, and read files in the open folder. *Plugins:
   Install from Folder…*, *Show Running Plugins*, *Open Plugins Folder*. Example: `sdk/examples/word-count`.
 ### Fixed
+- Windows: a program that printed several lines and exited at once (for example `cmd /c "echo a & echo b"`, or a
+  quick task or Code Runner run) showed only its first line. The terminal now keeps reading the program's
+  output for a moment after it exits, and reports the exit only after that.
 - Security: serde_json updated to 1.0.157 for RUSTSEC-2026-0649 (unvalidated `RawValue` from a map) and
   RUSTSEC-2026-0650 (stack overflow parsing deeply nested untrusted JSON).
 - Closing one side of a split left the remaining editor group at half the width with an empty area beside it. Groups now always fill the editor area.

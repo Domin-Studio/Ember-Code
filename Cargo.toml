@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+# Patched copies of dependencies (see third_party/README.md).
+exclude = ["third_party/*"]
 
 [workspace.package]
 version = "0.1.0"
@@ -55,3 +57,7 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 opt-level = 2
+
+[patch.crates-io]
+# Drains ConPTY output after the child exits (see third_party/README.md).
+alacritty_terminal = { path = "third_party/alacritty_terminal" }

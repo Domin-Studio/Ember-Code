@@ -146,6 +146,7 @@
 "palette.no_match" = "Aucun résultat correspondant"
 "palette.automatic" = "Automatique (langue du système)"
 
+"terminal.split" = "Fractionner le terminal"
 "terminal.no_shell" = "Aucun shell trouvé sur ce système."
 "terminal.couldnt_start" = "Impossible de démarrer {name} : {error}"
 "terminal.exited" = "Le programme s'est terminé. Appuyez sur Entrée pour fermer."
