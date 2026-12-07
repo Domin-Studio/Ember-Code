@@ -392,6 +392,7 @@
 "plugins.uninstalled" = "{name} désinstallé."
 "plugins.installed_official" = "{name} installé (officiel, signature vérifiée)."
 "plugins.program_missing" = "{program} n'est pas installé ou n'est pas dans le PATH. Installez-le, puis relancez la commande."
+"plugins.no_locations" = "{title} : aucun résultat."
 
 "debug.title" = "EXÉCUTER ET DÉBOGUER"
 "debug.configurations" = "CONFIGURATIONS"

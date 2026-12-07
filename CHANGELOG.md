@@ -3,9 +3,10 @@
 All notable changes are documented here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [SemVer](https://semver.org/).
 
 ## [Unreleased]
-### Fixed
-- Explorer rows highlight from side to side on hover and selection, not just behind the icon and name.
 ### Added
+- Plugin API 0.4: `platform()` and `show-locations(title, items)`. With `show-locations` a plugin can
+  list places in the open folder (for example TODO comments), and choosing one opens the file there.
+  Plugins built for earlier versions keep working.
 - EditorConfig support, built in (the EditorConfig extension is one of the most installed in VS Code).
   `.editorconfig` files set indentation (`indent_style`, `indent_size`, `tab_width`) and save rules
   (`trim_trailing_whitespace`, `insert_final_newline`) for the files they cover, over the user's
@@ -172,8 +173,8 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
   Ember Code asks before a plugin first runs (and when its permissions change). Plugins can add
   palette commands, show status-bar text, notify, and read files in the open folder. *Plugins:
   Install from Folder…*, *Show Running Plugins*, *Open Plugins Folder*. Example: `sdk/examples/word-count`.
-
 ### Fixed
+- Explorer rows highlight from side to side on hover and selection, not just behind the icon and name.
 - Opening a folder then a file could give plugins the file before the folder (they then looked in the
   previous folder). Plugins now see the new folder at once.
 - Plugin go-to-definition targets use the platform's path separators, so they don't open a second tab
@@ -181,3 +182,4 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 - Keyboard shortcuts stopped working after *Source Control* (`Ctrl+Shift+G`) was opened without a Git
   repository, or the explorer was focused without an open folder: focus went to a panel that wasn't
   shown. Hiding the sidebar while it has focus now moves focus to the editor.
+
