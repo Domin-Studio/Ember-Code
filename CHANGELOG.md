@@ -208,6 +208,8 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 - Windows: a program that printed several lines and exited at once (for example `cmd /c "echo a & echo b"`, or a
   quick task or Code Runner run) showed only its first line. The terminal now keeps reading the program's
   output for a moment after it exits, and reports the exit only after that.
+- Security: serde_json updated to 1.0.157 for RUSTSEC-2026-0649 (unvalidated `RawValue` from a map) and
+  RUSTSEC-2026-0650 (stack overflow parsing deeply nested untrusted JSON).
 - Closing one side of a split left the remaining editor group at half the width with an empty area beside it. Groups now always fill the editor area.
 - Windows: programs that print and end at once (plugin programs, Code Runner, tasks) no longer lose their output. Terminals now start their program at the size they are shown at, instead of resizing it right after it started, which made the console drop that output.
 - Explorer rows highlight from side to side on hover and selection, not just behind the icon and name.
