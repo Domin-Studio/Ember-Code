@@ -1,6 +1,6 @@
 # Plugin SDK
 
-> **Status: plugin API 0.4, the `ember-plugin` tool and `.ember-plugin` packages work.** Plugins load, ask for permission, add palette commands and status-bar text, read files in the open folder and their own settings, show a Discord presence and start programs in a terminal tab. Panels, HTTP and secrets come next (see the roadmap). Plugins built for API 0.1 still load.
+> **Status: plugin API 0.5, the `ember-plugin` tool and `.ember-plugin` packages work.** Plugins load, ask for permission, add palette commands and status-bar text, read files in the open folder and their own settings, show a Discord presence and start programs in a terminal tab. Panels, HTTP and secrets come next (see the roadmap). Plugins built for API 0.1 still load.
 
 Plugins are **WebAssembly components** implementing the `ember:plugin` WIT world in [`sdk/wit/ember-plugin.wit`](sdk/wit/ember-plugin.wit) ([ADR-0002](docs/adr/0002-plugin-runtime-wasm.md)).
 
@@ -60,7 +60,7 @@ Plugins that don't export `language` keep working unchanged.
 
 Plugins built for API 0.1–0.3 keep working; set `plugin_api = "0.4"` in `[engines]` to use these.
 
-## Snippets
+## Snippets (API 0.5)
 A plugin can bring snippets, with no code, as JSON files in VS Code's snippet format:
 
 ```toml

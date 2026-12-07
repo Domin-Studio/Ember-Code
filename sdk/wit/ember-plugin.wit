@@ -1,4 +1,4 @@
-// The Ember Code plugin API, version 0.4. Plugins are WebAssembly components
+// The Ember Code plugin API, version 0.5 (0.5 added manifest snippets only). Plugins are WebAssembly components
 // that import `host` (and, since 0.2, `integrations`) and export `plugin`;
 // since 0.3 they may also export `language` (the `language-extension` world).
 // They get no WASI: no files, network, clock or environment except what the
