@@ -1160,14 +1160,14 @@ fn fake_language_server_with(
                             {"label": "print", "detail": "fn print()"}
                         ])),
                     ),
-                    "textDocument/documentSymbol" => send(
-                        &mut out,
+                    "textDocument/documentSymbol" => send(&mut out, {
+                        log.lock().unwrap().push(json!({"documentSymbol": msg["params"]["textDocument"]["uri"]}));
                         reply(json!([
                             {"name": "main", "kind": 12, "range": range(0, 0, 0, 12), "selectionRange": range(0, 3, 0, 7),
                              "children": [{"name": "inner", "kind": 13, "range": range(0, 10, 0, 11), "selectionRange": range(0, 10, 0, 11)}]},
                             {"name": "helper", "kind": 12, "range": range(1, 0, 1, 14), "selectionRange": range(1, 3, 1, 9)}
-                        ])),
-                    ),
+                        ]))
+                    }),
                     "textDocument/formatting" => send(
                         &mut out,
                         reply(
@@ -1868,8 +1868,9 @@ fn language_server_references_rename_code_actions_and_signatures(cx: &mut TestAp
     cx.simulate_keystrokes("ctrl-end");
     cx.simulate_input("x");
     cx.executor().advance_clock(std::time::Duration::from_millis(200)); // the sync debounce
-    wait_until(cx, |_| !log.lock().unwrap().is_empty());
-    let change = log.lock().unwrap()[0][0].clone();
+    // (The log also notes symbol requests from the Outline: changes are the arrays.)
+    wait_until(cx, |_| log.lock().unwrap().iter().any(|m| m.is_array()));
+    let change = log.lock().unwrap().iter().find(|m| m.is_array()).unwrap()[0].clone();
     assert_eq!(change["text"], "x");
     assert_eq!(change["range"]["start"]["line"], 2, "{change}");
     cx.simulate_keystrokes("backspace");
@@ -3646,4 +3647,76 @@ fn multiline_input_moves_between_lines_and_keeps_pasted_newlines(cx: &mut TestAp
     assert!(sel.is_empty() && sel.start > 20 && sel.start < 80, "{sel:?}");
     cx.simulate_keystrokes("up");
     assert_eq!(input.read_with(cx, |i, _| i.selection_for_test()).0, 0..0);
+}
+
+#[gpui::test]
+fn outline_lists_symbols_follows_the_cursor_and_reveals(cx: &mut TestAppContext) {
+    init(cx);
+    let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    crate::lsp::TEST_LAUNCHER.with(|t| *t.borrow_mut() = Some(fake_language_server_with(log.clone())));
+    let symbol_requests = move || log.lock().unwrap().iter().filter(|m| m.get("documentSymbol").is_some()).count();
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("main.rs");
+    std::fs::write(
+        &file,
+        "fn main() {}
+fn helper() {}
+",
+    )
+    .unwrap();
+    let root = dir.path().to_path_buf();
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_folder(root.clone(), window, cx)));
+    let outline = ws.read_with(cx, |ws, _| ws.outline_for_test());
+    let rows = |cx: &mut VisualTestContext| outline.read_with(cx, |o, _| o.rows_for_test());
+    let current = |cx: &mut VisualTestContext| outline.read_with(cx, |o, _| o.current_for_test());
+
+    // Opening a file fills the outline once its server is up (it may start after
+    // the outline first asks).
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(file.clone(), window, cx)));
+    wait_until(cx, |cx| !rows(cx).is_empty());
+    assert_eq!(rows(cx), ["main", "  inner", "helper"]);
+    let editor = ws.read_with(cx, |ws, _| ws.active_editor_for_test().unwrap());
+
+    // The symbol the cursor is in is highlighted, the innermost one first.
+    assert_eq!(current(cx).as_deref(), Some("inner"), "the cursor starts on line 0");
+    cx.update(|_, cx| editor.update(cx, |e, cx| e.reveal_range(16..16, cx)));
+    cx.run_until_parked();
+    assert_eq!(current(cx).as_deref(), Some("helper"));
+
+    // Clicking a symbol selects its name.
+    cx.update(|_, cx| editor.update(cx, |e, cx| e.reveal_range(0..0, cx)));
+    cx.update(|_, cx| outline.update(cx, |o, cx| o.reveal_for_test("helper", cx)));
+    cx.run_until_parked();
+    assert_eq!(selection(&editor, cx), 16..22);
+
+    // Typing asks again once it pauses: one request for several keys.
+    let before = symbol_requests();
+    cx.update(|window, cx| window.focus(&editor.focus_handle(cx)));
+    cx.simulate_input("a");
+    cx.simulate_input("b");
+    cx.executor().advance_clock(std::time::Duration::from_millis(500));
+    wait_until(cx, |_| symbol_requests() > before);
+    cx.executor().advance_clock(std::time::Duration::from_millis(500));
+    cx.run_until_parked();
+    assert_eq!(symbol_requests(), before + 1);
+
+    // Closed, the section asks for nothing; opened again, it catches up.
+    cx.update(|_, cx| outline.update(cx, |o, cx| o.toggle_for_test(cx)));
+    let before = symbol_requests();
+    cx.simulate_input("c");
+    cx.executor().advance_clock(std::time::Duration::from_millis(500));
+    cx.run_until_parked();
+    assert_eq!(symbol_requests(), before, "closed: no request");
+    cx.update(|_, cx| outline.update(cx, |o, cx| o.toggle_for_test(cx)));
+    cx.update(|_, cx| outline.update(cx, |o, cx| o.toggle_for_test(cx)));
+    cx.update(|window, cx| window.focus(&editor.focus_handle(cx)));
+    cx.simulate_keystrokes("ctrl-s"); // saved, so it closes without asking
+    cx.run_until_parked();
+    cx.simulate_keystrokes("ctrl-w");
+    cx.run_until_parked();
+    assert!(rows(cx).is_empty(), "no file, no symbols");
+    cx.update(|_, cx| outline.update(cx, |o, cx| o.toggle_for_test(cx)));
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(file.clone(), window, cx)));
+    wait_until(cx, |cx| rows(cx).len() == 3);
 }

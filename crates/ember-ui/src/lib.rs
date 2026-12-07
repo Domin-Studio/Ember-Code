@@ -16,6 +16,7 @@ mod keybindings_page;
 mod keymap;
 mod lsp;
 mod marketplace;
+mod outline;
 mod palette;
 mod plugins;
 mod search;
