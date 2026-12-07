@@ -764,6 +764,37 @@ mod tests {
         assert!(text.contains("first") && text.contains("second") && text.contains("third"), "{text:?}");
     }
 
+    /// Output read while the screen is busy (the UI holds the terminal lock to
+    /// draw) is kept when the program exits before the screen is free: the
+    /// read that fails after the exit (EIO on Linux) used to drop it.
+    #[test]
+    fn output_read_while_the_screen_is_busy_is_kept_after_exit() {
+        #[cfg(windows)]
+        let profile = Profile::new("cmd", "cmd.exe", &["/d", "/c", "echo busy one & echo busy two"]);
+        #[cfg(not(windows))]
+        let profile = Profile::new("sh", "/bin/sh", &["-c", "echo busy one; echo busy two"]);
+        let exited = Arc::new(Mutex::new(false));
+        let flag = exited.clone();
+        let term = Terminal::spawn(profile, None, size(), 1000, move |e| {
+            if matches!(e, TerminalEvent::Exited(_)) {
+                *flag.lock().unwrap() = true;
+            }
+        })
+        .unwrap();
+        // Hold the screen while the program prints and exits.
+        {
+            let _busy = term.term.lock();
+            std::thread::sleep(Duration::from_millis(1500));
+        }
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !*exited.lock().unwrap() {
+            assert!(Instant::now() < deadline, "no exit");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let text = term.screen_text();
+        assert!(text.contains("busy one") && text.contains("busy two"), "{text:?}");
+    }
+
     /// Searches real output, part of it scrolled off into the scrollback.
     #[test]
     fn searches_output_and_scrollback() {

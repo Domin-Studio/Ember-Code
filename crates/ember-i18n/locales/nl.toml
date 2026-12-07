@@ -259,9 +259,12 @@
 "search.replaced" = "{matches} overeenkomst(en) vervangen in {files} bestand(en)."
 
 "cmd.git_open_changes" = "Git: Wijzigingen openen"
+"cmd.git_open_changes_side" = "Git: Wijzigingen naast elkaar openen"
 "cmd.git_stash" = "Git: Stash (inclusief niet-gevolgde bestanden)"
 "cmd.git_stash_pop" = "Git: Laatste stash toepassen"
 "git.diff_title" = "{name} (wijzigingen)"
+"git.diff_old" = "{name} (HEAD)"
+"git.diff_new" = "{name} (werkmap)"
 "git.blame_uncommitted" = "Jij • Niet-gecommitte wijzigingen"
 "git.no_file" = "Open eerst een bestand."
 "git.stash" = "Stash maken"

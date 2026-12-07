@@ -8,6 +8,9 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
   every running language server that supports it, and opens the chosen one. Each result shows its kind,
   the type or module it belongs to, and its file. A server only knows about its own language, so open a
   file of that language first. Imported VS Code shortcuts for `workbench.action.showAllSymbols` map to it.
+- **Git: Open Changes Side by Side** shows the file at HEAD on the left and the working tree on the right,
+  in two editor columns. Changed lines line up, with blank filler rows where one side has no matching line,
+  and the two sides scroll together.
 - **Outline** under the Explorer: the active file's symbols from its language server, nested, with the one
   the cursor is in highlighted. Click a symbol to select its name in the editor. It updates when you switch
   files and shortly after you stop typing, and fills in once a server that was still starting is ready.
