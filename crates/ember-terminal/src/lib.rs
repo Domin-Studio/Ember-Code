@@ -17,10 +17,12 @@ pub use profiles::{Profile, detect_profiles, resolve_profile};
 use alacritty_terminal::event::{Event as AlacEvent, EventListener, Notify, OnResize, WindowSize};
 use alacritty_terminal::event_loop::{EventLoop, EventLoopSender, Msg, Notifier};
 use alacritty_terminal::grid::{Dimensions, Scroll};
+use alacritty_terminal::index::{Boundary, Direction};
 use alacritty_terminal::index::{Column, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::cell::Flags;
+use alacritty_terminal::term::search::{Match, RegexIter, RegexSearch};
 use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::tty;
 use alacritty_terminal::vte::ansi::CursorShape as AlacCursorShape;
@@ -131,7 +133,30 @@ pub struct CellView {
     /// Second half of a double-width character (draw nothing).
     pub spacer: bool,
     pub selected: bool,
+    /// Part of a match of the active search ([`Terminal::set_search`]).
+    pub found: bool,
 }
+
+/// How [`Terminal::set_search`] matches text.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SearchOptions {
+    pub case_sensitive: bool,
+    /// Only whole words (ASCII word boundaries).
+    pub whole_word: bool,
+    /// The pattern is a regular expression, not plain text.
+    pub regex: bool,
+}
+
+/// Where [`Terminal::find`] landed: match `index` (1-based, counted from
+/// the top of the scrollback) of `total`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FindStatus {
+    pub index: usize,
+    pub total: usize,
+}
+
+/// Matches counted at most (the count shows as "10000+" beyond).
+pub const MAX_FIND_MATCHES: usize = 10_000;
 
 /// Everything needed to paint the visible screen.
 #[derive(Clone, Debug)]
@@ -158,6 +183,8 @@ pub struct Terminal {
     early_input: std::sync::Mutex<Vec<Vec<u8>>>,
     /// A copy of all input sent, while recording (tests).
     recorded: std::sync::Mutex<Option<Vec<Vec<u8>>>>,
+    /// The active search, if any.
+    search: std::sync::Mutex<Option<RegexSearch>>,
 }
 
 impl Terminal {
@@ -212,6 +239,7 @@ impl Terminal {
             listener,
             early_input: Default::default(),
             recorded: Default::default(),
+            search: Default::default(),
         }
     }
 
@@ -428,6 +456,7 @@ impl Terminal {
             wide: false,
             spacer: false,
             selected: false,
+            found: false,
         };
         let mut grid = vec![vec![blank; cols]; rows];
         let selection = content.selection;
@@ -461,7 +490,29 @@ impl Terminal {
                 wide: flags.contains(Flags::WIDE_CHAR),
                 spacer: flags.contains(Flags::WIDE_CHAR_SPACER),
                 selected,
+                found: false,
             };
+        }
+        // Matches of the active search on the visible rows.
+        if let Some(search) = self.search.lock().unwrap_or_else(|e| e.into_inner()).as_mut()
+            && rows > 0
+            && cols > 0
+        {
+            let top = Point::new(Line(-offset), Column(0));
+            let bottom = Point::new(Line(rows as i32 - 1 - offset), Column(cols - 1));
+            for m in RegexIter::new(top, bottom, Direction::Right, &term, search) {
+                let mut p = *m.start();
+                loop {
+                    let row = p.line.0 + offset;
+                    if row >= 0 && (row as usize) < rows && p.column.0 < cols {
+                        grid[row as usize][p.column.0].found = true;
+                    }
+                    if p >= *m.end() {
+                        break;
+                    }
+                    p = p.add(&*term, Boundary::None, 1);
+                }
+            }
         }
         let cursor_row = content.cursor.point.line.0 + offset;
         let cursor = match content.cursor.shape {
@@ -478,6 +529,81 @@ impl Terminal {
             )),
         };
         Snapshot { size: self.size, rows: grid, cursor, display_offset: content.display_offset }
+    }
+
+    /// Sets the text to search the output and scrollback for (an empty
+    /// pattern ends the search). Errors describe an invalid regex.
+    pub fn set_search(&self, pattern: &str, options: SearchOptions) -> Result<(), String> {
+        let mut search = self.search.lock().unwrap_or_else(|e| e.into_inner());
+        if pattern.is_empty() {
+            *search = None;
+            return Ok(());
+        }
+        let mut regex = if options.regex { pattern.to_string() } else { regex::escape(pattern) };
+        if options.whole_word {
+            regex = format!(r"(?-u:\b)(?:{regex})(?-u:\b)");
+        }
+        let regex = format!("{}{regex}", if options.case_sensitive { "(?-i)" } else { "(?i)" });
+        match RegexSearch::new(&regex) {
+            Ok(r) => {
+                *search = Some(r);
+                Ok(())
+            }
+            Err(e) => {
+                *search = None;
+                Err(e.to_string())
+            }
+        }
+    }
+
+    /// Ends the search (and its highlights).
+    pub fn clear_search(&self) {
+        *self.search.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// Every match of the active search, top to bottom (at most
+    /// [`MAX_FIND_MATCHES`]).
+    fn all_matches(term: &Term<Listener>, search: &mut RegexSearch) -> Vec<Match> {
+        let start = Point::new(term.topmost_line(), Column(0));
+        let end = Point::new(term.bottommost_line(), term.last_column());
+        RegexIter::new(start, end, Direction::Right, term, search).take(MAX_FIND_MATCHES).collect()
+    }
+
+    /// Moves to the next match of the active search: `down` towards newer
+    /// output, otherwise towards older, wrapping around. With no current match
+    /// it starts from the newest one. The match is selected and scrolled into
+    /// view. `None` when nothing matches or no search is active.
+    pub fn find(&self, down: bool) -> Option<FindStatus> {
+        let mut guard = self.search.lock().unwrap_or_else(|e| e.into_inner());
+        let search = guard.as_mut()?;
+        let mut term = self.term.lock();
+        let matches = Self::all_matches(&term, search);
+        if matches.is_empty() {
+            return None;
+        }
+        let current = term.selection.as_ref().and_then(|s| s.to_range(&term)).map(|r| r.start);
+        let ix = match current {
+            None => matches.len() - 1,
+            Some(at) if down => matches.iter().position(|m| *m.start() > at).unwrap_or(0),
+            Some(at) => matches.iter().rposition(|m| *m.start() < at).unwrap_or(matches.len() - 1),
+        };
+        let m = &matches[ix];
+        let mut selection = Selection::new(SelectionType::Simple, *m.start(), Side::Left);
+        selection.update(*m.end(), Side::Right);
+        term.selection = Some(selection);
+        term.scroll_to_point(*m.start());
+        Some(FindStatus { index: ix + 1, total: matches.len() })
+    }
+
+    /// The number of matches of the active search, and which one is selected.
+    pub fn search_status(&self) -> Option<FindStatus> {
+        let mut guard = self.search.lock().unwrap_or_else(|e| e.into_inner());
+        let search = guard.as_mut()?;
+        let term = self.term.lock();
+        let matches = Self::all_matches(&term, search);
+        let at = term.selection.as_ref().and_then(|s| s.to_range(&term)).map(|r| (r.start, r.end));
+        let ix = at.and_then(|(s, e)| matches.iter().position(|m| *m.start() == s && *m.end() == e));
+        Some(FindStatus { index: ix.map_or(0, |i| i + 1), total: matches.len() })
     }
 
     /// One visible row as text, one char per cell (for finding links).
@@ -611,5 +737,70 @@ mod tests {
         assert!(text.matches("typed-input").count() >= 2, "echoed command and its output:\n{text}");
         term.type_text("exit");
         term.press(Key::Enter, false, false, false);
+    }
+
+    /// Searches real output, part of it scrolled off into the scrollback.
+    #[test]
+    fn searches_output_and_scrollback() {
+        // 40 rows on a 24-row screen: "needle early" ends up in the scrollback.
+        #[cfg(windows)]
+        let profile = Profile::new(
+            "cmd",
+            "cmd.exe",
+            &[
+                "/d",
+                "/c",
+                "(for /L %i in (1,1,40) do @(if %i==3 (echo needle early) else if %i==39 (echo NEEDLE late) else echo row %i)) & echo needles end",
+            ],
+        );
+        #[cfg(not(windows))]
+        let profile = Profile::new(
+            "sh",
+            "/bin/sh",
+            &[
+                "-c",
+                "for i in $(seq 1 40); do if [ $i = 3 ]; then echo needle early; elif [ $i = 39 ]; then echo NEEDLE late; else echo row $i; fi; done; echo needles end",
+            ],
+        );
+        let term = Terminal::spawn(profile, None, size(), 1000, |_| {}).unwrap();
+        wait_for(&term, "needles end");
+        let plain = SearchOptions::default();
+
+        assert_eq!(term.find(false), None, "no search yet");
+        term.set_search("needle", plain).unwrap();
+        // The newest match first, then older ones, wrapping around.
+        assert_eq!(term.find(false), Some(FindStatus { index: 3, total: 3 }));
+        assert_eq!(term.selected_text().as_deref(), Some("needle"));
+        assert_eq!(term.find(false), Some(FindStatus { index: 2, total: 3 }));
+        assert_eq!(term.selected_text().as_deref(), Some("NEEDLE"), "case-insensitive by default");
+        assert_eq!(term.find(false), Some(FindStatus { index: 1, total: 3 }));
+        let snap = term.snapshot(&Palette::dark());
+        assert!(snap.display_offset > 0, "scrolled back to the match in the scrollback");
+        let row = snap.rows.iter().position(|r| r.iter().any(|c| c.selected)).expect("the match is on screen");
+        let text: String = snap.rows[row].iter().map(|c| c.c).collect();
+        assert!(text.starts_with("needle early"), "{text:?}");
+        assert!(snap.rows[row][..6].iter().all(|c| c.found && c.selected));
+        assert!(!snap.rows[row][6].found);
+        assert_eq!(term.find(false), Some(FindStatus { index: 3, total: 3 }), "wraps to the newest");
+        assert_eq!(term.find(true), Some(FindStatus { index: 1, total: 3 }), "and down wraps to the oldest");
+        assert_eq!(term.search_status(), Some(FindStatus { index: 1, total: 3 }));
+
+        term.set_search("NEEDLE", SearchOptions { case_sensitive: true, ..plain }).unwrap();
+        assert_eq!(term.find(false).map(|f| f.total), Some(1));
+        term.set_search("needle", SearchOptions { whole_word: true, ..plain }).unwrap();
+        assert_eq!(term.find(false).map(|f| f.total), Some(2), "not 'needles'");
+        term.set_search(r"row 1\d ", SearchOptions { regex: true, ..plain }).unwrap();
+        assert_eq!(term.find(false).map(|f| f.total), Some(10));
+        term.set_search("a.c", plain).unwrap();
+        assert_eq!(term.find(false), None, "plain text: the dot is literal");
+        assert!(term.set_search("(", SearchOptions { regex: true, ..plain }).is_err());
+        assert_eq!(term.find(false), None, "an invalid pattern ends the search");
+
+        term.set_search("needles", plain).unwrap();
+        term.scroll(-10_000); // back to the live screen
+        let snap = term.snapshot(&Palette::dark());
+        assert_eq!(snap.rows.iter().flatten().filter(|c| c.found).count(), 7, "highlights on the visible rows");
+        term.clear_search();
+        assert!(!term.snapshot(&Palette::dark()).rows.iter().flatten().any(|c| c.found));
     }
 }
