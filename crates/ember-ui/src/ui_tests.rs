@@ -666,11 +666,13 @@ fn full_screen_programs_get_mouse_clicks_drags_and_the_wheel(cx: &mut TestAppCon
     view.read_with(cx, |v, _| v.record_input_for_test());
 
     // Without mouse mode a drag selects text and nothing is sent.
+    view.read_with(cx, |v, _| v.feed_for_test(b"\x1b[1;1Hhello"));
     let (a, b) = (at(cx, 0, 0), at(cx, 0, 3));
     cx.simulate_mouse_down(a, MouseButton::Left, Modifiers::none());
     cx.simulate_mouse_move(b, MouseButton::Left, Modifiers::none());
     cx.simulate_mouse_up(b, MouseButton::Left, Modifiers::none());
     assert!(sent(cx).is_empty());
+    assert!(view.read_with(cx, |v, _| v.selection_for_test()).is_some_and(|s| s.starts_with("hel")));
 
     // A program turns on click + drag reports with SGR coordinates (as vim and htop do).
     view.read_with(cx, |v, _| v.feed_for_test(b"\x1b[?1002h\x1b[?1006h"));
@@ -679,7 +681,7 @@ fn full_screen_programs_get_mouse_clicks_drags_and_the_wheel(cx: &mut TestAppCon
     cx.simulate_mouse_move(b, MouseButton::Left, Modifiers::none());
     cx.simulate_mouse_up(b, MouseButton::Left, Modifiers::none());
     assert_eq!(sent(cx), [b"\x1b[<0;5;3M".to_vec(), b"\x1b[<32;7;4M".to_vec(), b"\x1b[<0;7;4m".to_vec()]);
-    assert_eq!(view.read_with(cx, |v, _| v.selection_for_test()), None, "no selection while the program has the mouse");
+    assert_eq!(view.read_with(cx, |v, _| v.selection_for_test()), None, "a click the program gets ends the selection");
 
     // Right button, and the wheel (one report per line).
     cx.simulate_mouse_down(a, MouseButton::Right, Modifiers::none());
