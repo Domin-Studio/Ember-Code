@@ -394,6 +394,7 @@
 "plugins.uninstalled" = "{name}을(를) 제거했습니다."
 "plugins.installed_official" = "{name}을(를) 설치했습니다(공식, 서명 확인됨)."
 "plugins.program_missing" = "{program}이(가) 설치되지 않았거나 PATH에 없습니다. 설치한 후 명령을 다시 실행하세요."
+"plugins.no_locations" = "{title}: 찾은 항목이 없습니다."
 
 "debug.title" = "실행 및 디버그"
 "debug.configurations" = "구성"

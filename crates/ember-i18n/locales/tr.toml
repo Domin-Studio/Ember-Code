@@ -394,6 +394,7 @@
 "plugins.uninstalled" = "{name} kaldırıldı."
 "plugins.installed_official" = "{name} yüklendi (resmî, imza doğrulandı)."
 "plugins.program_missing" = "{program} yüklü değil veya PATH içinde değil. Yükleyin ve komutu yeniden çalıştırın."
+"plugins.no_locations" = "{title}: hiçbir şey bulunamadı."
 
 "debug.title" = "ÇALIŞTIR VE HATA AYIKLA"
 "debug.configurations" = "YAPILANDIRMALAR"

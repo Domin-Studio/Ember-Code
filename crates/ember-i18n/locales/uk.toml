@@ -394,6 +394,7 @@
 "plugins.uninstalled" = "{name} видалено."
 "plugins.installed_official" = "{name} установлено (офіційний, підпис перевірено)."
 "plugins.program_missing" = "{program} не встановлено або його немає в PATH. Встановіть його та знову виконайте команду."
+"plugins.no_locations" = "{title}: нічого не знайдено."
 
 "debug.title" = "ЗАПУСК І НАЛАГОДЖЕННЯ"
 "debug.configurations" = "КОНФІГУРАЦІЇ"

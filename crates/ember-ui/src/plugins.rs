@@ -18,6 +18,11 @@ pub enum PluginEvent {
         program: String,
         args: Vec<String>,
     },
+    /// A plugin lists places in the open folder (Todo Tree and the like).
+    ShowLocations {
+        title: String,
+        items: Vec<ember_plugin_host::Found>,
+    },
     /// A plugin wants to run; the user must approve its permissions first.
     NeedsApproval {
         id: String,
@@ -217,6 +222,7 @@ impl PluginStore {
                 Effect::Notice { message, is_error } => cx.emit(PluginEvent::Notice(message, is_error)),
                 Effect::Log(line) => log_line(&line),
                 Effect::Status(_) => {}
+                Effect::ShowLocations { title, items } => cx.emit(PluginEvent::ShowLocations { title, items }),
                 Effect::OpenTerminal { title, program, args } => {
                     cx.emit(PluginEvent::OpenTerminal { title, program, args })
                 }

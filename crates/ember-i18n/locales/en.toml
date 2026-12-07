@@ -395,6 +395,7 @@
 "plugins.uninstalled" = "Uninstalled {name}."
 "plugins.installed_official" = "Installed {name} (official, signature verified)."
 "plugins.program_missing" = "{program} isn't installed or isn't on PATH. Install it, then run the command again."
+"plugins.no_locations" = "{title}: nothing found."
 
 "debug.title" = "RUN AND DEBUG"
 "debug.configurations" = "CONFIGURATIONS"
