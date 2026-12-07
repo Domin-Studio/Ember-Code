@@ -30,7 +30,8 @@ Each milestone ships as reviewed pull requests. Nothing is called "supported" un
 - ✅ File watcher: explorer and Go to File follow disk changes; open files reload unless they have unsaved edits (then a warning)
 - ✅ Settings page (search, live apply, saved to the user file)
 - ✅ Split editors / editor groups (shared document per file: one text, one undo history, a cursor per view)
-- ⏳ Keybinding editor, resizable editor groups, vertical splits
+- ✅ Keybinding editor (Keyboard Shortcuts page, recorder, `keybindings.toml`)
+- ⏳ Resizable editor groups, vertical splits
 - ✅ **In-app updater** (`ember-updater`): GitHub Releases check, signed manifest, SHA-256 verify, resumable download, apply with automatic rollback, draft-release workflow ([releasing](docs/maintainers/releasing.md)). Needs the owner's signing key before the first release. Pulled forward from Phase 7 so early testers never need to re-download.
 
 ## Phase 3 — Essential developer tools

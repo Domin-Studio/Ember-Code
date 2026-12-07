@@ -1,6 +1,33 @@
 # Keyboard shortcuts
 
-Default shortcuts (Windows and Linux). A keybinding editor is planned; see the roadmap.
+Default shortcuts (Windows and Linux).
+
+## Changing shortcuts
+**Preferences: Keyboard Shortcuts** (`Ctrl+K Ctrl+S`) lists every command with its shortcut. Search by
+name, command id or keys. Click a command (or **Change**), press the keys you want (one or two
+steps, like `Ctrl+K Ctrl+T`), then **Enter**. **Escape** cancels. While recording, keys go to the
+recorder and do not run their commands. **Remove** leaves a command without a shortcut, and **Reset**
+brings back the default. A note shows when other commands use the same keys.
+
+Your shortcuts are saved in `keybindings.toml`, next to `settings.toml`, and replace the defaults of
+the commands they name:
+
+```toml
+[[binding]]
+command = "workspace::QuickOpen"
+keys = "ctrl-e"
+
+[[binding]]
+command = "workspace::ToggleMinimap"
+keys = "ctrl-k ctrl-m"
+
+[[binding]]
+command = "workspace::ToggleSidebar"
+keys = ""          # no shortcut
+```
+
+Saving the file in Ember applies it. Unknown commands and invalid keys are reported and skipped.
+The Command Palette always shows the shortcut that is currently in use.
 
 ## Workbench
 | Action | Keys |

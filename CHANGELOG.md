@@ -4,6 +4,11 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 ### Added
+- Keyboard shortcuts can be changed. **Preferences: Keyboard Shortcuts** (`Ctrl+K Ctrl+S`) lists every
+  command with its shortcut and records new ones (single keys or two-step chords) without running
+  them. **Remove** clears a shortcut and **Reset** restores the default. Shortcuts shared by several
+  commands are pointed out. Changes go to `keybindings.toml`, which is applied when saved in the
+  editor. The Command Palette shows the shortcuts actually in use.
 - Split editors: **View: Split Editor Right** (`Ctrl+\`) opens the active file in a new group beside
   it. Views of one file share its text, undo history and saved state; each keeps its own cursor and
   scroll position. Move tabs between groups with `Ctrl+Alt+Right/Left`, switch groups with

@@ -10,6 +10,8 @@ mod extensions_page;
 mod find;
 mod git;
 mod input;
+mod keybindings_page;
+mod keymap;
 mod lsp;
 mod marketplace;
 mod palette;
@@ -40,6 +42,28 @@ pub(crate) fn user_settings_path() -> Option<PathBuf> {
     ember_settings::config_dir().map(|d| d.join("settings.toml"))
 }
 
+/// `keybindings.toml`; None in tests.
+pub(crate) fn user_keybindings_path() -> Option<PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
+    ember_settings::keybindings::keybindings_path()
+}
+
+/// Applies the user's shortcuts over the defaults; returns problems to show.
+pub(crate) fn load_keybindings(cx: &mut App) -> Vec<String> {
+    let user = match user_keybindings_path().map(|p| ember_settings::keybindings::load(&p)) {
+        Some(Ok(user)) => user,
+        Some(Err(e)) => {
+            let mut errors = keymap::apply(Vec::new(), cx);
+            errors.push(e.to_string());
+            return errors;
+        }
+        None => Vec::new(),
+    };
+    keymap::apply(user, cx)
+}
+
 pub(crate) fn load_settings(workspace_root: Option<&Path>) -> (Settings, Vec<SettingsError>) {
     let ws = workspace_root.map(ember_settings::workspace_settings_path);
     match user_settings_path() {
@@ -58,7 +82,7 @@ pub fn run(paths: Vec<PathBuf>) {
         ember_i18n::set_language(&settings.workbench.language);
         cx.set_global(ThemeState(ember_theme::builtin_theme(&settings.workbench.theme)));
         cx.set_global(SettingsState(settings));
-        actions::bind_keys(cx);
+        let key_errors = load_keybindings(cx);
 
         let bounds = Bounds::centered(None, size(px(1280.), px(820.)), cx);
         let options = WindowOptions {
@@ -78,6 +102,9 @@ pub fn run(paths: Vec<PathBuf>) {
                     let mut ws = Workspace::new(window, cx);
                     for e in errors {
                         ws.notify(e.to_string(), true, cx);
+                    }
+                    for e in key_errors {
+                        ws.notify(e, true, cx);
                     }
                     if let Some((msg, is_error)) = update_startup.as_ref().and_then(updates::startup_message) {
                         ws.notify(msg, is_error, cx);
@@ -106,7 +133,7 @@ pub fn run(paths: Vec<PathBuf>) {
                 });
             })
             .ok();
-        // Debug builds only: `EMBER_DEV_OPEN=terminal,replace,diff,split,settings,extensions,debug` opens panels at startup, so
+        // Debug builds only: `EMBER_DEV_OPEN=terminal,replace,diff,split,settings,extensions,keys,debug` opens panels at startup, so
         // the UI can be checked with screenshots without sending keystrokes.
         #[cfg(debug_assertions)]
         if let Ok(what) = std::env::var("EMBER_DEV_OPEN") {
@@ -118,6 +145,7 @@ pub fn run(paths: Vec<PathBuf>) {
                             "replace" => window.dispatch_action(Box::new(actions::ReplaceInFiles), cx),
                             "settings" => window.dispatch_action(Box::new(actions::OpenSettings), cx),
                             "extensions" => window.dispatch_action(Box::new(actions::ShowExtensions), cx),
+                            "keys" => window.dispatch_action(Box::new(actions::OpenKeyboardShortcuts), cx),
                             // Starts the folder's first debug configuration once it has loaded.
                             "debug" => window
                                 .spawn(cx, async move |cx| {

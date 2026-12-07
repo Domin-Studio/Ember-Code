@@ -86,7 +86,8 @@ impl Palette {
             .into_iter()
             .map(|cmd| Item {
                 label: cmd.label.into(),
-                detail: cmd.keys.map(display_keys),
+                // The shortcut in use, which may be the user's own.
+                detail: crate::keymap::keys_for(&*(cmd.action)(), cx).map(|k| display_keys(&k)),
                 payload: Payload::Command(cmd.action),
             })
             .collect();
