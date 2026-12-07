@@ -218,7 +218,7 @@ impl Focusable for SourceControlPanel {
 
 impl SourceControlPanel {
     pub fn new(git: Entity<GitModel>, cx: &mut Context<Self>) -> Self {
-        let message = cx.new(|cx| TextInput::new(t("git.message_placeholder"), cx));
+        let message = cx.new(|cx| TextInput::multiline(t("git.message_placeholder"), 10, cx));
         let subs = vec![
             cx.observe(&git, |_, _, cx| cx.notify()),
             cx.subscribe(&message, |_, _, _: &InputEvent, cx| cx.notify()),
@@ -235,6 +235,16 @@ impl SourceControlPanel {
         } else {
             window.focus(&self.focus_handle);
         }
+    }
+
+    /// Debug builds: fills the message box (screenshots).
+    #[cfg(debug_assertions)]
+    pub fn set_message_for_dev(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.message.update(cx, |m, cx| {
+            m.set_text(text, cx);
+            let end = m.text().len();
+            m.select_range(end..end, cx);
+        });
     }
 
     fn commit(&mut self, _: &Commit, _: &mut Window, cx: &mut Context<Self>) {
