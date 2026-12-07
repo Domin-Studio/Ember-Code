@@ -4,6 +4,10 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 ### Added
+- **Plugin API 0.6**: plugins can make HTTPS requests to the hosts their `net:` permissions name (`fetch`) and
+  keep secrets such as API tokens in the system's credential store (`secret-get`, `secret-set`, `secret-delete`;
+  permission `secrets`). Windows uses the Credential Manager, macOS the Keychain, and Linux a file only you can read.
+  Requests are logged, and redirects aren't followed. A manifest asking for `net:` with a URL, port or path is refused.
 - **Problems from task output**: tasks with a problem matcher have the errors and warnings they print put in
   the Problems list and underlined in their files, replaced on each run. Built in: `$rustc` (Clippy too),
   `$tsc`, `$tsc-watch`, `$gcc` (Clang too), `$go`, `$eslint-stylish`, `$eslint-compact`, or your own regular
