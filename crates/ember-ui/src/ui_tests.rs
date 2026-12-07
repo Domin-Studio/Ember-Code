@@ -2985,3 +2985,43 @@ fn real_rust_cargo_plugin(cx: &mut TestAppContext) {
     let view = panel.read_with(cx, |p, _| p.active_view()).unwrap();
     eprintln!("terminal:\n{}", view.read_with(cx, |v, _| v.screen_for_test()).trim());
 }
+
+/// The CMake plugin (built plugin.wasm) configures, builds and runs a real C++ project. Needs
+/// EMBER_TEST_PLUGINS_REPO, EMBER_TEST_CPP_DEMO (CMakeLists.txt with one add_executable printing
+/// "hello from cmake"), cmake and a C++ compiler.
+#[gpui::test]
+#[ignore]
+fn real_cmake_plugin(cx: &mut TestAppContext) {
+    let env = |k: &str| std::path::PathBuf::from(std::env::var(k).unwrap_or_else(|_| panic!("set {k}")));
+    let (repo, demo) = (env("EMBER_TEST_PLUGINS_REPO"), env("EMBER_TEST_CPP_DEMO"));
+    std::fs::remove_dir_all(demo.join("build")).ok();
+    init(cx);
+    let plugins = tempfile::tempdir().unwrap();
+    let dir = plugins.path().join("ember.cmake");
+    std::fs::create_dir_all(dir.join("snippets")).unwrap();
+    for f in ["plugin.toml", "plugin.wasm", "snippets/cmake.json"] {
+        std::fs::copy(repo.join("plugins/cmake").join(f), dir.join(f)).unwrap();
+    }
+    crate::workspace::TEST_PLUGINS_DIR.with(|d| *d.borrow_mut() = Some(plugins.path().to_path_buf()));
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    wait_until(cx, |cx| cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Allow");
+    let store = ws.read_with(cx, |ws, _| ws.plugins_for_test());
+    wait_until(cx, |cx| store.read_with(cx, |s, _| s.installed_plugins().iter().any(|(_, on)| *on)));
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_folder(demo.clone(), window, cx)));
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(demo.join("CMakeLists.txt"), window, cx)));
+    cx.run_until_parked();
+    wait_until(cx, |cx| store.read_with(cx, |s, _| s.statuses()).contains(&"CMake: Debug".to_string()));
+
+    let screen = |cx: &mut VisualTestContext| {
+        ws.read_with(cx, |ws, _| ws.terminal_for_test())
+            .and_then(|p| p.read_with(cx, |p, _| p.active_view()))
+            .map(|v| v.read_with(cx, |v, _| v.screen_for_test()))
+            .unwrap_or_default()
+    };
+    cx.update(|_, cx| store.update(cx, |s, cx| s.run_command("ember.cmake".into(), "configure".into(), cx)));
+    wait_until_for(cx, 300, |cx| screen(cx).contains("Build files have been written"));
+    cx.update(|_, cx| store.update(cx, |s, cx| s.run_command("ember.cmake".into(), "run".into(), cx)));
+    wait_until_for(cx, 300, |cx| screen(cx).contains("hello from cmake"));
+    eprintln!("terminal:\n{}", screen(cx).trim());
+}
