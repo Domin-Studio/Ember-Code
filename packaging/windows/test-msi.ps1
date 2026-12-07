@@ -10,7 +10,15 @@ $msi = Resolve-Path $Msi
 $dir = Join-Path $env:LOCALAPPDATA "Programs\Ember Code"
 $exe = Join-Path $dir "ember.exe"
 $shortcut = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Ember Code.lnk"
-$uninstallKeys = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*"
+$installer = New-Object -ComObject WindowsInstaller.Installer
+
+# Products Windows Installer knows under the name "Ember Code", for the current
+# user and for the whole machine. A per-user MSI has no Uninstall registry key:
+# Installed apps lists it from the Windows Installer database instead.
+# Context: 1 = per user (managed), 2 = per user, 4 = all users.
+function Get-EmberProducts {
+    @($installer.ProductsEx("", "", 7)) | Where-Object { $_.InstallProperty("ProductName") -eq "Ember Code" }
+}
 
 function Assert($ok, $what) {
     if (-not $ok) { throw "FAILED: $what" }
@@ -26,9 +34,9 @@ Invoke-Msiexec @("/i", "`"$msi`"", "/qn", "/l*v", "`"$env:RUNNER_TEMP\msi-instal
 Assert (Test-Path $exe) "ember.exe installed in $dir"
 Assert ((Get-Item $exe).VersionInfo.ProductName -eq "Ember Code") "ember.exe carries its version info"
 Assert (Test-Path $shortcut) "Start menu shortcut"
-$entry = Get-ItemProperty $uninstallKeys | Where-Object { $_.DisplayName -eq "Ember Code" }
-Assert ($null -ne $entry) "listed in Installed apps (per user)"
-Assert (-not (Test-Path "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$($entry.PSChildName)")) "not installed for all users"
+$products = @(Get-EmberProducts)
+Assert ($products.Count -eq 1) "listed in Installed apps once"
+Assert ($products[0].Context() -eq 2) "installed for this user only, not for all users"
 
 # What the in-app updater leaves behind after an update.
 Set-Content -Path "$exe.old" -Value "previous version"
@@ -38,5 +46,4 @@ Assert (-not (Test-Path $exe)) "ember.exe removed"
 Assert (-not (Test-Path "$exe.old")) "the updater's backup removed"
 Assert (-not (Test-Path $dir)) "install folder removed"
 Assert (-not (Test-Path $shortcut)) "shortcut removed"
-$entry = Get-ItemProperty $uninstallKeys | Where-Object { $_.DisplayName -eq "Ember Code" }
-Assert ($null -eq $entry) "no longer listed in Installed apps"
+Assert (@(Get-EmberProducts).Count -eq 0) "no longer listed in Installed apps"
