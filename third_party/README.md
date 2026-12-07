@@ -15,4 +15,9 @@ Upstream: https://github.com/alacritty/alacritty (`alacritty_terminal/`), unchan
   showed only its first line. `pty_read` returns the number of bytes processed so the drain can tell
   when output stops.
 
-Regression test: `ember-terminal`'s `output_printed_just_before_exit_is_kept`.
+- `pty_read`: when a read fails (EIO on Linux once the child has exited), first parse the bytes
+  already read. They were waiting in the buffer because the terminal lock was busy (the UI drawing),
+  and were dropped, so a program's last output could go missing.
+
+Regression tests: `ember-terminal`'s `output_printed_just_before_exit_is_kept` and
+`output_read_while_the_screen_is_busy_is_kept_after_exit`.

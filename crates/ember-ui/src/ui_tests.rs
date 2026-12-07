@@ -647,6 +647,88 @@ fn terminal_opens_routes_keys_to_the_shell_and_hides(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn side_by_side_diff_aligns_both_sides_and_scrolls_them_together(cx: &mut TestAppContext) {
+    use gpui::{ScrollDelta, ScrollWheelEvent, point, px};
+    init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path())
+        .map(|p| {
+            let s = p.to_string_lossy().to_string();
+            std::path::PathBuf::from(s.strip_prefix(r"\\?\").unwrap_or(&s))
+        })
+        .unwrap();
+    git(&root, &["init", "-q", "-b", "main"]);
+    git(&root, &["config", "user.name", "Ember Test"]);
+    git(&root, &["config", "user.email", "test@example.invalid"]);
+    git(&root, &["config", "commit.gpgsign", "false"]);
+    git(&root, &["config", "core.autocrlf", "false"]);
+    let file = root.join("a.txt");
+    // 200 lines; line 3 is replaced by two lines and line 150 is removed.
+    let base: Vec<String> = (1..=200).map(|i| format!("line {i}")).collect();
+    std::fs::write(&file, base.join("\n") + "\n").unwrap();
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-q", "-m", "Lines"]);
+    let mut current = base.clone();
+    current.remove(149);
+    current.splice(2..3, ["new 3a".to_string(), "new 3b".to_string()]);
+    std::fs::write(&file, current.join("\n") + "\n").unwrap();
+
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    cx.update(|window, cx| window.focus(&ws.focus_handle(cx)));
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_folder(root.clone(), window, cx)));
+    cx.run_until_parked();
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_diff_side_by_side(file.clone(), window, cx)));
+    cx.run_until_parked();
+
+    // HEAD on the left, the working tree in a new column on the right.
+    let (groups, focused) = ws.read_with(cx, |ws, cx| ws.groups_for_test(cx));
+    assert_eq!((groups.len(), focused), (2, 1));
+    let left = ws.read_with(cx, |ws, _| ws.group_editor_for_test(0)).unwrap();
+    let right = ws.read_with(cx, |ws, _| ws.group_editor_for_test(1)).unwrap();
+    assert_eq!(left.read_with(cx, |e, _| e.title()), "a.txt (HEAD)");
+    assert_eq!(right.read_with(cx, |e, _| e.title()), "a.txt (working tree)");
+    use ember_git::RowKind::*;
+    let kinds =
+        |e: &Entity<Editor>, cx: &mut VisualTestContext| e.read_with(cx, |e, _| e.diff_kinds_for_test()).unwrap();
+    let (lk, rk) = (kinds(&left, cx), kinds(&right, cx));
+    assert_eq!(lk.len(), rk.len(), "both sides have the same rows");
+    assert_eq!(&lk[..5], &[Same, Same, Removed, Filler, Same]);
+    assert_eq!(&rk[..5], &[Same, Same, Added, Added, Same]);
+    let removed = lk.iter().rposition(|k| *k == Removed).unwrap();
+    assert_eq!(rk[removed], Filler, "a removed line faces a filler row");
+    assert!(text(&left, cx).starts_with("line 1\nline 2\nline 3\n\nline 4"));
+    assert!(text(&right, cx).starts_with("line 1\nline 2\nnew 3a\nnew 3b\nline 4"));
+
+    // Scrolling one side scrolls the other.
+    let scroll = |e: &Entity<Editor>, cx: &mut VisualTestContext| e.read_with(cx, |e, _| e.scrollbar_for_test().0);
+    let over = cx.debug_bounds("editor-group-0").unwrap().center();
+    cx.simulate_event(ScrollWheelEvent {
+        position: over,
+        delta: ScrollDelta::Pixels(point(px(0.), px(-600.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    let y = scroll(&left, cx);
+    assert!(y > 100., "{y}");
+    assert_eq!(scroll(&right, cx), y, "the right side followed");
+    let over = cx.debug_bounds("editor-group-1").unwrap().center();
+    cx.simulate_event(ScrollWheelEvent {
+        position: over,
+        delta: ScrollDelta::Pixels(point(px(0.), px(300.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    let y2 = scroll(&right, cx);
+    assert!(y2 < y, "{y2} {y}");
+    assert_eq!(scroll(&left, cx), y2, "and the left side follows back");
+
+    // Opening it again replaces both sides.
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_diff_side_by_side(file.clone(), window, cx)));
+    cx.run_until_parked();
+    assert_eq!(ws.read_with(cx, |ws, cx| ws.editor_paths_for_test(cx)).len(), 2);
+}
+
+#[gpui::test]
 fn full_screen_programs_get_mouse_clicks_drags_and_the_wheel(cx: &mut TestAppContext) {
     use gpui::{Modifiers, MouseButton, ScrollDelta, ScrollWheelEvent, point, px};
     init(cx);
@@ -1078,14 +1160,14 @@ fn fake_language_server_with(
                             {"label": "print", "detail": "fn print()"}
                         ])),
                     ),
-                    "textDocument/documentSymbol" => send(
-                        &mut out,
+                    "textDocument/documentSymbol" => send(&mut out, {
+                        log.lock().unwrap().push(json!({"documentSymbol": msg["params"]["textDocument"]["uri"]}));
                         reply(json!([
                             {"name": "main", "kind": 12, "range": range(0, 0, 0, 12), "selectionRange": range(0, 3, 0, 7),
                              "children": [{"name": "inner", "kind": 13, "range": range(0, 10, 0, 11), "selectionRange": range(0, 10, 0, 11)}]},
                             {"name": "helper", "kind": 12, "range": range(1, 0, 1, 14), "selectionRange": range(1, 3, 1, 9)}
-                        ])),
-                    ),
+                        ]))
+                    }),
                     "textDocument/formatting" => send(
                         &mut out,
                         reply(
@@ -1662,6 +1744,15 @@ fn plugins_ask_for_permission_then_add_commands_and_status(cx: &mut TestAppConte
     wait_until(cx, |cx| store.read_with(cx, |s, _| s.statuses()) == ["5 words"]);
 }
 
+/// Tests run side by side: one switching the language mustn't change another's
+/// text (a test once read "2 z 2" instead of "2 of 2").
+#[test]
+fn a_language_switch_stays_in_its_own_test() {
+    std::thread::spawn(|| assert_eq!(ember_i18n::set_language("pl"), "pl")).join().unwrap();
+    assert_eq!(ember_i18n::language(), "en");
+    assert_eq!(ember_i18n::t("cmd.toggle_terminal"), "View: Toggle Terminal");
+}
+
 #[gpui::test]
 fn display_language_switches_the_ui(cx: &mut TestAppContext) {
     init(cx);
@@ -1677,7 +1768,7 @@ fn display_language_switches_the_ui(cx: &mut TestAppContext) {
     assert!(labels.contains(&"Plik: Otwórz folder…"), "{labels:?}");
     let notices = ws.read_with(cx, |ws, _| ws.notices_for_test());
     assert!(notices.iter().any(|n| n == "Język interfejsu: Polski"), "{notices:?}");
-    // Back to English so other tests in this thread see English text.
+    // Back to English for the next test run on this thread.
     ember_i18n::set_language("en");
 }
 
@@ -1790,8 +1881,9 @@ fn language_server_references_rename_code_actions_and_signatures(cx: &mut TestAp
     cx.simulate_keystrokes("ctrl-end");
     cx.simulate_input("x");
     cx.executor().advance_clock(std::time::Duration::from_millis(200)); // the sync debounce
-    wait_until(cx, |_| !log.lock().unwrap().is_empty());
-    let change = log.lock().unwrap()[0][0].clone();
+    // (The log also notes symbol requests from the Outline: changes are the arrays.)
+    wait_until(cx, |_| log.lock().unwrap().iter().any(|m| m.is_array()));
+    let change = log.lock().unwrap().iter().find(|m| m.is_array()).unwrap()[0].clone();
     assert_eq!(change["text"], "x");
     assert_eq!(change["range"]["start"]["line"], 2, "{change}");
     cx.simulate_keystrokes("backspace");
@@ -3655,4 +3747,76 @@ enabled = false
     let last = launches.lock().unwrap().last().cloned().unwrap();
     assert_eq!(last, ("my-rust".to_string(), "my-rust-ls".to_string(), vec!["--stdio".to_string()]));
     assert_eq!(launches.lock().unwrap().len(), 2, "rust-analyzer wasn't started again");
+}
+
+#[gpui::test]
+fn outline_lists_symbols_follows_the_cursor_and_reveals(cx: &mut TestAppContext) {
+    init(cx);
+    let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    crate::lsp::TEST_LAUNCHER.with(|t| *t.borrow_mut() = Some(fake_language_server_with(log.clone())));
+    let symbol_requests = move || log.lock().unwrap().iter().filter(|m| m.get("documentSymbol").is_some()).count();
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("main.rs");
+    std::fs::write(
+        &file,
+        "fn main() {}
+fn helper() {}
+",
+    )
+    .unwrap();
+    let root = dir.path().to_path_buf();
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_folder(root.clone(), window, cx)));
+    let outline = ws.read_with(cx, |ws, _| ws.outline_for_test());
+    let rows = |cx: &mut VisualTestContext| outline.read_with(cx, |o, _| o.rows_for_test());
+    let current = |cx: &mut VisualTestContext| outline.read_with(cx, |o, _| o.current_for_test());
+
+    // Opening a file fills the outline once its server is up (it may start after
+    // the outline first asks).
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(file.clone(), window, cx)));
+    wait_until(cx, |cx| !rows(cx).is_empty());
+    assert_eq!(rows(cx), ["main", "  inner", "helper"]);
+    let editor = ws.read_with(cx, |ws, _| ws.active_editor_for_test().unwrap());
+
+    // The symbol the cursor is in is highlighted, the innermost one first.
+    assert_eq!(current(cx).as_deref(), Some("inner"), "the cursor starts on line 0");
+    cx.update(|_, cx| editor.update(cx, |e, cx| e.reveal_range(16..16, cx)));
+    cx.run_until_parked();
+    assert_eq!(current(cx).as_deref(), Some("helper"));
+
+    // Clicking a symbol selects its name.
+    cx.update(|_, cx| editor.update(cx, |e, cx| e.reveal_range(0..0, cx)));
+    cx.update(|_, cx| outline.update(cx, |o, cx| o.reveal_for_test("helper", cx)));
+    cx.run_until_parked();
+    assert_eq!(selection(&editor, cx), 16..22);
+
+    // Typing asks again once it pauses: one request for several keys.
+    let before = symbol_requests();
+    cx.update(|window, cx| window.focus(&editor.focus_handle(cx)));
+    cx.simulate_input("a");
+    cx.simulate_input("b");
+    cx.executor().advance_clock(std::time::Duration::from_millis(500));
+    wait_until(cx, |_| symbol_requests() > before);
+    cx.executor().advance_clock(std::time::Duration::from_millis(500));
+    cx.run_until_parked();
+    assert_eq!(symbol_requests(), before + 1);
+
+    // Closed, the section asks for nothing; opened again, it catches up.
+    cx.update(|_, cx| outline.update(cx, |o, cx| o.toggle_for_test(cx)));
+    let before = symbol_requests();
+    cx.simulate_input("c");
+    cx.executor().advance_clock(std::time::Duration::from_millis(500));
+    cx.run_until_parked();
+    assert_eq!(symbol_requests(), before, "closed: no request");
+    cx.update(|_, cx| outline.update(cx, |o, cx| o.toggle_for_test(cx)));
+    cx.update(|_, cx| outline.update(cx, |o, cx| o.toggle_for_test(cx)));
+    cx.update(|window, cx| window.focus(&editor.focus_handle(cx)));
+    cx.simulate_keystrokes("ctrl-s"); // saved, so it closes without asking
+    cx.run_until_parked();
+    cx.simulate_keystrokes("ctrl-w");
+    cx.run_until_parked();
+    assert!(rows(cx).is_empty(), "no file, no symbols");
+    cx.update(|_, cx| outline.update(cx, |o, cx| o.toggle_for_test(cx)));
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(file.clone(), window, cx)));
+    wait_until(cx, |cx| rows(cx).len() == 3);
 }

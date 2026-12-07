@@ -46,14 +46,23 @@ pub struct Symbol {
     pub name: String,
     pub kind: &'static str,
     pub depth: usize,
+    /// Where the name is (what Go to Symbol selects).
     pub range: lsp::Range,
+    /// The whole symbol, body included (which symbol the cursor is in).
+    pub full: lsp::Range,
 }
 
 /// Flattens a `documentSymbol` answer into document order.
 pub fn flatten_symbols(response: lsp::DocumentSymbolResponse) -> Vec<Symbol> {
     fn walk(out: &mut Vec<Symbol>, symbols: Vec<lsp::DocumentSymbol>, depth: usize) {
         for s in symbols {
-            out.push(Symbol { name: s.name, kind: symbol_kind(s.kind), depth, range: s.selection_range });
+            out.push(Symbol {
+                name: s.name,
+                kind: symbol_kind(s.kind),
+                depth,
+                range: s.selection_range,
+                full: s.range,
+            });
             walk(out, s.children.unwrap_or_default(), depth + 1);
         }
     }
@@ -65,7 +74,8 @@ pub fn flatten_symbols(response: lsp::DocumentSymbolResponse) -> Vec<Symbol> {
             flat.sort_by_key(|s| (s.location.range.start.line, s.location.range.start.character));
             for s in flat {
                 let depth = usize::from(s.container_name.as_deref().is_some_and(|c| !c.is_empty()));
-                out.push(Symbol { name: s.name, kind: symbol_kind(s.kind), depth, range: s.location.range });
+                let range = s.location.range;
+                out.push(Symbol { name: s.name, kind: symbol_kind(s.kind), depth, range, full: range });
             }
         }
     }
@@ -1099,23 +1109,13 @@ impl LspStore {
     /// Asks the server for the symbols of `editor`'s file (Go to Symbol in File).
     pub fn document_symbols(&mut self, editor: Entity<Editor>, cx: &mut Context<Self>) {
         let Some(path) = editor.read(cx).path().map(Path::to_path_buf) else { return };
-        self.sync(&path, cx);
-        let client =
-            self.clients(&path).into_iter().map(|(_, c)| c).find(|c| c.capabilities.document_symbol_provider.is_some());
-        let Some(client) = client else {
+        let Some((request, encoding)) = self.symbols_request(&path, cx) else {
             cx.emit(LspEvent::Notice(t("lsp.no_symbols").into(), false));
             return;
         };
-        let encoding = client.encoding;
-        let request = client.request::<req::DocumentSymbolRequest>(lsp::DocumentSymbolParams {
-            text_document: lsp::TextDocumentIdentifier { uri: path_to_uri(&path) },
-            work_done_progress_params: Default::default(),
-            partial_result_params: Default::default(),
-        });
         cx.spawn(async move |this, cx| {
             let symbols = match request.await {
-                Ok(Some(response)) => flatten_symbols(response),
-                Ok(None) => Vec::new(),
+                Ok(symbols) => symbols,
                 Err(e) => {
                     this.update(cx, |_, cx| cx.emit(LspEvent::Notice(e.to_string(), true))).ok();
                     return;
@@ -1124,6 +1124,30 @@ impl LspStore {
             this.update(cx, |_, cx| cx.emit(LspEvent::Symbols { path, symbols, encoding })).ok();
         })
         .detach();
+    }
+
+    /// Requests the symbols of the file at `path` from the first of its
+    /// servers that lists them (after sending pending edits). None: no
+    /// running server does.
+    pub fn symbols_request(
+        &mut self,
+        path: &Path,
+        cx: &mut App,
+    ) -> Option<(impl std::future::Future<Output = Result<Vec<Symbol>, ember_lsp::ClientError>> + use<>, Encoding)>
+    {
+        self.sync(path, cx);
+        let client = self
+            .clients(path)
+            .into_iter()
+            .map(|(_, c)| c)
+            .find(|c| c.capabilities.document_symbol_provider.is_some())?;
+        let request = client.request::<req::DocumentSymbolRequest>(lsp::DocumentSymbolParams {
+            text_document: lsp::TextDocumentIdentifier { uri: path_to_uri(path) },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        });
+        let future = async move { request.await.map(|r| r.map(flatten_symbols).unwrap_or_default()) };
+        Some((future, client.encoding))
     }
 
     /// Renames the symbol at `offset` in every file the server reports.

@@ -43,9 +43,22 @@ fn english() -> &'static Catalog {
 
 type Current = (String, Option<&'static Catalog>);
 
+/// The language in use: one for the app, or one per thread with the
+/// `per-thread` feature, so tests running side by side can't change each
+/// other's language.
 fn current() -> &'static RwLock<Current> {
-    static CURRENT: OnceLock<RwLock<Current>> = OnceLock::new();
-    CURRENT.get_or_init(|| RwLock::new(("en".into(), None)))
+    #[cfg(feature = "per-thread")]
+    {
+        thread_local! {
+            static CURRENT: &'static RwLock<Current> = Box::leak(Box::new(RwLock::new(("en".into(), None))));
+        }
+        CURRENT.with(|c| *c)
+    }
+    #[cfg(not(feature = "per-thread"))]
+    {
+        static CURRENT: OnceLock<RwLock<Current>> = OnceLock::new();
+        CURRENT.get_or_init(|| RwLock::new(("en".into(), None)))
+    }
 }
 
 /// Picks the best bundled language for a locale such as `pl-PL`, `pt-BR` or `zh-Hans-CN`.

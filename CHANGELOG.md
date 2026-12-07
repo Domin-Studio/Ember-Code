@@ -8,6 +8,13 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
   program or arguments, pass `initialization_options`, answer its `workspace/configuration` requests
   (merged over the defaults), or add a server Ember doesn't know with `command` and `languages`. Saving a
   change restarts only that server. See the user guide's *Language servers* section.
+- **Git: Open Changes Side by Side** shows the file at HEAD on the left and the working tree on the right,
+  in two editor columns. Changed lines line up, with blank filler rows where one side has no matching line,
+  and the two sides scroll together.
+- **Outline** under the Explorer: the active file's symbols from its language server, nested, with the one
+  the cursor is in highlighted. Click a symbol to select its name in the editor. It updates when you switch
+  files and shortly after you stop typing, and fills in once a server that was still starting is ready.
+  Click the title to fold the section away; folded, it sends no requests.
 - **Multi-line commit messages**: in Source Control, Enter starts a new line in the message box and `Ctrl+Enter`
   commits. The box grows with the message up to 10 lines, then scrolls, and long lines wrap. Up/Down move
   between rows, Home/End go to the start or end of the line, and `Ctrl+Home`/`Ctrl+End` to the start or end
