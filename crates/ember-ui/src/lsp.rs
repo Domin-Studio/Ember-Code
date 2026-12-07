@@ -3,7 +3,8 @@
 //! editors and answers the editor's hover / definition / completion / format
 //! requests.
 
-use crate::editor::{CompletionEntry, DiagnosticMark, Editor, EditorEvent, Severity, strip_snippet};
+use crate::editor::{CompletionEntry, DiagnosticMark, Editor, EditorEvent, InlayHint, Severity, strip_snippet};
+use crate::theme::ActiveTheme;
 use ember_i18n::{t, tf};
 use ember_lsp::lsp_types::{self as lsp, notification as notif, request as req};
 use ember_lsp::{Client, Encoding, ServerConfig, ServerNotification, char_to_position, path_to_uri, position_to_char};
@@ -30,6 +31,11 @@ pub enum LspEvent {
         path: PathBuf,
         symbols: Vec<Symbol>,
         encoding: Encoding,
+    },
+    /// Symbols across the workspace that match `query` (Go to Symbol in Workspace).
+    WorkspaceSymbols {
+        query: String,
+        symbols: Vec<WorkspaceSymbol>,
     },
     /// Titles of the available code actions (choose with `choose_code_action`).
     CodeActions(Vec<String>),
@@ -123,6 +129,93 @@ fn merge_json(base: &mut ember_lsp::serde_json::Value, overlay: ember_lsp::serde
             }
         }
         (b, o) => *b = o,
+    }
+}
+
+/// The LSP error for a request whose answer went stale while it was worked on.
+const CONTENT_MODIFIED: i64 = -32801;
+/// How often, and how long apart, inlay hints are asked for again after that.
+const HINT_RETRIES: u32 = 5;
+const HINT_RETRY_DELAY: Duration = Duration::from_millis(500);
+
+/// The most inlay hints shown in one document.
+const MAX_INLAY_HINTS: usize = 5000;
+
+/// Turns the server's inlay hints into labels at char offsets of `rope`.
+/// Label parts are joined; padding becomes a space on that side.
+pub fn inlay_hints_from(hints: Vec<lsp::InlayHint>, rope: &ropey::Rope, encoding: Encoding) -> Vec<InlayHint> {
+    hints
+        .into_iter()
+        .take(MAX_INLAY_HINTS)
+        .filter_map(|h| {
+            let text = match h.label {
+                lsp::InlayHintLabel::String(s) => s,
+                lsp::InlayHintLabel::LabelParts(parts) => parts.into_iter().map(|p| p.value).collect(),
+            };
+            // One line of text: newlines and tabs would break the row.
+            let text = text.replace(['\n', '\r', '\t'], " ");
+            let text = text.trim();
+            if text.is_empty() {
+                return None;
+            }
+            let pos = position_to_char(rope, h.position, encoding);
+            let left = if h.padding_left == Some(true) { " " } else { "" };
+            let right = if h.padding_right == Some(true) { " " } else { "" };
+            Some(InlayHint { pos, label: format!("{left}{text}{right}") })
+        })
+        .collect()
+}
+
+/// A symbol found by a workspace search, with the file it is in.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WorkspaceSymbol {
+    pub name: String,
+    pub kind: &'static str,
+    pub container: Option<String>,
+    pub path: PathBuf,
+    pub range: lsp::Range,
+    pub encoding: Encoding,
+}
+
+/// The most symbols one workspace search lists.
+pub const MAX_WORKSPACE_SYMBOLS: usize = 500;
+
+/// Turns a `workspace/symbol` answer into symbols with file paths. Symbols in
+/// places that are not files are skipped; a symbol given only by its file
+/// points at the file's start.
+pub fn workspace_symbols_from(response: lsp::WorkspaceSymbolResponse, encoding: Encoding) -> Vec<WorkspaceSymbol> {
+    let container = |c: Option<String>| c.filter(|c| !c.is_empty());
+    match response {
+        lsp::WorkspaceSymbolResponse::Flat(symbols) => symbols
+            .into_iter()
+            .filter_map(|s| {
+                Some(WorkspaceSymbol {
+                    path: ember_lsp::uri_to_path(&s.location.uri)?,
+                    range: s.location.range,
+                    name: s.name,
+                    kind: symbol_kind(s.kind),
+                    container: container(s.container_name),
+                    encoding,
+                })
+            })
+            .collect(),
+        lsp::WorkspaceSymbolResponse::Nested(symbols) => symbols
+            .into_iter()
+            .filter_map(|s| {
+                let (uri, range) = match s.location {
+                    lsp::OneOf::Left(l) => (l.uri, l.range),
+                    lsp::OneOf::Right(w) => (w.uri, lsp::Range::default()),
+                };
+                Some(WorkspaceSymbol {
+                    path: ember_lsp::uri_to_path(&uri)?,
+                    range,
+                    name: s.name,
+                    kind: symbol_kind(s.kind),
+                    container: container(s.container_name),
+                    encoding,
+                })
+            })
+            .collect(),
     }
 }
 
@@ -240,6 +333,8 @@ pub struct LspStore {
     code_actions: Option<Vec<(String, Encoding, lsp::CodeActionOrCommand)>>,
     /// Documents (and servers) that changed since their diagnostics were last pulled.
     needs_pull: std::collections::HashSet<(PathBuf, String)>,
+    /// Documents whose inlay hints are out of date (asked for after syncing).
+    needs_hints: std::collections::HashSet<PathBuf>,
     /// Plugins that answer hover and go-to-definition too.
     plugins: Option<gpui::WeakEntity<crate::plugins::PluginStore>>,
 }
@@ -295,6 +390,7 @@ impl LspStore {
             sync_task: None,
             code_actions: None,
             needs_pull: Default::default(),
+            needs_hints: Default::default(),
             plugins: None,
         }
     }
@@ -694,6 +790,58 @@ impl LspStore {
             text_document: lsp::TextDocumentItem { uri: path_to_uri(path), language_id, version: 1, text },
         });
         self.pull_diagnostics(path, server, cx);
+        self.inlay_hints(path, cx);
+    }
+
+    /// Asks the document's first server that offers inlay hints for those of
+    /// the whole document, and shows them if the text hasn't changed since.
+    fn inlay_hints(&mut self, path: &Path, cx: &mut Context<Self>) {
+        self.inlay_hints_attempt(path, 0, cx);
+    }
+
+    fn inlay_hints_attempt(&mut self, path: &Path, attempt: u32, cx: &mut Context<Self>) {
+        if !cx.settings().editor.inlay_hints {
+            return;
+        }
+        let Some(doc) = self.docs.get(path) else { return };
+        let Some(editor) = doc.editor() else { return };
+        let client = doc.links.iter().filter_map(|l| self.client(&l.server)).find(|c| {
+            matches!(c.capabilities.inlay_hint_provider, Some(lsp::OneOf::Left(true) | lsp::OneOf::Right(_)))
+        });
+        let Some(client) = client else { return };
+        let views = doc.views();
+        let (version, rope) = editor.read_with(cx, |e, _| (e.state.buffer.version(), e.state.buffer.rope().clone()));
+        let encoding = client.encoding;
+        let end = char_to_position(&rope, rope.len_chars(), encoding);
+        let request = client.request::<req::InlayHintRequest>(lsp::InlayHintParams {
+            work_done_progress_params: Default::default(),
+            text_document: lsp::TextDocumentIdentifier { uri: path_to_uri(path) },
+            range: lsp::Range { start: lsp::Position::new(0, 0), end },
+        });
+        let path = path.to_path_buf();
+        cx.spawn(async move |this, cx| {
+            let hints = match request.await {
+                Ok(hints) => hints,
+                // Still loading the project (rust-analyzer): ask again shortly.
+                Err(ember_lsp::ClientError::Rpc { code: CONTENT_MODIFIED, .. }) if attempt < HINT_RETRIES => {
+                    cx.background_executor().timer(HINT_RETRY_DELAY).await;
+                    this.update(cx, |this, cx| this.inlay_hints_attempt(&path, attempt + 1, cx)).ok();
+                    return;
+                }
+                Err(_) => return,
+            };
+            let hints = inlay_hints_from(hints.unwrap_or_default(), &rope, encoding);
+            for view in views {
+                view.update(cx, |e, cx| {
+                    // Positions are for the text the request was made for.
+                    if e.state.buffer.version() == version {
+                        e.set_inlay_hints(hints.clone(), cx);
+                    }
+                })
+                .ok();
+            }
+        })
+        .detach();
     }
 
     /// Asks a server that uses pull diagnostics (LSP 3.17) for a document's problems.
@@ -755,6 +903,7 @@ impl LspStore {
             };
             link.synced_text = Some(rope.clone());
             link.lsp_version += 1;
+            self.needs_hints.insert(path.to_path_buf());
             if client.capabilities.diagnostic_provider.is_some() {
                 self.needs_pull.insert((path.to_path_buf(), link.server.clone()));
             }
@@ -791,6 +940,9 @@ impl LspStore {
                 }
                 for (path, server) in std::mem::take(&mut this.needs_pull) {
                     this.pull_diagnostics(&path, &server, cx);
+                }
+                for path in std::mem::take(&mut this.needs_hints) {
+                    this.inlay_hints(&path, cx);
                 }
             })
             .ok();
@@ -1126,6 +1278,50 @@ impl LspStore {
         .detach();
     }
 
+    /// Asks every running server that can search symbols for those matching
+    /// `query`, and reports them together (Go to Symbol in Workspace).
+    pub fn workspace_symbols(&mut self, query: String, cx: &mut Context<Self>) {
+        let mut names: Vec<&String> = self.servers.keys().collect();
+        names.sort();
+        let clients: Vec<Arc<Client>> = names
+            .into_iter()
+            .filter_map(|n| self.client(n))
+            .filter(|c| {
+                matches!(c.capabilities.workspace_symbol_provider, Some(lsp::OneOf::Left(true) | lsp::OneOf::Right(_)))
+            })
+            .collect();
+        if clients.is_empty() {
+            cx.emit(LspEvent::Notice(t("lsp.no_workspace_symbols").into(), false));
+            return;
+        }
+        let requests: Vec<_> = clients
+            .iter()
+            .map(|c| {
+                let request = c.request::<req::WorkspaceSymbolRequest>(lsp::WorkspaceSymbolParams {
+                    query: query.clone(),
+                    work_done_progress_params: Default::default(),
+                    partial_result_params: Default::default(),
+                });
+                (request, c.encoding)
+            })
+            .collect();
+        cx.spawn(async move |this, cx| {
+            let mut symbols = Vec::new();
+            for (request, encoding) in requests {
+                match request.await {
+                    Ok(Some(response)) => symbols.extend(workspace_symbols_from(response, encoding)),
+                    Ok(None) => {}
+                    Err(e) => {
+                        this.update(cx, |_, cx| cx.emit(LspEvent::Notice(e.to_string(), true))).ok();
+                    }
+                }
+            }
+            symbols.truncate(MAX_WORKSPACE_SYMBOLS);
+            this.update(cx, |_, cx| cx.emit(LspEvent::WorkspaceSymbols { query, symbols })).ok();
+        })
+        .detach();
+    }
+
     /// Requests the symbols of the file at `path` from the first of its
     /// servers that lists them (after sending pending edits). None: no
     /// running server does.
@@ -1337,6 +1533,18 @@ impl LspStore {
                         }
                     }
                     cx.notify();
+                }
+                // The server's hints changed (settings, other files): ask again.
+                "workspace/inlayHint/refresh" => {
+                    let paths: Vec<PathBuf> = self
+                        .docs
+                        .iter()
+                        .filter(|(_, d)| d.links.iter().any(|l| l.server == server))
+                        .map(|(p, _)| p.clone())
+                        .collect();
+                    for p in paths {
+                        self.inlay_hints(&p, cx);
+                    }
                 }
                 // The server's problems changed (settings, other files): ask again.
                 "workspace/diagnostic/refresh" => {
@@ -1633,6 +1841,47 @@ fn completion_entry(item: lsp::CompletionItem) -> CompletionEntry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workspace_symbols_keep_files_and_skip_other_places() {
+        let file = std::env::temp_dir().join("a.rs");
+        let range = lsp::Range { start: lsp::Position::new(2, 4), end: lsp::Position::new(2, 9) };
+        let nested = lsp::WorkspaceSymbolResponse::Nested(vec![
+            lsp::WorkspaceSymbol {
+                name: "Parser".into(),
+                kind: lsp::SymbolKind::STRUCT,
+                tags: None,
+                container_name: Some(String::new()),
+                location: lsp::OneOf::Left(lsp::Location { uri: path_to_uri(&file), range }),
+                data: None,
+            },
+            // Only the file is known (the server resolves the range later).
+            lsp::WorkspaceSymbol {
+                name: "parse".into(),
+                kind: lsp::SymbolKind::METHOD,
+                tags: None,
+                container_name: Some("Parser".into()),
+                location: lsp::OneOf::Right(lsp::WorkspaceLocation { uri: path_to_uri(&file) }),
+                data: None,
+            },
+            // Not a file: nothing to open.
+            lsp::WorkspaceSymbol {
+                name: "remote".into(),
+                kind: lsp::SymbolKind::FUNCTION,
+                tags: None,
+                container_name: None,
+                location: lsp::OneOf::Right(lsp::WorkspaceLocation { uri: "untitled:Untitled-1".parse().unwrap() }),
+                data: None,
+            },
+        ]);
+        let found = workspace_symbols_from(nested, Encoding::Utf8);
+        assert_eq!(found.len(), 2);
+        assert_eq!((found[0].name.as_str(), found[0].kind, found[0].container.as_deref()), ("Parser", "struct", None));
+        assert_eq!((found[0].range, found[0].encoding), (range, Encoding::Utf8));
+        assert_eq!((found[1].name.as_str(), found[1].container.as_deref()), ("parse", Some("Parser")));
+        assert_eq!(found[1].range, lsp::Range::default());
+        assert_eq!(found[1].path, ember_lsp::uri_to_path(&path_to_uri(&file)).unwrap());
+    }
 
     #[test]
     #[allow(deprecated)] // SymbolInformation::deprecated is required by the type

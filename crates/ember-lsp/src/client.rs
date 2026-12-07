@@ -216,7 +216,7 @@ impl Client {
                                     let _ = write_message(&mut *w, &reply);
                                 }
                                 // The editor acts on some requests after we've answered.
-                                if method == "workspace/diagnostic/refresh" {
+                                if method == "workspace/diagnostic/refresh" || method == "workspace/inlayHint/refresh" {
                                     on_notification(ServerNotification::Notification { method, params });
                                 }
                             }
@@ -336,6 +336,7 @@ impl Client {
                         ..Default::default()
                     }),
                     rename: Some(lsp_types::RenameClientCapabilities::default()),
+                    inlay_hint: Some(lsp_types::InlayHintClientCapabilities::default()),
                     signature_help: Some(lsp_types::SignatureHelpClientCapabilities {
                         signature_information: Some(lsp_types::SignatureInformationSettings {
                             documentation_format: Some(vec![MarkupKind::PlainText, MarkupKind::Markdown]),
@@ -370,9 +371,12 @@ impl Client {
                 }),
                 workspace: Some(lsp_types::WorkspaceClientCapabilities {
                     apply_edit: Some(true),
+                    // Go to Symbol in Workspace.
+                    symbol: Some(lsp_types::WorkspaceSymbolClientCapabilities::default()),
                     // We answer workspace/configuration (with the server's settings, if any).
                     configuration: Some(true),
                     diagnostic: Some(lsp_types::DiagnosticWorkspaceClientCapabilities { refresh_support: Some(true) }),
+                    inlay_hint: Some(lsp_types::InlayHintWorkspaceClientCapabilities { refresh_support: Some(true) }),
                     workspace_edit: Some(lsp_types::WorkspaceEditClientCapabilities {
                         document_changes: Some(true),
                         ..Default::default()
