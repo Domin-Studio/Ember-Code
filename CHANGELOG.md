@@ -4,6 +4,11 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 ### Added
+- **Merge conflicts in the editor**: conflict blocks are tinted, with the current change in green and the incoming
+  change in blue. **Accept Current Change | Accept Incoming Change | Accept Both Changes** appear after each `<<<<<<<`
+  line; clicking one keeps that side and removes the markers, as one undo step. The diff3 style (`|||||||` base section)
+  works too. The same actions are commands for the conflict at the cursor, along with *Next/Previous Conflict*. VS Code's
+  `merge-conflict.*` key bindings are imported.
 - **Mouse reporting in the terminal**: programs that ask for the mouse (vim, htop, less, tmux, Midnight Commander…)
   get clicks, drags, motion and the wheel, in the classic, UTF-8 and SGR encodings xterm uses. Hold Shift to
   select text instead.

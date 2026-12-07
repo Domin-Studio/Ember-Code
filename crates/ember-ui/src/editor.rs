@@ -18,8 +18,10 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+mod conflicts;
 mod lsp;
 pub mod snippet;
+pub use conflicts::{AcceptBothChanges, AcceptCurrentChange, AcceptIncomingChange, NextConflict, PreviousConflict};
 pub use lsp::{
     CompletionAccept, CompletionDismiss, CompletionEntry, CompletionNext, CompletionPrev, DiagnosticMark,
     FindReferences, FormatDocument, GoToDefinition, QuickFix, RenameSymbol, Severity, SignatureDismiss,
@@ -115,6 +117,8 @@ pub struct Editor {
     diff: Option<DiffDecor>,
     /// Faded text after the end of a line (inline blame): line, text.
     annotation: Option<(usize, String)>,
+    /// Merge conflicts in the text and the buffer version they were found in.
+    conflicts: Option<(u64, std::rc::Rc<Vec<ember_git::Conflict>>)>,
     /// Cursor line and buffer version last reported with `CursorMoved`.
     cursor_reported: (usize, u64),
     /// Breakpoint lines and the line execution is stopped on (0-based).
@@ -300,6 +304,8 @@ struct LayoutSnapshot {
     text_x: Pixels,
     line_height: Pixels,
     lines: Vec<DisplayLine>,
+    /// The merge conflict actions: where, which conflict, what they keep.
+    lenses: Vec<(Bounds<Pixels>, usize, ember_git::Resolution)>,
 }
 
 /// Expands tabs to spaces for display, keeping a char → byte map.
@@ -453,6 +459,7 @@ impl Editor {
             signature_triggers: Vec::new(),
             diff: None,
             annotation: None,
+            conflicts: None,
             cursor_reported: (usize::MAX, 0),
             breakpoints: Vec::new(),
             exec_line: None,
@@ -940,6 +947,12 @@ impl Editor {
         self.diff.as_ref().map(|d| d.kinds.clone())
     }
 
+    /// The merge conflict actions as last drawn: where, which conflict, what they keep.
+    #[cfg(test)]
+    pub(crate) fn lenses_for_test(&self) -> Vec<(Bounds<Pixels>, usize, ember_git::Resolution)> {
+        self.layout.as_ref().map(|l| l.lenses.clone()).unwrap_or_default()
+    }
+
     #[cfg(test)]
     pub(crate) fn annotation_for_test(&self) -> Option<String> {
         self.annotation.as_ref().map(|a| a.1.clone())
@@ -1057,6 +1070,13 @@ impl Editor {
             };
             self.scrollbar_grab = Some(grab);
             self.drag_scrollbar(ev.position.y, cx);
+            return;
+        }
+        // A merge conflict action: keep that side.
+        if let Some((_, ix, resolution)) =
+            self.layout.as_ref().and_then(|l| l.lenses.iter().find(|(b, ..)| b.contains(&ev.position)).copied())
+        {
+            self.resolve_conflict(ix, resolution, cx);
             return;
         }
         // A click in the gutter toggles a breakpoint on that line.
@@ -1397,6 +1417,11 @@ impl Render for Editor {
             .key_context(key_context)
             .on_action(cx.listener(Self::go_to_definition))
             .on_action(cx.listener(Self::format_document))
+            .on_action(cx.listener(Self::accept_current))
+            .on_action(cx.listener(Self::accept_incoming))
+            .on_action(cx.listener(Self::accept_both))
+            .on_action(cx.listener(Self::next_conflict))
+            .on_action(cx.listener(Self::previous_conflict))
             .on_action(cx.listener(Self::trigger_completion))
             .on_action(cx.listener(Self::completion_next))
             .on_action(cx.listener(Self::completion_prev))
@@ -1669,6 +1694,8 @@ pub struct Prepaint {
     background: PaintQuad,
     diff_bg: Vec<PaintQuad>,
     annotation: Option<(ShapedLine, Point<Pixels>)>,
+    /// Merge conflict actions after each `<<<<<<<` line.
+    lenses: Vec<(ShapedLine, Point<Pixels>)>,
     /// Problem messages after the end of their lines (`editor.inline_diagnostics`).
     inline_diagnostics: Vec<(ShapedLine, Point<Pixels>)>,
     current_line: Option<PaintQuad>,
@@ -1810,6 +1837,8 @@ impl Element for EditorElement {
             if wrapping {
                 ed.scroll.x = 0.;
             }
+            // Found first: it needs `ed` mutably (it caches).
+            let conflicts = ed.conflicts();
             let state = &ed.state;
             let buffer = &state.buffer;
             let rows_total = state.visual_rows();
@@ -1999,6 +2028,48 @@ impl Element for EditorElement {
                     let shaped = text_system.shape_line(SharedString::from(text.clone()), font_size, &[run], None);
                     Some((shaped, point(text_x + d.indent + d.shaped.width + char_w * 4., d.y)))
                 });
+            // Merge conflicts: the current change tinted like added lines, the
+            // incoming one like information, and the actions after each start.
+            let mut lenses = Vec::new();
+            let mut lens_hits = Vec::new();
+            for (ix, conflict) in conflicts.iter().enumerate() {
+                let ours_end = conflict.base.unwrap_or(conflict.separator);
+                for d in lines.iter().filter(|d| conflict.contains(d.line)) {
+                    let (color, alpha) = match d.line {
+                        l if l == conflict.start => (added, 0x40),
+                        l if l < ours_end => (added, 0x1c),
+                        l if l < conflict.separator => (colors.line_number, 0x18),
+                        l if l == conflict.separator => continue,
+                        l if l == conflict.end => (diag_info, 0x40),
+                        _ => (diag_info, 0x1c),
+                    };
+                    diff_bg.push(fill(
+                        Bounds::new(point(bounds.left(), d.y), size(bounds.size.width, line_height)),
+                        c(color.with_alpha(alpha)),
+                    ));
+                }
+                let Some(d) = lines.iter().rfind(|d| d.line == conflict.start && d.last) else { continue };
+                let mut x = text_x + d.indent + d.shaped.width + char_w * 3.;
+                let actions = [
+                    (t("conflict.accept_current"), ember_git::Resolution::Current),
+                    (t("conflict.accept_incoming"), ember_git::Resolution::Incoming),
+                    (t("conflict.accept_both"), ember_git::Resolution::Both),
+                ];
+                for (i, (label, resolution)) in actions.into_iter().enumerate() {
+                    if i > 0 {
+                        let bar = shape(" | ".to_string(), colors.line_number);
+                        let w = bar.width;
+                        lenses.push((bar, point(x, d.y)));
+                        x += w;
+                    }
+                    let shaped = shape(label.to_string(), theme.ui.accent);
+                    let w = shaped.width;
+                    lens_hits.push((Bounds::new(point(x, d.y), size(w, line_height)), ix, resolution));
+                    lenses.push((shaped, point(x, d.y)));
+                    x += w;
+                }
+            }
+
             let find = |line: usize, col: usize| lines.iter().filter(|d| d.line == line).find(|d| d.contains(col));
             let rows_in = |sl: usize, el: usize| lines.iter().filter(move |d| d.line >= sl && d.line <= el);
             let band = |d: &DisplayLine, x1: Pixels, x2: Pixels| {
@@ -2379,6 +2450,7 @@ impl Element for EditorElement {
                 text_x,
                 line_height,
                 lines,
+                lenses: lens_hits,
             });
             ed.painted_focused = focused;
 
@@ -2386,6 +2458,7 @@ impl Element for EditorElement {
                 background: fill(bounds, c(colors.background)),
                 diff_bg,
                 annotation,
+                lenses,
                 inline_diagnostics,
                 current_line,
                 markers,
@@ -2442,6 +2515,9 @@ impl Element for EditorElement {
                 line.paint(*origin, lh, window, cx).ok();
             }
             if let Some((text, origin)) = &p.annotation {
+                text.paint(*origin, lh, window, cx).ok();
+            }
+            for (text, origin) in &p.lenses {
                 text.paint(*origin, lh, window, cx).ok();
             }
             for (text, origin) in &p.inline_diagnostics {
