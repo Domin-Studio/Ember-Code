@@ -2794,6 +2794,7 @@ impl Workspace {
     fn activity_bar(&self, cx: &Context<Self>) -> impl IntoElement {
         let ui = cx.theme().ui.clone();
         let sidebar = self.sidebar_visible;
+        let has_plugin_panels = !self.plugins.read(cx).panels().is_empty();
         let button = |id: &'static str, icon: &'static str, active: bool, tip: &'static str, keys: &'static str| {
             div()
                 .id(id)
@@ -3164,6 +3165,7 @@ impl Workspace {
                 body = body.child(
                     div()
                         .id(("plugin-panel-row", p * 10_000 + i))
+                        .debug_selector(move || format!("plugin-panel-row-{p}-{i}"))
                         .flex()
                         .items_center()
                         .gap_2()
@@ -3175,7 +3177,13 @@ impl Workspace {
                         .child(div().flex_none().max_w_full().truncate().child(item.label))
                         .when(!item.description.is_empty(), |d| {
                             d.child(
-                                div().flex_1().min_w_0().truncate().text_xs().text_color(c(ui.text_muted)).child(item.description),
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_xs()
+                                    .text_color(c(ui.text_muted))
+                                    .child(item.description),
                             )
                         })
                         .when(clickable, |d| {
@@ -3209,8 +3217,8 @@ impl Workspace {
     }
 
     #[cfg(test)]
-    pub(crate) fn sidebar_shows_plugin_panels_for_test(&self) -> (bool, bool) {
-        (self.sidebar_visible && self.sidebar_view == SidebarView::Plugins, true)
+    pub(crate) fn sidebar_shows_plugin_panels_for_test(&self) -> bool {
+        self.sidebar_visible && self.sidebar_view == SidebarView::Plugins
     }
 
     #[cfg(test)]

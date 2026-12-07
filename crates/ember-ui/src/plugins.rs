@@ -48,16 +48,65 @@ pub struct PluginPanel {
     pub items: Vec<ember_plugin_host::PanelItem>,
 }
 
+#[derive(Clone)]
 pub struct PluginCommand {
     pub plugin_id: String,
     pub id: String,
     pub label: String,
 }
 
+/// What the UI reads about running plugins, copied while no plugin call
+/// holds the list (a call can take a while, e.g. in `fetch`), so drawing
+/// never waits for a plugin.
+#[derive(Clone, Default)]
+struct Snapshot {
+    statuses: Vec<String>,
+    commands: Vec<PluginCommand>,
+    languages: HashSet<String>,
+    summary: Vec<String>,
+    panels: Vec<PluginPanel>,
+}
+
+impl Snapshot {
+    fn of(plugins: &[Plugin]) -> Self {
+        Self {
+            statuses: plugins.iter().map(|p| p.status.clone()).filter(|s| !s.is_empty()).collect(),
+            commands: plugins
+                .iter()
+                .flat_map(|p| {
+                    p.commands.iter().map(|(id, title)| PluginCommand {
+                        plugin_id: p.manifest.id.clone(),
+                        id: id.clone(),
+                        label: format!("{}: {title}", p.manifest.name),
+                    })
+                })
+                .collect(),
+            languages: plugins.iter().flat_map(|p| p.languages.iter().cloned()).collect(),
+            summary: plugins.iter().map(|p| format!("{} {}", p.manifest.name, p.manifest.version)).collect(),
+            panels: plugins
+                .iter()
+                .filter_map(|p| {
+                    let (title, items) = p.panel()?;
+                    Some(PluginPanel {
+                        plugin_id: p.manifest.id.clone(),
+                        plugin_name: p.manifest.name.clone(),
+                        title: title.clone(),
+                        items: items.clone(),
+                    })
+                })
+                .collect(),
+        }
+    }
+}
+
 pub struct PluginStore {
     dir: Option<PathBuf>,
     host: Option<Arc<Host>>,
     plugins: Arc<Mutex<Vec<Plugin>>>,
+    /// Read by the UI instead of locking `plugins` (see [`Snapshot`]).
+    snapshot: std::cell::RefCell<Snapshot>,
+    /// Each running plugin's open folder, changed without waiting for its calls.
+    workspaces: Arc<Mutex<Vec<ember_plugin_host::WorkspaceHandle>>>,
     /// Discovered but not yet approved.
     waiting: Vec<Installed>,
     approvals: BTreeMap<String, Approval>,
@@ -88,6 +137,8 @@ impl PluginStore {
             dir,
             host: None,
             plugins: Arc::default(),
+            snapshot: Default::default(),
+            workspaces: Arc::default(),
             waiting: Vec::new(),
             approvals,
             workspace: None,
@@ -205,6 +256,7 @@ impl PluginStore {
         let config = config_for(&installed.manifest, cx);
         self.started_with.insert(installed.manifest.id.clone(), config.clone());
         let plugins = self.plugins.clone();
+        let workspaces = self.workspaces.clone();
         let workspace = self.workspace.clone();
         let active = self.active_file.clone();
         cx.spawn(async move |this, cx| {
@@ -215,6 +267,7 @@ impl PluginStore {
                     let wasm = std::fs::read(installed.dir.join(&entry)).map_err(|e| format!("{}: {e}", m.name))?;
                     let granted: HashSet<String> = m.permissions.iter().cloned().collect();
                     let mut p = host.load(m, &wasm, granted, workspace, config).map_err(|e| e.to_string())?;
+                    workspaces.lock().unwrap_or_else(|e| e.into_inner()).push(p.workspace_handle());
                     let mut effects = p.activate().map_err(|e| e.to_string())?;
                     effects.extend(p.set_active_file(active).map_err(|e| e.to_string())?);
                     let mut plugins = plugins.lock().unwrap_or_else(|e| e.into_inner());
@@ -282,6 +335,17 @@ impl PluginStore {
     }
 
     #[cfg(test)]
+    pub(crate) fn plugins_for_test(&self) -> Arc<Mutex<Vec<Plugin>>> {
+        self.plugins.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn plugin_workspaces_for_test(&self) -> Vec<Option<PathBuf>> {
+        let handles = self.workspaces.lock().unwrap();
+        handles.iter().filter(|h| Arc::strong_count(h) > 1).map(|h| h.read().unwrap().clone()).collect()
+    }
+
+    #[cfg(test)]
     pub(crate) fn apply_for_test(&mut self, effects: Vec<Effect>, cx: &mut Context<Self>) {
         self.apply(effects, cx);
     }
@@ -320,9 +384,25 @@ impl PluginStore {
     /// after it, such as the active file of the new folder, already see it.
     pub fn set_workspace(&mut self, root: Option<PathBuf>, _cx: &mut Context<Self>) {
         self.workspace = root.clone();
-        for p in self.plugins.lock().unwrap_or_else(|e| e.into_inner()).iter_mut() {
-            p.set_workspace(root.clone());
+        let mut handles = self.workspaces.lock().unwrap_or_else(|e| e.into_inner());
+        handles.retain(|h| Arc::strong_count(h) > 1); // plugins that stopped
+        for h in handles.iter() {
+            *h.write().unwrap_or_else(|e| e.into_inner()) = root.clone();
         }
+    }
+
+    /// The UI's view of the running plugins: fresh unless a plugin call is
+    /// running, then as of the last time none was.
+    fn snapshot(&self) -> std::cell::Ref<'_, Snapshot> {
+        let fresh = match self.plugins.try_lock() {
+            Ok(plugins) => Some(Snapshot::of(&plugins)),
+            Err(std::sync::TryLockError::Poisoned(e)) => Some(Snapshot::of(&e.into_inner())),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+        };
+        if let Some(s) = fresh {
+            *self.snapshot.borrow_mut() = s;
+        }
+        self.snapshot.borrow()
     }
 
     /// `path` relative to the open folder.
@@ -335,17 +415,7 @@ impl PluginStore {
     }
 
     pub fn commands(&self) -> Vec<PluginCommand> {
-        let plugins = self.plugins.lock().unwrap_or_else(|e| e.into_inner());
-        plugins
-            .iter()
-            .flat_map(|p| {
-                p.commands.iter().map(|(id, title)| PluginCommand {
-                    plugin_id: p.manifest.id.clone(),
-                    id: id.clone(),
-                    label: format!("{}: {title}", p.manifest.name),
-                })
-            })
-            .collect()
+        self.snapshot().commands.clone()
     }
 
     pub fn run_command(&mut self, plugin_id: String, command: String, cx: &mut Context<Self>) {
@@ -354,33 +424,20 @@ impl PluginStore {
 
     /// The panels plugins show, in plugin order.
     pub fn panels(&self) -> Vec<PluginPanel> {
-        let plugins = self.plugins.lock().unwrap_or_else(|e| e.into_inner());
-        plugins
-            .iter()
-            .filter_map(|p| {
-                let (title, items) = p.panel()?;
-                Some(PluginPanel {
-                    plugin_id: p.manifest.id.clone(),
-                    plugin_name: p.manifest.name.clone(),
-                    title: title.clone(),
-                    items: items.clone(),
-                })
-            })
-            .collect()
+        self.snapshot().panels.clone()
     }
 
     /// Non-empty status texts, in plugin order.
     pub fn statuses(&self) -> Vec<String> {
-        let plugins = self.plugins.lock().unwrap_or_else(|e| e.into_inner());
-        plugins.iter().map(|p| p.status.clone()).filter(|s| !s.is_empty()).collect()
+        self.snapshot().statuses.clone()
     }
 
     pub fn installed_summary(&self) -> String {
-        let plugins = self.plugins.lock().unwrap_or_else(|e| e.into_inner());
-        if plugins.is_empty() {
+        let summary = self.snapshot().summary.clone();
+        if summary.is_empty() {
             return t("plugins.none_running").into();
         }
-        plugins.iter().map(|p| format!("{} {}", p.manifest.name, p.manifest.version)).collect::<Vec<_>>().join(", ")
+        summary.join(", ")
     }
 
     /// Installs from a folder containing `plugin.toml` and its `.wasm`.
@@ -412,12 +469,7 @@ impl PluginStore {
         f: impl Fn(&mut Plugin) -> anyhow::Result<(R, Vec<Effect>)> + Send + 'static,
         cx: &mut Context<Self>,
     ) -> Option<gpui::Task<Vec<R>>> {
-        let answers = self
-            .plugins
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .iter()
-            .any(|p| p.languages.iter().any(|l| l == language));
+        let answers = self.snapshot().languages.contains(language);
         if !answers {
             return None;
         }

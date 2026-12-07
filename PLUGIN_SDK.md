@@ -1,6 +1,6 @@
 # Plugin SDK
 
-> **Status: plugin API 0.6, the `ember-plugin` tool and `.ember-plugin` packages work.** Plugins load, ask for permission, add palette commands and status-bar text, read files in the open folder and their own settings, show a Discord presence, start programs in a terminal tab, make HTTPS requests to the hosts they name and keep secrets in the system's credential store. Panels come next (see the roadmap). Plugins built for API 0.1 still load.
+> **Status: plugin API 0.7, the `ember-plugin` tool and `.ember-plugin` packages work.** Plugins load, ask for permission, add palette commands and status-bar text, read files in the open folder and their own settings, show a Discord presence, start programs in a terminal tab, make HTTPS requests to the hosts they name, keep secrets in the system's credential store and show a panel in the sidebar. Plugins built for API 0.1 still load.
 
 Plugins are **WebAssembly components** implementing the `ember:plugin` WIT world in [`sdk/wit/ember-plugin.wit`](sdk/wit/ember-plugin.wit) ([ADR-0002](docs/adr/0002-plugin-runtime-wasm.md)).
 
@@ -99,6 +99,31 @@ Keys are 1–64 letters, digits, `.`, `_` or `-`. Secrets are stored:
 - on Windows, in the Credential Manager (as `<key>.ember-code.plugin.<plugin id>`);
 - on macOS, in the login Keychain (service `ember-code.plugin.<plugin id>`);
 - on Linux, in `~/.config/ember-code/plugin-secrets.toml`, readable only by you. It isn't encrypted: no keyring daemon is assumed.
+
+## API 0.7: panels
+**`set-panel(title, list<panel-item>)`** (in `integrations`, permission `ui.panel`) shows the plugin's panel
+in the **Plugins** view of the sidebar. The view's activity-bar button (a plug) appears once any plugin
+shows a panel. Calling it again replaces the rows; an empty title hides the panel.
+
+A `panel-item` has:
+- `label`: the row's text (newlines become spaces);
+- `description`: muted text after the label, may be empty;
+- `depth`: indentation, 0 for the top level (at most 8);
+- `command`: passed to the plugin's `run-command` when the row is clicked. Use any text the plugin
+  understands, such as `open:3`. An empty command makes the row not clickable.
+
+At most 2000 rows. Panels are lists, not custom drawing: plugins can't put their own widgets or HTML in the UI.
+
+```rust
+integrations::set_panel("Tasks", &[integrations::PanelItem {
+    label: "Build".into(),
+    description: String::new(),
+    depth: 0,
+    command: "run:build".into(),
+}]);
+```
+
+Set `plugin_api = "0.7"` in `[engines]` to use it.
 
 ## Snippets (API 0.5)
 A plugin can bring snippets, with no code, as JSON files in VS Code's snippet format:

@@ -4,6 +4,9 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 ### Added
+- **Plugin API 0.7: panels**. A plugin with the `ui.panel` permission can show a panel of rows in the sidebar's new
+  Plugins view, with a title, nested rows and muted descriptions. Clicking a row runs one of the plugin's commands.
+  The view's activity-bar button appears only once a plugin shows a panel.
 - **Plugin API 0.6**: plugins can make HTTPS requests to the hosts their `net:` permissions name (`fetch`) and
   keep secrets such as API tokens in the system's credential store (`secret-get`, `secret-set`, `secret-delete`;
   permission `secrets`). Windows uses the Credential Manager, macOS the Keychain, and Linux a file only you can read.
