@@ -11,9 +11,9 @@ This file only contains numbers measured on our own machines with the method sta
 | Idle memory, empty window | < 80 MB working set | — |
 | Idle memory, workspace + 5 files open, no LSP | < 150 MB | — |
 | Idle CPU, window unfocused | ~0% (no timers when idle) | — |
-| Keystroke-to-paint latency | < 8 ms p99 | — |
-| Open a 100 MB text file | < 1 s, responsive scrolling | — |
-| Project search, 100k files | within 1.5× of ripgrep CLI | — |
+| Keystroke-to-paint latency | < 8 ms p99 | editor work only (no paint): 2–8 µs plain text; 7–14 ms p99 in a 1 MB Rust file (see below) |
+| Open a 100 MB text file | < 1 s, responsive scrolling | decode + rope: 68–85 ms, off the UI thread |
+| Project search, 100k files | within 1.5× of ripgrep CLI | 1.50 s (list + search) vs ripgrep 1.41 s: 1.07× |
 
 ## Method
 - Same machine, same workspace, same set of language servers for every editor compared.
@@ -59,6 +59,48 @@ Caveats, so the numbers aren't oversold:
 - **"Window created" isn't "ready to type".** It's when Windows reports the main window; VS Code keeps loading after that. Measuring time-to-interactive needs instrumentation in both editors.
 - **VS Code was warm.** It was already running on this machine (in another instance), so its files were cached. Run 1 of each editor is the colder number (Ember 505 ms, VS Code 415 ms).
 - **Extensions disabled.** Typical VS Code setups with extensions use more; Ember with language servers and plugins will use more too. Those comparisons come later.
+
+## Editor core on large inputs (2026-12-07)
+
+Measured with `cargo run --release -p ember-bench` ([`crates/ember-bench`](crates/ember-bench)), which
+generates its inputs (the same every run) and times the work behind the UI: buffers, undo, parsing,
+highlighting, wrapping, search. **Drawing isn't included**, so these aren't keystroke-to-paint times (for those, see the
+built-in trace below).
+Raw output and the 100k-file run: [`benches/results/2026-12-07-ember-bench.md`](benches/results/2026-12-07-ember-bench.md).
+Machine: Windows 11 Pro, AMD Ryzen 7 5700X, 32 GB RAM.
+
+| Scenario | Input | Time (median) | p99 | Note |
+|---|---|---|---|---|
+| Load into buffer | 100.0 MB, 1543169 lines | 85.1 ms |  |  |
+| Keystroke (text only) | 100.0 MB, 1543169 lines | 1 µs | 8 µs | 2000 keystrokes |
+| Find in file | 100.0 MB, 1543169 lines | 95.8 ms |  | 10000 matches (capped at 10000) |
+| Soft wrap (100 columns) | 4.4 MB, 68012 lines | 28.9 ms |  | 71252 rows |
+| Load one long line | 10.0 MB | 7.6 ms |  |  |
+| Soft wrap one long line | 4.0 MB | 17.7 ms |  |  |
+| Parse Rust (full) | 1000 KB, 47572 lines | 209.9 ms |  |  |
+| Keystroke + reparse + highlight 60 lines | 1000 KB, 47572 lines | 7.2 ms | 14.2 ms | 2000 keystrokes |
+| Parse Rust (full) | 4.0 MB, 194152 lines | 500.0 ms |  | over the parse budget: shown without highlighting |
+| Keystroke + reparse + highlight 60 lines | 4.0 MB, 194152 lines | 2 µs | 6 µs | 2000 keystrokes; not reparsed after the parse gave up |
+| List project files | 5000 files, 40.4 MB | 66.5 ms |  | 5000 files |
+| Find in files (regex) | 5000 files, 40.4 MB | 60.5 ms |  | 176 matches in 172 of 5000 files searched |
+
+What the numbers changed:
+- **A file too slow to parse no longer slows typing.** A 4 MB Rust file runs over the 500 ms parse
+  budget and is shown without highlighting. Before, every keystroke tried the full parse again:
+  144 ms median and 500 ms p99 per keystroke. Now the failed size is remembered and parsing resumes only
+  once the file shrinks to half: 2 µs per keystroke.
+- **Opening a file no longer blocks the UI** for decoding and the first parse: both now run on the
+  background thread that reads the file (about 85 ms for 100 MB of text, and 170–210 ms to parse 1 MB of Rust).
+
+Against ripgrep, on 100 000 generated files (269 MB, warm cache, the same matches found):
+Ember lists the files in 144 ms and searches them in 1.36 s; `rg` takes 1.41 s (median of 5) for both. So
+**1.07×**, within the 1.5× target. One run of Ember against five of ripgrep: treat it as "about the same".
+
+Known limits these runs show:
+- Typing in a 1 MB Rust file costs 5–7 ms per keystroke in the incremental reparse and highlighting
+  (p99 7–14 ms). That is close to the 8 ms paint budget before any drawing.
+- Files over 4 MB aren't highlighted, and files over 4M chars aren't soft-wrapped.
+- Find in File stops at 10 000 matches and Find in Files at 20 000.
 
 ## Time-to-interactive and typing latency (built-in trace)
 Ember Code can measure these itself. Set `EMBER_TRACE=<file>` and it appends JSON lines to that file

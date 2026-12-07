@@ -1786,6 +1786,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "ember-bench"
+version = "0.1.0"
+dependencies = [
+ "ember-project",
+ "ember-search",
+ "ember-syntax",
+ "ember-text",
+ "ropey",
+ "tempfile",
+]
+
+[[package]]
 name = "ember-core"
 version = "0.1.0"
 
