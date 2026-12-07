@@ -4340,20 +4340,49 @@ fn helper() {}
 /// A fake provider for the API chat: checks the request like the real client,
 /// records it, then streams `pieces` or fails with `fail`.
 type ChatLog = std::sync::Arc<std::sync::Mutex<Vec<(ember_ai::Endpoint, Vec<ember_ai::Message>)>>>;
+/// Keys whose account is out of credit, for the fake provider.
+type OutOfCredit = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
 fn fake_ai(log: ChatLog, fail: std::sync::Arc<std::sync::Mutex<Option<ember_ai::Error>>>) -> crate::ai_panel::Backend {
+    fake_ai_with(log, fail, Default::default())
+}
+fn fake_ai_with(
+    log: ChatLog,
+    fail: std::sync::Arc<std::sync::Mutex<Option<ember_ai::Error>>>,
+    out_of_credit: OutOfCredit,
+) -> crate::ai_panel::Backend {
+    use crate::ai_panel::Progress;
     use std::sync::Arc;
     crate::ai_panel::Backend {
         keys: Arc::new(crate::ai_panel::MemoryKeys::default()),
-        chat: Arc::new(move |endpoint, system, messages, _cancel, on_text| {
-            ember_ai::chat_request(endpoint, system, messages)?;
-            log.lock().unwrap().push((endpoint.clone(), messages.to_vec()));
-            if let Some(e) = fail.lock().unwrap().take() {
-                return Err(e);
-            }
-            for piece in ["Hel", "lo"] {
-                on_text(piece);
-            }
-            Ok("Hello".into())
+        // The real key-switching logic over a fake provider.
+        chat: Arc::new(move |job, cancel, report| {
+            let report = std::cell::RefCell::new(report);
+            let send = |endpoint: &ember_ai::Endpoint,
+                        _: &std::sync::atomic::AtomicBool,
+                        on_text: &mut dyn FnMut(&str)|
+             -> Result<String, ember_ai::Error> {
+                ember_ai::chat_request(endpoint, job.system.as_deref(), &job.messages)?;
+                log.lock().unwrap().push((endpoint.clone(), job.messages.clone()));
+                if endpoint.api_key.as_ref().is_some_and(|k| out_of_credit.lock().unwrap().contains(k)) {
+                    return Err(ember_ai::Error::QuotaExhausted("credit balance too low".into()));
+                }
+                if let Some(e) = fail.lock().unwrap().take() {
+                    return Err(e);
+                }
+                for piece in ["Hel", "lo"] {
+                    on_text(piece);
+                }
+                Ok("Hello".into())
+            };
+            ember_ai::chat_with_keys(
+                &send,
+                &job.endpoint,
+                &job.keys,
+                job.start,
+                cancel,
+                &mut |t| (report.borrow_mut())(Progress::Text(t)),
+                &mut |to, _| (report.borrow_mut())(Progress::Switched { to }),
+            )
         }),
         models: Arc::new(|endpoint| {
             ember_ai::models_request(endpoint)?;
@@ -4434,8 +4463,75 @@ fn the_api_chat_keeps_the_key_out_of_sight_and_streams_replies(cx: &mut TestAppC
     assert_eq!(panel.read_with(cx, |p, _| p.transcript_for_test()).last().unwrap(), &(Role::User, "more".into()));
 
     // Forgetting the key asks for it again; Claude Code is one click away.
-    cx.update(|_, cx| panel.update(cx, |p, cx| p.forget_key_for_test(cx)));
+    cx.update(|_, cx| panel.update(cx, |p, cx| p.forget_key_for_test(0, cx)));
     assert!(!panel.read_with(cx, |p, _| p.state_for_test().1));
     cx.update(|window, cx| window.dispatch_action(Box::new(actions::ShowClaude), cx));
     assert!(!ws.read_with(cx, |ws, _| ws.chat_tab_api_for_test()));
+}
+
+#[gpui::test]
+fn the_api_chat_moves_to_the_next_key_only_when_an_account_is_out_of_credit(cx: &mut TestAppContext) {
+    use ember_ai::{Error, Provider, Role};
+    let log: ChatLog = Default::default();
+    let fail = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let out_of_credit: OutOfCredit = Default::default();
+    crate::ai_panel::TEST_BACKEND
+        .with(|t| *t.borrow_mut() = Some(fake_ai_with(log.clone(), fail.clone(), out_of_credit.clone())));
+    let (ws, _editor, _dir, cx) = workspace_with_file("fn main() {}\n", cx);
+    let panel = ws.read_with(cx, |ws, _| ws.ai_chat_for_test());
+    cx.update(|window, cx| window.dispatch_action(Box::new(actions::ShowAiChat), cx));
+    cx.update(|window, cx| {
+        panel.update(cx, |p, cx| p.select_for_test(Provider::Anthropic, cx));
+        panel.read(cx).focus_input(window, cx);
+    });
+
+    // Two keys: the first saved, then another added.
+    cx.simulate_input("sk-ant-first-1111");
+    cx.simulate_keystrokes("enter");
+    cx.update(|window, cx| {
+        panel.update(cx, |p, cx| p.add_key_for_test(cx));
+        panel.read(cx).focus_input(window, cx);
+    });
+    cx.simulate_input("sk-ant-second-2222");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(panel.read_with(cx, |p, _| p.keys_for_test()), (vec!["1111".into(), "2222".into()], 0, None));
+
+    // A rate limit on the first key is waited out, not switched around.
+    *fail.lock().unwrap() = Some(Error::RateLimited { message: "slow".into(), retry_after_secs: None });
+    cx.simulate_input("one");
+    cx.simulate_keystrokes("enter");
+    wait_until(cx, |cx| panel.read_with(cx, |p, _| !p.streaming_for_test()));
+    assert_eq!(panel.read_with(cx, |p, _| p.keys_for_test().1), 0, "still the first key");
+    assert_eq!(log.lock().unwrap().len(), 1, "no second attempt");
+
+    // The first account runs out of credit: the second key answers, and the chat says so.
+    out_of_credit.lock().unwrap().push("sk-ant-first-1111".into());
+    cx.simulate_input("two");
+    cx.simulate_keystrokes("enter");
+    wait_until(cx, |cx| panel.read_with(cx, |p, _| !p.streaming_for_test()));
+    let used: Vec<Option<String>> = log.lock().unwrap().iter().map(|(e, _)| e.api_key.clone()).collect();
+    assert_eq!(used[1..], [Some("sk-ant-first-1111".into()), Some("sk-ant-second-2222".into())]);
+    let (_, active, notice) = panel.read_with(cx, |p, _| p.keys_for_test());
+    assert_eq!(active, 1);
+    assert!(notice.is_some_and(|n| n.contains('1') && n.contains('2')), "the switch is announced");
+    assert_eq!(panel.read_with(cx, |p, _| p.transcript_for_test()).last().unwrap(), &(Role::Assistant, "Hello".into()));
+    assert_eq!(panel.read_with(cx, |p, _| p.error_for_test()), None);
+
+    // The used-up key isn't tried again this session.
+    cx.simulate_input("three");
+    cx.simulate_keystrokes("enter");
+    wait_until(cx, |cx| panel.read_with(cx, |p, _| !p.streaming_for_test()));
+    assert_eq!(log.lock().unwrap().last().unwrap().0.api_key.as_deref(), Some("sk-ant-second-2222"));
+
+    // When every account is out of credit, the error is shown.
+    out_of_credit.lock().unwrap().push("sk-ant-second-2222".into());
+    cx.simulate_input("four");
+    cx.simulate_keystrokes("enter");
+    wait_until(cx, |cx| panel.read_with(cx, |p, _| !p.streaming_for_test()));
+    assert!(panel.read_with(cx, |p, _| p.error_for_test()).is_some_and(|e| e.contains("credit")));
+
+    // Forgetting the first key moves the second up and keeps it in use.
+    cx.update(|_, cx| panel.update(cx, |p, cx| p.forget_key_for_test(0, cx)));
+    assert_eq!(panel.read_with(cx, |p, _| p.keys_for_test()).0, vec!["2222".to_string()]);
+    assert_eq!(panel.read_with(cx, |p, _| p.keys_for_test()).1, 0);
 }

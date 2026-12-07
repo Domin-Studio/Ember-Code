@@ -34,10 +34,20 @@ Keys are stored in your system's credential store, under Ember Code's own name:
 - macOS: the Keychain.
 - Linux: `secrets.toml` in Ember Code's settings folder, readable only by you.
 
-Keys are never written to `settings.toml`, and plugins can't read them. **Forget key** removes the key.
+Keys are never written to `settings.toml`, and plugins can't read them. The **×** next to a key (*Forget key*) removes it.
 
 Keys are only sent over `https://`. Plain `http://` is allowed only to your own computer, for Ollama.
 Redirects aren't followed, so a key is never sent to another address.
+
+## Several keys
+You can add up to five keys for the same provider, for example from different accounts. Each one shows
+as *Key n …abcd* (the last four characters). Click **Add another key** to add one and **×** to forget one.
+
+When the account behind the key in use runs out of credit, quota or its spending cap, Ember Code sends the
+same message again with the next key and tells you it switched. It only switches when the provider
+answers *out of credit* before any of the reply has arrived, so a reply is never mixed from two accounts.
+Rate limits, refused keys and outages never switch keys: wait, or fix the key, instead.
+The next message starts with the key that last worked.
 
 ## When a request fails
 | Message | What it means |

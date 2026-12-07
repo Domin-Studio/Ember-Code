@@ -4,6 +4,9 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 ### Added
+- **Several API keys** in the API chat: add up to five keys per provider. When an account runs out of
+  credit or hits its spending cap before a reply starts, the chat moves on to the next key and says so.
+  Rate limits and refused keys never switch keys.
 - **API chat** (the second tab of the right panel, or *View: Show AI Chat (API key)*): chat with Anthropic,
   OpenAI, Google Gemini, OpenRouter or a local Ollama using your own API key. Replies stream in as they are
   written, and the model list comes from the provider. Keys are kept in the system's credential store under

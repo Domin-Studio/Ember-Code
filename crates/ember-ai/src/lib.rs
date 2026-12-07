@@ -10,9 +10,11 @@
 //! which switching to another account is allowed).
 
 mod client;
+mod failover;
 mod sse;
 
 pub use client::{Client, Reply};
+pub use failover::{MAX_KEYS, chat_failover, chat_with_keys, should_switch};
 pub use sse::{SseEvent, SseParser};
 
 use serde_json::{Value, json};
