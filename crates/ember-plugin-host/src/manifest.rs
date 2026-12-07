@@ -3,10 +3,10 @@
 use serde::Deserialize;
 
 /// The newest plugin API this host implements (new plugins target it).
-pub const PLUGIN_API: &str = "0.5";
+pub const PLUGIN_API: &str = "0.6";
 /// Every API version this host can run: each version only added interfaces,
 /// so older plugins keep working.
-pub const SUPPORTED_APIS: &[&str] = &["0.1", "0.2", "0.3", "0.4", "0.5"];
+pub const SUPPORTED_APIS: &[&str] = &["0.1", "0.2", "0.3", "0.4", "0.5", "0.6"];
 
 /// Every permission a manifest may request (same list as the schema).
 const PERMISSIONS: &[&str] = &[
@@ -21,6 +21,16 @@ const PERMISSIONS: &[&str] = &[
     "ui.modal",
 ];
 const PREFIXED: &[&str] = &["fs.read:", "net:", "process:"];
+
+/// A `net:` permission's host: `api.example.com`, `*.example.com`, `localhost`, an IP address or `*`.
+fn valid_net_pattern(host: &str) -> bool {
+    let name = host.strip_prefix("*.").unwrap_or(host);
+    host == "*"
+        || (!name.is_empty()
+            && !name.starts_with(['.', '-'])
+            && !name.ends_with(['.', '-'])
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-')))
+}
 
 /// At most this many settings per plugin.
 const MAX_SETTINGS: usize = 32;
@@ -290,6 +300,13 @@ impl Manifest {
             if !known {
                 return Err(format!("unknown permission \"{p}\""));
             }
+            if let Some(host) = p.strip_prefix("net:")
+                && !valid_net_pattern(host)
+            {
+                return Err(format!(
+                    "\"{p}\": name a host, such as net:api.example.com or net:*.example.com (no scheme, port or path)"
+                ));
+            }
         }
         if let Some(entry) = &self.entry
             && (!entry.ends_with(".wasm") || entry.contains("..") || entry.starts_with(['/', '\\']))
@@ -369,7 +386,11 @@ impl Manifest {
                 "secrets" => "Store secrets in the system keychain".to_string(),
                 "terminal.run" => "Run commands in a terminal".to_string(),
                 other => match other.split_once(':') {
-                    Some(("net", host)) => format!("Connect to {host}"),
+                    Some(("net", "*")) => "Connect to any website".to_string(),
+                    Some(("net", host)) => match host.strip_prefix("*.") {
+                        Some(domain) => format!("Connect to {domain} and its subdomains"),
+                        None => format!("Connect to {host}"),
+                    },
                     Some(("process", prog)) => format!("Run the program {prog}"),
                     Some(("fs.read", path)) => format!("Read {path}"),
                     _ => other.to_string(),

@@ -1,6 +1,6 @@
 # Plugin SDK
 
-> **Status: plugin API 0.5, the `ember-plugin` tool and `.ember-plugin` packages work.** Plugins load, ask for permission, add palette commands and status-bar text, read files in the open folder and their own settings, show a Discord presence and start programs in a terminal tab. Panels, HTTP and secrets come next (see the roadmap). Plugins built for API 0.1 still load.
+> **Status: plugin API 0.6, the `ember-plugin` tool and `.ember-plugin` packages work.** Plugins load, ask for permission, add palette commands and status-bar text, read files in the open folder and their own settings, show a Discord presence, start programs in a terminal tab, make HTTPS requests to the hosts they name and keep secrets in the system's credential store. Panels come next (see the roadmap). Plugins built for API 0.1 still load.
 
 Plugins are **WebAssembly components** implementing the `ember:plugin` WIT world in [`sdk/wit/ember-plugin.wit`](sdk/wit/ember-plugin.wit) ([ADR-0002](docs/adr/0002-plugin-runtime-wasm.md)).
 
@@ -59,6 +59,46 @@ Plugins that don't export `language` keep working unchanged.
   paths that leave the folder are dropped. Used by Todo Tree.
 
 Plugins built for API 0.1–0.3 keep working; set `plugin_api = "0.4"` in `[engines]` to use these.
+
+## API 0.6: HTTP and secrets
+Both are in `integrations`; set `plugin_api = "0.6"` in `[engines]` to use them.
+
+**`fetch(http-request) -> result<http-response, string>`** makes an HTTP request on the plugin's behalf.
+The plugin itself still has no sockets.
+- It needs a `net:` permission for the URL's host:
+  - `net:api.example.com` for that host;
+  - `net:*.example.com` for its subdomains (not `example.com` itself);
+  - `net:*` for any host. The user is shown "Connect to any website".
+
+  The manifest is refused if a `net:` permission has a scheme, port or path.
+- Only `https://` URLs are allowed, plus `http://` for `localhost` and `127.0.0.1`. Certificates are checked by the operating system.
+- Methods: `GET`, `POST`, `PUT`, `PATCH`, `DELETE` and `HEAD`.
+- Redirects aren't followed: the 3xx response comes back, so the plugin decides whether its permissions cover the new host.
+- An HTTP error status is a response, not an error.
+- Limits: 20 s per request, 8 MB per response, 20 requests per call into the plugin.
+- Every request is written to the log with its host, status, size and time. Refused requests are logged too.
+
+```rust
+let r = integrations::fetch(&integrations::HttpRequest {
+    method: "GET".into(),
+    url: "https://api.example.com/v1/status".into(),
+    headers: vec![("Accept".into(), "application/json".into())],
+    body: None,
+})?;
+```
+
+**Secrets** (permission `secrets`) are kept per plugin, so one plugin can't read another's:
+
+| Function | Does |
+|---|---|
+| `secret-get(key) -> result<option<string>, string>` | reads a secret |
+| `secret-set(key, value) -> result<_, string>` | stores it (at most 2048 bytes) |
+| `secret-delete(key) -> result<_, string>` | removes it |
+
+Keys are 1–64 letters, digits, `.`, `_` or `-`. Secrets are stored:
+- on Windows, in the Credential Manager (as `<key>.ember-code.plugin.<plugin id>`);
+- on macOS, in the login Keychain (service `ember-code.plugin.<plugin id>`);
+- on Linux, in `~/.config/ember-code/plugin-secrets.toml`, readable only by you. It isn't encrypted: no keyring daemon is assumed.
 
 ## Snippets (API 0.5)
 A plugin can bring snippets, with no code, as JSON files in VS Code's snippet format:

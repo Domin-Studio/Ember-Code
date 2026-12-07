@@ -9,6 +9,7 @@
 
 mod manifest;
 pub mod package;
+pub mod secrets;
 
 pub use manifest::{
     Engines, FormatterSpec, IconThemeSpec, LanguageServerSpec, Manifest, PLUGIN_API, SUPPORTED_APIS, SettingKind,
@@ -16,8 +17,10 @@ pub use manifest::{
 };
 
 use anyhow::{Context as _, Result, anyhow};
+use secrets::SecretStore;
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 use wasmtime::component::{Component as WasmComponent, HasSelf, Linker};
 use wasmtime::{Config, Engine, Store, StoreLimits, StoreLimitsBuilder};
 
@@ -84,15 +87,72 @@ pub struct Found {
 
 /// At most this many items in one `show-locations` list.
 const MAX_LOCATIONS: usize = 5000;
+/// `fetch` limits: requests per call, response size, time.
+const FETCHES_PER_CALL: u32 = 20;
+const MAX_RESPONSE: u64 = 8 << 20;
+const FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// Whether a granted `net:` permission covers `host`: `net:api.example.com`
+/// (that host), `net:*.example.com` (its subdomains) or `net:*` (any).
+pub fn net_allowed<'a>(granted: impl IntoIterator<Item = &'a String>, host: &str) -> bool {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    granted.into_iter().filter_map(|p| p.strip_prefix("net:")).any(|pattern| {
+        let pattern = pattern.to_ascii_lowercase();
+        match pattern.strip_prefix("*.") {
+            _ if pattern == "*" => true,
+            Some(domain) => host.ends_with(&format!(".{domain}")),
+            None => host == pattern,
+        }
+    })
+}
+
+fn is_loopback(host: &str) -> bool {
+    matches!(host, "localhost" | "127.0.0.1" | "[::1]" | "::1")
+}
+
+/// The HTTP client plugins' requests go through.
+fn http_agent() -> &'static ureq::Agent {
+    static AGENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
+    AGENT.get_or_init(|| {
+        // `ring`, as in the updater (see ember-updater's http.rs).
+        #[allow(deprecated)]
+        let provider = rustls::crypto::ring::default_provider();
+        let tls = ureq::tls::TlsConfig::builder()
+            .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+            .unversioned_rustls_crypto_provider(Arc::new(provider))
+            .build();
+        ureq::Agent::config_builder()
+            .tls_config(tls)
+            .http_status_as_error(false)
+            .max_redirects(0)
+            .user_agent("Ember-Code-plugin")
+            .timeout_global(Some(FETCH_TIMEOUT))
+            .build()
+            .into()
+    })
+}
+
+/// The open folder as a plugin sees it, shared with the app so it can be
+/// changed while the plugin is running (a call may take a while in `fetch`).
+pub type WorkspaceHandle = Arc<std::sync::RwLock<Option<PathBuf>>>;
+
+impl State {
+    fn workspace(&self) -> Option<PathBuf> {
+        self.workspace.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
 
 pub struct State {
     plugin_id: String,
     granted: HashSet<String>,
+    secrets: Arc<dyn SecretStore>,
+    /// `fetch` calls in the current call into the plugin.
+    fetches: u32,
     /// This plugin's own settings (`[plugins."<id>"]`), as text.
     config: BTreeMap<String, String>,
     /// The Discord application last used, so `discord-clear` knows it.
     discord_client: Option<String>,
-    workspace: Option<PathBuf>,
+    workspace: WorkspaceHandle,
     active_file: Option<String>,
     effects: Vec<Effect>,
     notices: u32,
@@ -150,7 +210,7 @@ impl ember::plugin::host::Host for State {
         if !self.allowed("workspace.read", "read-file") {
             return Err("permission \"workspace.read\" not granted".into());
         }
-        let root = self.workspace.clone().ok_or("no folder is open")?;
+        let root = self.workspace().ok_or("no folder is open")?;
         let full = confine(&root, &path)?;
         let meta = std::fs::metadata(&full).map_err(|e| e.to_string())?;
         if meta.len() > MAX_READ {
@@ -205,7 +265,7 @@ impl ember::plugin::integrations::Host for State {
         if !self.allowed("workspace.read", "workspace-name") {
             return None;
         }
-        self.workspace.as_ref()?.file_name().map(|n| n.to_string_lossy().into_owned())
+        self.workspace()?.file_name().map(|n| n.to_string_lossy().into_owned())
     }
 
     fn platform(&mut self) -> String {
@@ -231,11 +291,95 @@ impl ember::plugin::integrations::Host for State {
         self.effects.push(Effect::ShowLocations { title: title.chars().take(80).collect(), items });
     }
 
+    fn fetch(
+        &mut self,
+        request: ember::plugin::integrations::HttpRequest,
+    ) -> Result<ember::plugin::integrations::HttpResponse, String> {
+        use ureq::http;
+        let uri: http::Uri = request.url.parse().map_err(|_| format!("not a URL: {}", request.url))?;
+        let host = uri.host().unwrap_or_default().to_string();
+        match uri.scheme_str() {
+            Some("https") => {}
+            Some("http") if is_loopback(&host) => {}
+            _ => return Err("only https:// URLs (http:// just for localhost)".into()),
+        }
+        if !net_allowed(&self.granted, &host) {
+            self.effects.push(Effect::Log(format!("refused fetch: permission \"net:{host}\" not granted")));
+            return Err(format!("permission \"net:{host}\" not granted"));
+        }
+        if self.fetches >= FETCHES_PER_CALL {
+            return Err(format!("at most {FETCHES_PER_CALL} requests at a time"));
+        }
+        self.fetches += 1;
+        let method = request.method.to_ascii_uppercase();
+        if !matches!(method.as_str(), "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD") {
+            return Err(format!("unsupported method {method}"));
+        }
+        let mut builder = http::Request::builder().method(method.as_str()).uri(uri);
+        for (k, v) in &request.headers {
+            builder = builder.header(k, v);
+        }
+        let req = builder.body(request.body.unwrap_or_default()).map_err(|e| e.to_string())?;
+        let started = std::time::Instant::now();
+        let result = http_agent().run(req);
+        let mut resp = match result {
+            Ok(r) => r,
+            Err(e) => {
+                self.effects.push(Effect::Log(format!("fetch {method} {host}: {e}")));
+                return Err(e.to_string());
+            }
+        };
+        let status = resp.status().as_u16();
+        let headers = resp
+            .headers()
+            .iter()
+            .filter_map(|(k, v)| Some((k.as_str().to_string(), v.to_str().ok()?.to_string())))
+            .collect();
+        let body = if method == "HEAD" {
+            Vec::new()
+        } else {
+            resp.body_mut().with_config().limit(MAX_RESPONSE).read_to_vec().map_err(|e| e.to_string())?
+        };
+        self.effects.push(Effect::Log(format!(
+            "fetch {method} {host} → {status} ({} bytes, {} ms)",
+            body.len(),
+            started.elapsed().as_millis()
+        )));
+        Ok(ember::plugin::integrations::HttpResponse { status, headers, body })
+    }
+
+    fn secret_get(&mut self, key: String) -> Result<Option<String>, String> {
+        if !self.allowed("secrets", "secret-get") {
+            return Err("permission \"secrets\" not granted".into());
+        }
+        secrets::check_key(&key)?;
+        self.secrets.get(&self.plugin_id, &key)
+    }
+
+    fn secret_set(&mut self, key: String, value: String) -> Result<(), String> {
+        if !self.allowed("secrets", "secret-set") {
+            return Err("permission \"secrets\" not granted".into());
+        }
+        secrets::check_key(&key)?;
+        if value.len() > secrets::MAX_SECRET {
+            return Err(format!("a secret is at most {} bytes", secrets::MAX_SECRET));
+        }
+        self.secrets.set(&self.plugin_id, &key, &value)
+    }
+
+    fn secret_delete(&mut self, key: String) -> Result<(), String> {
+        if !self.allowed("secrets", "secret-delete") {
+            return Err("permission \"secrets\" not granted".into());
+        }
+        secrets::check_key(&key)?;
+        self.secrets.delete(&self.plugin_id, &key)
+    }
+
     fn find_files(&mut self, pattern: String, limit: u32) -> Vec<String> {
         if !self.allowed("workspace.read", "find-files") {
             return Vec::new();
         }
-        let Some(root) = self.workspace.clone() else { return Vec::new() };
+        let Some(root) = self.workspace() else { return Vec::new() };
         find_files(&root, &pattern, limit.min(MAX_FIND) as usize)
     }
 }
@@ -287,6 +431,7 @@ pub fn componentize(wasm: &[u8]) -> Result<Vec<u8>> {
 pub struct Host {
     engine: Engine,
     linker: Linker<State>,
+    secrets: Arc<dyn SecretStore>,
 }
 
 impl Host {
@@ -296,7 +441,13 @@ impl Host {
         let engine = Engine::new(&config)?;
         let mut linker = Linker::new(&engine);
         Extension::add_to_linker::<State, HasSelf<State>>(&mut linker, |s| s)?;
-        Ok(Host { engine, linker })
+        // Until the app chooses a store, secrets last only as long as the process.
+        Ok(Host { engine, linker, secrets: Arc::new(secrets::MemorySecrets::default()) })
+    }
+
+    /// Where plugins' secrets go (for plugins loaded after this call).
+    pub fn set_secrets(&mut self, store: Arc<dyn SecretStore>) {
+        self.secrets = store;
     }
 
     /// Checks that `wasm` is a plugin for this API version (it must export
@@ -326,9 +477,11 @@ impl Host {
         let state = State {
             plugin_id: manifest.id.clone(),
             granted,
+            secrets: self.secrets.clone(),
+            fetches: 0,
             config,
             discord_client: None,
-            workspace,
+            workspace: Arc::new(std::sync::RwLock::new(workspace)),
             active_file: None,
             effects: Vec::new(),
             notices: 0,
@@ -407,6 +560,7 @@ impl Plugin {
     ) -> Result<(R, Vec<Effect>)> {
         self.store.set_fuel(FUEL_PER_CALL)?;
         self.store.data_mut().notices = 0;
+        self.store.data_mut().fetches = 0;
         let result = f(&self.bindings, &mut self.store);
         let effects = std::mem::take(&mut self.store.data_mut().effects);
         for e in &effects {
@@ -455,7 +609,12 @@ impl Plugin {
     }
 
     pub fn set_workspace(&mut self, root: Option<PathBuf>) {
-        self.store.data_mut().workspace = root;
+        *self.store.data().workspace.write().unwrap_or_else(|e| e.into_inner()) = root;
+    }
+
+    /// The plugin's open folder, to change without waiting for a running call.
+    pub fn workspace_handle(&self) -> WorkspaceHandle {
+        self.store.data().workspace.clone()
     }
 }
 
