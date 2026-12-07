@@ -146,6 +146,7 @@
 "palette.no_match" = "没有匹配的结果"
 "palette.automatic" = "自动（系统语言）"
 
+"terminal.split" = "拆分终端"
 "terminal.no_shell" = "此系统上找不到 shell。"
 "terminal.couldnt_start" = "无法启动 {name}：{error}"
 "terminal.exited" = "程序已结束。按 Enter 关闭。"

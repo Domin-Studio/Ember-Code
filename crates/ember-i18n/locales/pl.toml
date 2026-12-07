@@ -146,6 +146,7 @@
 "palette.no_match" = "Brak pasujących wyników"
 "palette.automatic" = "Automatycznie (język systemu)"
 
+"terminal.split" = "Podziel terminal"
 "terminal.no_shell" = "Nie znaleziono powłoki w tym systemie."
 "terminal.couldnt_start" = "Nie można uruchomić {name}: {error}"
 "terminal.exited" = "Program zakończył działanie. Naciśnij Enter, aby zamknąć."

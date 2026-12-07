@@ -351,6 +351,11 @@ impl FindBar {
     }
 
     #[cfg(test)]
+    pub(crate) fn terminal_for_test(&self) -> Option<gpui::EntityId> {
+        self.terminal.as_ref().map(|t| t.entity_id())
+    }
+
+    #[cfg(test)]
     pub(crate) fn status_for_test(&self, cx: &App) -> String {
         self.status(cx).0
     }
