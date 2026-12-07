@@ -4,6 +4,12 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 ### Added
+- **Embedded languages are highlighted**: `<script>` and `<style>` in HTML, the HTML around PHP code, Markdown code blocks
+  in their tagged language (` ```rust `, ` ```js `, ` ```sql ` …), and Markdown's emphasis, links and code spans. Also
+  covered: JavaScript tagged templates (``css`…` `` and ``html`…` ``) and shell in Dockerfile `RUN` lines. Embedded code
+  reparses incrementally as you type. It is skipped in files over 1 MB.
+- **Kotlin, PowerShell and Dockerfile highlighting**. `Containerfile`, `Dockerfile.*` and `*.dockerfile` are recognised
+  as Dockerfiles.
 - **Mouse reporting in the terminal**: programs that ask for the mouse (vim, htop, less, tmux, Midnight Commander…)
   get clicks, drags, motion and the wheel, in the classic, UTF-8 and SGR encodings xterm uses. Hold Shift to
   select text instead.

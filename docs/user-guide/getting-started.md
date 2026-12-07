@@ -23,7 +23,7 @@ Multiple cursors are built in: `Ctrl+D` selects the next occurrence, `Ctrl+Alt+U
 
 Files are saved atomically (a crash mid-save can't truncate the original) and keep their line endings (LF or CRLF). If a file changes on disk while it's open, Ember Code reloads it, unless you have unsaved changes, in which case it warns you.
 
-Syntax highlighting (tree-sitter) covers Rust, Python, JavaScript/JSX, TypeScript/TSX, JSON, TOML, C, C++, C#, Java, Go, Shell, HTML, CSS and YAML. Other files open as plain text.
+Syntax highlighting (tree-sitter) covers Rust, Python, JavaScript/JSX, TypeScript/TSX, JSON, TOML, C, C++, C#, Java, Go, Shell, HTML (and EJS), CSS, YAML, Markdown, PHP, Lua, Ruby, SQL, XML, Swift, Kotlin, PowerShell and Dockerfile. Embedded languages are highlighted too: `<script>` and `<style>` in HTML, the HTML around PHP, code blocks in Markdown (by their language tag, such as ` ```rust `), plus Markdown's emphasis, links and code spans. Other files open as plain text.
 
 `Ctrl+F` finds and `Ctrl+H` replaces in the current file; `Ctrl+Shift+F` searches every file in the folder (regex, match case and whole word supported).
 
