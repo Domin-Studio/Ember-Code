@@ -688,6 +688,7 @@ impl Explorer {
                 .flex()
                 .items_center()
                 .gap_1()
+                .w_full()
                 .h(px(26.))
                 .pl(px(22. + depth as f32 * 14.))
                 .pr_2()
@@ -734,6 +735,8 @@ impl Explorer {
             .flex()
             .items_center()
             .gap_1()
+            // Highlights span the whole row, side to side.
+            .w_full()
             .h(px(if renaming { 26. } else { 22. }))
             .pl(px(8. + row.depth as f32 * 14.))
             .pr_2()

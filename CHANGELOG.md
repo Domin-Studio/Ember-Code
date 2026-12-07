@@ -3,6 +3,8 @@
 All notable changes are documented here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [SemVer](https://semver.org/).
 
 ## [Unreleased]
+### Fixed
+- Explorer rows highlight from side to side on hover and selection, not just behind the icon and name.
 ### Added
 - Split editors: **View: Split Editor Right** (`Ctrl+\`) opens the active file in a new group beside
   it. Views of one file share its text, undo history and saved state; each keeps its own cursor and
