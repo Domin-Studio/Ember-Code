@@ -49,6 +49,15 @@ pub enum Severity {
     Info,
 }
 
+/// A range the language server classified (semantic tokens), with the
+/// highlight name it is drawn with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SemanticSpan {
+    /// Char range in the buffer.
+    pub range: Range<usize>,
+    pub name: &'static str,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DiagnosticMark {
     /// Char range in the buffer.
@@ -141,6 +150,37 @@ impl Editor {
         marks.sort_by_key(|m| (m.range.start, m.severity));
         self.diagnostics = marks;
         cx.notify();
+    }
+
+    /// Replaces the semantic highlighting (computed for the current text).
+    pub fn set_semantic_spans(&mut self, mut spans: Vec<SemanticSpan>, cx: &mut Context<Self>) {
+        spans.sort_by_key(|s| s.range.start);
+        if !spans.is_empty() {
+            // They follow edits (see `map_semantic_spans`) until new ones arrive.
+            self.state.buffer.set_track_changes(true);
+        }
+        if spans != self.semantic {
+            self.semantic = spans;
+            cx.notify();
+        }
+    }
+
+    /// Moves the spans with the text around them; text typed at either
+    /// end stays outside a span, text typed inside widens it.
+    pub(super) fn map_semantic_spans(&mut self, changes: &[ember_text::Transaction]) {
+        for tx in changes {
+            for s in &mut self.semantic {
+                let start = tx.map_pos(s.range.start, ember_text::Assoc::After);
+                let end = tx.map_pos(s.range.end, ember_text::Assoc::Before).max(start);
+                s.range = start..end;
+            }
+        }
+        self.semantic.retain(|s| !s.range.is_empty());
+    }
+
+    #[cfg(test)]
+    pub(crate) fn semantic_spans_for_test(&self) -> &[SemanticSpan] {
+        &self.semantic
     }
 
     #[cfg(test)]

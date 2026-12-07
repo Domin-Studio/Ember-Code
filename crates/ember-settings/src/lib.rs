@@ -38,6 +38,9 @@ pub struct EditorSettings {
     pub bracket_colors: bool,
     /// Show each line's most severe problem after the end of the line.
     pub inline_diagnostics: bool,
+    /// Colour code by what the language server knows (a parameter, a
+    /// constant, a macro…) on top of the grammar's highlighting.
+    pub semantic_highlighting: bool,
 }
 
 impl Default for EditorSettings {
@@ -59,6 +62,7 @@ impl Default for EditorSettings {
             format_on_save: false,
             bracket_colors: true,
             inline_diagnostics: true,
+            semantic_highlighting: true,
         }
     }
 }

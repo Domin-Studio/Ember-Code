@@ -56,6 +56,7 @@ minimap = true             # code overview beside the scrollbar (View: Toggle Mi
 format_on_save = false     # format with a plugin's formatter (e.g. Prettier) or the language server before saving
 bracket_colors = true      # colour (), [] and {} by nesting depth (files with a grammar)
 inline_diagnostics = true  # each line's worst error/warning after its end, with a tinted line (like Error Lens)
+semantic_highlighting = true  # colours from the language server (parameters, constants, macros…) over the grammar's
 inline_blame = true        # author, date and commit of the cursor's line, after its end (Git)
 word_wrap = false          # soft-wrap long lines at the window edge (Alt+Z); files over 4 MB never wrap
 

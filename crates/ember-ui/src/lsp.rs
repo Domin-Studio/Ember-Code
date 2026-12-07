@@ -3,7 +3,8 @@
 //! editors and answers the editor's hover / definition / completion / format
 //! requests.
 
-use crate::editor::{CompletionEntry, DiagnosticMark, Editor, EditorEvent, Severity, strip_snippet};
+use crate::editor::{CompletionEntry, DiagnosticMark, Editor, EditorEvent, SemanticSpan, Severity, strip_snippet};
+use crate::theme::ActiveTheme;
 use ember_i18n::{t, tf};
 use ember_lsp::lsp_types::{self as lsp, notification as notif, request as req};
 use ember_lsp::{Client, Encoding, ServerConfig, ServerNotification, char_to_position, path_to_uri, position_to_char};
@@ -67,6 +68,83 @@ pub fn flatten_symbols(response: lsp::DocumentSymbolResponse) -> Vec<Symbol> {
                 let depth = usize::from(s.container_name.as_deref().is_some_and(|c| !c.is_empty()));
                 out.push(Symbol { name: s.name, kind: symbol_kind(s.kind), depth, range: s.location.range });
             }
+        }
+    }
+    out
+}
+
+/// The LSP error for a request whose answer went stale while it was worked on.
+const CONTENT_MODIFIED: i64 = -32801;
+/// How often, and how long apart, semantic tokens are asked for again after that.
+const TOKEN_RETRIES: u32 = 5;
+const TOKEN_RETRY_DELAY: Duration = Duration::from_millis(500);
+/// The most semantic tokens used for one document.
+const MAX_SEMANTIC_TOKENS: usize = 200_000;
+
+/// The theme highlight name for a semantic token type and its modifiers;
+/// None leaves the grammar's colour (punctuation, brackets, unknown types).
+pub fn semantic_highlight_name(token_type: &str, modifiers: &[&str]) -> Option<&'static str> {
+    let constant = modifiers.iter().any(|m| matches!(*m, "readonly" | "constant"));
+    Some(match token_type {
+        "namespace" | "toolModule" | "crateRoot" => "namespace",
+        "type" | "class" | "enum" | "interface" | "struct" | "typeParameter" | "typeAlias" | "union"
+        | "builtinType" | "selfTypeKeyword" => "type",
+        "parameter" if constant => "constant",
+        "parameter" => "variable.parameter",
+        "variable" if constant => "constant",
+        "variable" => "variable",
+        "property" | "event" => "property",
+        // rust-analyzer: `const` items and statics.
+        "enumMember" | "boolean" | "constParameter" | "const" => "constant",
+        "static" => "variable",
+        "function" => "function",
+        "method" => "function.method",
+        "macro" | "procMacro" => "function.macro",
+        "keyword" | "modifier" | "selfKeyword" => "keyword",
+        "comment" => "comment",
+        "string" | "character" => "string",
+        "number" => "number",
+        "regexp" => "string.regexp",
+        "operator" => "operator",
+        "decorator" | "attribute" | "builtinAttribute" | "derive" | "deriveHelper" => "attribute",
+        "lifetime" | "label" => "label",
+        "escapeSequence" | "formatSpecifier" => "escape",
+        _ => return None,
+    })
+}
+
+/// Turns the server's relative token list into highlighted char ranges of `rope`.
+pub fn decode_semantic_tokens(
+    data: &[lsp::SemanticToken],
+    legend: &lsp::SemanticTokensLegend,
+    rope: &ropey::Rope,
+    encoding: Encoding,
+) -> Vec<SemanticSpan> {
+    let mut out = Vec::new();
+    let (mut line, mut start) = (0u32, 0u32);
+    for t in data.iter().take(MAX_SEMANTIC_TOKENS) {
+        if t.delta_line > 0 {
+            line += t.delta_line;
+            start = t.delta_start;
+        } else {
+            start += t.delta_start;
+        }
+        let Some(ty) = legend.token_types.get(t.token_type as usize) else { continue };
+        let modifiers: Vec<&str> = legend
+            .token_modifiers
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i < 32 && t.token_modifiers_bitset & (1 << i) != 0)
+            .map(|(_, m)| m.as_str())
+            .collect();
+        let Some(name) = semantic_highlight_name(ty.as_str(), &modifiers) else { continue };
+        if line as usize >= rope.len_lines() {
+            break;
+        }
+        let a = position_to_char(rope, lsp::Position::new(line, start), encoding);
+        let b = position_to_char(rope, lsp::Position::new(line, start + t.length), encoding);
+        if a < b {
+            out.push(SemanticSpan { range: a..b, name });
         }
     }
     out
@@ -184,6 +262,8 @@ pub struct LspStore {
     code_actions: Option<Vec<(String, Encoding, lsp::CodeActionOrCommand)>>,
     /// Documents (and servers) that changed since their diagnostics were last pulled.
     needs_pull: std::collections::HashSet<(PathBuf, String)>,
+    /// Documents whose semantic highlighting is out of date (asked for after syncing).
+    needs_tokens: std::collections::HashSet<PathBuf>,
     /// Plugins that answer hover and go-to-definition too.
     plugins: Option<gpui::WeakEntity<crate::plugins::PluginStore>>,
 }
@@ -238,6 +318,7 @@ impl LspStore {
             sync_task: None,
             code_actions: None,
             needs_pull: Default::default(),
+            needs_tokens: Default::default(),
             plugins: None,
         }
     }
@@ -576,6 +657,68 @@ impl LspStore {
             text_document: lsp::TextDocumentItem { uri: path_to_uri(path), language_id, version: 1, text },
         });
         self.pull_diagnostics(path, server, cx);
+        self.semantic_tokens(path, 0, cx);
+    }
+
+    /// Asks the document's first server that classifies tokens for the whole
+    /// document's, and shows them if the text hasn't changed since. A server
+    /// still loading the project ("content modified") is asked again shortly.
+    fn semantic_tokens(&mut self, path: &Path, attempt: u32, cx: &mut Context<Self>) {
+        if !cx.settings().editor.semantic_highlighting {
+            return;
+        }
+        let Some(doc) = self.docs.get(path) else { return };
+        let Some(editor) = doc.editor() else { return };
+        let found = doc.links.iter().filter_map(|l| self.client(&l.server)).find_map(|c| {
+            let options = match c.capabilities.semantic_tokens_provider.as_ref()? {
+                lsp::SemanticTokensServerCapabilities::SemanticTokensOptions(o) => o,
+                lsp::SemanticTokensServerCapabilities::SemanticTokensRegistrationOptions(r) => {
+                    &r.semantic_tokens_options
+                }
+            };
+            let full = matches!(
+                options.full,
+                Some(lsp::SemanticTokensFullOptions::Bool(true) | lsp::SemanticTokensFullOptions::Delta { .. })
+            );
+            full.then(|| (c.clone(), options.legend.clone()))
+        });
+        let Some((client, legend)) = found else { return };
+        let views = doc.views();
+        let (version, rope) = editor.read_with(cx, |e, _| (e.state.buffer.version(), e.state.buffer.rope().clone()));
+        let encoding = client.encoding;
+        let request = client.request::<req::SemanticTokensFullRequest>(lsp::SemanticTokensParams {
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+            text_document: lsp::TextDocumentIdentifier { uri: path_to_uri(path) },
+        });
+        let path = path.to_path_buf();
+        cx.spawn(async move |this, cx| {
+            let data = match request.await {
+                Ok(Some(lsp::SemanticTokensResult::Tokens(t))) => t.data,
+                Ok(Some(lsp::SemanticTokensResult::Partial(p))) => p.data,
+                Ok(None) => return,
+                Err(ember_lsp::ClientError::Rpc { code: CONTENT_MODIFIED, .. }) if attempt < TOKEN_RETRIES => {
+                    cx.background_executor().timer(TOKEN_RETRY_DELAY).await;
+                    this.update(cx, |this, cx| this.semantic_tokens(&path, attempt + 1, cx)).ok();
+                    return;
+                }
+                Err(_) => return,
+            };
+            let spans = cx
+                .background_executor()
+                .spawn(async move { decode_semantic_tokens(&data, &legend, &rope, encoding) })
+                .await;
+            for view in views {
+                view.update(cx, |e, cx| {
+                    // Positions are for the text the request was made for.
+                    if e.state.buffer.version() == version {
+                        e.set_semantic_spans(spans.clone(), cx);
+                    }
+                })
+                .ok();
+            }
+        })
+        .detach();
     }
 
     /// Asks a server that uses pull diagnostics (LSP 3.17) for a document's problems.
@@ -637,6 +780,7 @@ impl LspStore {
             };
             link.synced_text = Some(rope.clone());
             link.lsp_version += 1;
+            self.needs_tokens.insert(path.to_path_buf());
             if client.capabilities.diagnostic_provider.is_some() {
                 self.needs_pull.insert((path.to_path_buf(), link.server.clone()));
             }
@@ -673,6 +817,9 @@ impl LspStore {
                 }
                 for (path, server) in std::mem::take(&mut this.needs_pull) {
                     this.pull_diagnostics(&path, &server, cx);
+                }
+                for path in std::mem::take(&mut this.needs_tokens) {
+                    this.semantic_tokens(&path, 0, cx);
                 }
             })
             .ok();
@@ -1206,6 +1353,18 @@ impl LspStore {
                     }
                     cx.notify();
                 }
+                // The server's classification changed (the project loaded): ask again.
+                "workspace/semanticTokens/refresh" => {
+                    let paths: Vec<PathBuf> = self
+                        .docs
+                        .iter()
+                        .filter(|(_, d)| d.links.iter().any(|l| l.server == server))
+                        .map(|(p, _)| p.clone())
+                        .collect();
+                    for p in paths {
+                        self.semantic_tokens(&p, 0, cx);
+                    }
+                }
                 // The server's problems changed (settings, other files): ask again.
                 "workspace/diagnostic/refresh" => {
                     let paths: Vec<PathBuf> = self
@@ -1501,6 +1660,52 @@ fn completion_entry(item: lsp::CompletionItem) -> CompletionEntry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn semantic_token_types_map_to_theme_names() {
+        assert_eq!(semantic_highlight_name("variable", &["readonly"]), Some("constant"));
+        assert_eq!(semantic_highlight_name("parameter", &[]), Some("variable.parameter"));
+        assert_eq!(semantic_highlight_name("const", &["declaration"]), Some("constant"));
+        assert_eq!(semantic_highlight_name("builtinType", &[]), Some("type"));
+        assert_eq!(semantic_highlight_name("macro", &[]), Some("function.macro"));
+        // Punctuation and anything unknown keep the grammar's colour.
+        assert_eq!(semantic_highlight_name("punctuation", &[]), None);
+        assert_eq!(semantic_highlight_name("unresolvedReference", &[]), None);
+    }
+
+    #[test]
+    fn semantic_tokens_decode_relative_utf16_positions() {
+        let legend = lsp::SemanticTokensLegend {
+            token_types: ["variable", "punctuation", "string", "method"].map(lsp::SemanticTokenType::new).to_vec(),
+            token_modifiers: ["declaration", "readonly"].map(lsp::SemanticTokenModifier::new).to_vec(),
+        };
+        let tok = |delta_line, delta_start, length, token_type, token_modifiers_bitset| lsp::SemanticToken {
+            delta_line,
+            delta_start,
+            length,
+            token_type,
+            token_modifiers_bitset,
+        };
+        // "😀" is two UTF-16 units but one char.
+        let rope = ropey::Rope::from_str(
+            "let 😀 = a;
+  \"x\".len()
+",
+        );
+        let data = [
+            tok(0, 7, 1, 0, 0b10), // `a`, readonly
+            tok(0, 1, 1, 1, 0),    // `;` punctuation: left to the grammar
+            tok(1, 2, 3, 2, 0),    // `"x"`
+            tok(0, 4, 3, 3, 0),    // `len`
+            tok(0, 0, 1, 9, 0),    // a type outside the legend
+            tok(5, 0, 1, 0, 0),    // past the end of the text
+        ];
+        let spans: Vec<_> = decode_semantic_tokens(&data, &legend, &rope, Encoding::Utf16)
+            .into_iter()
+            .map(|s| (s.range, s.name))
+            .collect();
+        assert_eq!(spans, [(6..7, "constant"), (13..16, "string"), (17..20, "function.method")]);
+    }
 
     #[test]
     #[allow(deprecated)] // SymbolInformation::deprecated is required by the type

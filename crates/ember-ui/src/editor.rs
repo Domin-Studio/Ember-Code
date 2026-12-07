@@ -22,7 +22,7 @@ mod lsp;
 pub mod snippet;
 pub use lsp::{
     CompletionAccept, CompletionDismiss, CompletionEntry, CompletionNext, CompletionPrev, DiagnosticMark,
-    FindReferences, FormatDocument, GoToDefinition, QuickFix, RenameSymbol, Severity, SignatureDismiss,
+    FindReferences, FormatDocument, GoToDefinition, QuickFix, RenameSymbol, SemanticSpan, Severity, SignatureDismiss,
     TriggerCompletion, TriggerParameterHints, strip_snippet,
 };
 
@@ -104,6 +104,8 @@ pub struct Editor {
     diff_base: Option<std::sync::Arc<String>>,
     hunks: Option<(u64, Vec<ember_git::Hunk>)>,
     diagnostics: Vec<DiagnosticMark>,
+    /// Highlighting from the language server, sorted by position.
+    semantic: Vec<SemanticSpan>,
     hover: Option<lsp::Hover>,
     hover_pos: Option<usize>,
     hover_task: Option<Task<()>>,
@@ -375,6 +377,35 @@ struct RowSource {
     indent: Pixels,
 }
 
+/// `base` with `top` laid over it: both sorted and non-overlapping; where
+/// they overlap, `top` wins and `base` spans are cut around it.
+fn overlay_spans(base: Vec<ember_syntax::Span>, top: &[ember_syntax::Span]) -> Vec<ember_syntax::Span> {
+    if top.is_empty() {
+        return base;
+    }
+    let mut out: Vec<ember_syntax::Span> = Vec::with_capacity(base.len() + top.len());
+    // The first top span that may still overlap a base span (both are sorted).
+    let mut first = 0;
+    for b in base {
+        while first < top.len() && top[first].range.end <= b.range.start {
+            first += 1;
+        }
+        let mut cur = b.range.start;
+        for t in top[first..].iter().take_while(|t| t.range.start < b.range.end) {
+            if t.range.start > cur {
+                out.push(ember_syntax::Span { range: cur..t.range.start, name: b.name });
+            }
+            cur = cur.max(t.range.end);
+        }
+        if cur < b.range.end {
+            out.push(ember_syntax::Span { range: cur..b.range.end, name: b.name });
+        }
+    }
+    out.extend(top.iter().cloned());
+    out.sort_by_key(|s| s.range.start);
+    out
+}
+
 /// Text runs for the display bytes `start..end` of a line.
 fn slice_runs(runs: &[TextRun], start: usize, end: usize) -> Vec<TextRun> {
     let mut out = Vec::new();
@@ -444,6 +475,7 @@ impl Editor {
             diff_base: None,
             hunks: None,
             diagnostics: Vec::new(),
+            semantic: Vec::new(),
             hover: None,
             hover_pos: None,
             hover_task: None,
@@ -640,6 +672,7 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         self.state.apply_remote(changes, source);
+        self.map_semantic_spans(changes);
         self.state.buffer.set_line_ending(line_ending);
         // The source view reports the edit (language servers, plugins); this one only shows it.
         self.state.buffer.take_changes();
@@ -799,6 +832,7 @@ impl Editor {
 
     fn emit_if_edited(&mut self, cx: &mut Context<Self>) {
         let changes = self.state.buffer.take_changes();
+        self.map_semantic_spans(&changes);
         if let Some(session) = &mut self.snippet {
             for tx in &changes {
                 session.map(|pos, after| {
@@ -1854,7 +1888,22 @@ impl Element for EditorElement {
                 _ => Vec::new(),
             };
             let mut bracket_ix = 0;
-            let spans = ed.syntax.as_ref().map(|s| s.highlights(rope, view_bytes)).unwrap_or_default();
+            let mut spans = ed.syntax.as_ref().map(|s| s.highlights(rope, view_bytes.clone())).unwrap_or_default();
+            if es.semantic_highlighting && !ed.semantic.is_empty() {
+                // The server's classification wins over the grammar's where it has one.
+                let (first_char, end_char) = (rope.byte_to_char(view_bytes.start), rope.byte_to_char(view_bytes.end));
+                let from = ed.semantic.partition_point(|s| s.range.end <= first_char);
+                let top: Vec<ember_syntax::Span> = ed.semantic[from..]
+                    .iter()
+                    .take_while(|s| s.range.start < end_char)
+                    .filter(|s| s.range.end <= rope.len_chars())
+                    .map(|s| ember_syntax::Span {
+                        range: rope.char_to_byte(s.range.start)..rope.char_to_byte(s.range.end),
+                        name: s.name,
+                    })
+                    .collect();
+                spans = overlay_spans(spans, &top);
+            }
             let mut span_ix = 0;
             let mut style_cache = HashMap::new();
             let mut lines: Vec<DisplayLine> = Vec::with_capacity(visible);
@@ -2501,7 +2550,39 @@ impl Element for EditorElement {
 
 #[cfg(test)]
 mod tests {
-    use super::{CARET_GLIDE, CaretAnim, display_text};
+    use super::{CARET_GLIDE, CaretAnim, display_text, overlay_spans};
+
+    #[test]
+    fn semantic_spans_win_over_grammar_spans() {
+        let span = |a: usize, b: usize, name: &'static str| ember_syntax::Span { range: a..b, name };
+        let show = |v: Vec<ember_syntax::Span>| {
+            v.into_iter().map(|s| (s.range.start, s.range.end, s.name)).collect::<Vec<_>>()
+        };
+        // Grammar: `variable` 0..10, `keyword` 12..15, `string` 20..30.
+        let base = vec![span(0, 10, "variable"), span(12, 15, "keyword"), span(20, 30, "string")];
+        // Server: a parameter inside the first, one across the gap into the keyword,
+        // one in plain text, and one inside the string.
+        let top = [span(2, 4, "parameter"), span(9, 13, "function"), span(16, 18, "type"), span(22, 24, "escape")];
+        assert_eq!(
+            show(overlay_spans(base, &top)),
+            [
+                (0, 2, "variable"),
+                (2, 4, "parameter"),
+                (4, 9, "variable"),
+                (9, 13, "function"),
+                (13, 15, "keyword"),
+                (16, 18, "type"),
+                (20, 22, "string"),
+                (22, 24, "escape"),
+                (24, 30, "string"),
+            ]
+        );
+        // A top span covering several base spans replaces them all.
+        let base = vec![span(0, 2, "a"), span(3, 5, "b"), span(6, 8, "c")];
+        assert_eq!(show(overlay_spans(base, &[span(1, 7, "t")])), [(0, 1, "a"), (1, 7, "t"), (7, 8, "c")]);
+        // Nothing on top: unchanged.
+        assert_eq!(show(overlay_spans(vec![span(0, 1, "a")], &[])), [(0, 1, "a")]);
+    }
     use gpui::point;
     use std::time::Instant;
 

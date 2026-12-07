@@ -342,6 +342,8 @@
 "settings.editor.bracket_colors.desc" = "Colour (), [] and {} by how deeply they are nested, so matching pairs share a colour."
 "settings.editor.inline_diagnostics" = "Inline problems"
 "settings.editor.inline_diagnostics.desc" = "Show each line's most severe error or warning at the end of the line, and tint the line."
+"settings.editor.semantic_highlighting" = "Semantic highlighting"
+"settings.editor.semantic_highlighting.desc" = "Colour code by what the language server knows about it (parameters, constants, macros…), on top of the grammar's highlighting."
 "settings.workbench.theme" = "Color theme"
 "settings.workbench.theme.desc" = "Colors of the interface and the editor."
 "settings.workbench.language" = "Display language"

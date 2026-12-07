@@ -4,6 +4,11 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 ### Added
+- **Semantic highlighting**: language servers that classify code (rust-analyzer, clangd, gopls, the TypeScript
+  server…) colour it on top of the grammar, so parameters, constants, modules, macros and methods get their own
+  colours. The colours move with the text while you type and are refreshed when the server has caught up; a
+  server still loading the project is asked again. Punctuation and brackets keep the grammar's colours. Turn it
+  off with `editor.semantic_highlighting` (VS Code's `editor.semanticHighlighting.enabled` is imported).
 - **Multi-line commit messages**: in Source Control, Enter starts a new line in the message box and `Ctrl+Enter`
   commits. The box grows with the message up to 10 lines, then scrolls, and long lines wrap. Up/Down move
   between rows, Home/End go to the start or end of the line, and `Ctrl+Home`/`Ctrl+End` to the start or end

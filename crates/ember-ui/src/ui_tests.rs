@@ -989,6 +989,7 @@ fn fake_language_server_with(
             let mut reader = std::io::BufReader::new(server_read);
             let mut out = server_write;
             let mut doc_uri = Value::Null;
+            let mut token_requests = 0;
             while let Ok(Some(msg)) = ember_lsp::read_message(&mut reader) {
                 let id = msg.get("id").cloned();
                 let reply = |result: Value| json!({"jsonrpc": "2.0", "id": id, "result": result});
@@ -1014,6 +1015,11 @@ fn fake_language_server_with(
                             "executeCommandProvider": {"commands": ["fake.applyEdit"]},
                             "documentFormattingProvider": true,
                             "documentSymbolProvider": true,
+                            "semanticTokensProvider": {
+                                "legend": {"tokenTypes": ["function", "keyword", "punctuation", "variable"],
+                                           "tokenModifiers": ["declaration", "readonly"]},
+                                "full": true
+                            },
                             "completionProvider": {"triggerCharacters": ["."]}
                         }})),
                     ),
@@ -1086,6 +1092,25 @@ fn fake_language_server_with(
                             {"name": "helper", "kind": 12, "range": range(1, 0, 1, 14), "selectionRange": range(1, 3, 1, 9)}
                         ])),
                     ),
+                    // The first answer says the project is still loading.
+                    "textDocument/semanticTokens/full" => {
+                        token_requests += 1;
+                        log.lock().unwrap().push(json!({"semanticTokens": token_requests}));
+                        if token_requests == 1 {
+                            send(
+                                &mut out,
+                                json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32801, "message": "content modified"}}),
+                            );
+                        } else {
+                            // fn(keyword) main(function) ((punctuation) helper(function) x(readonly variable)
+                            send(
+                                &mut out,
+                                reply(
+                                    json!({"data": [0, 0, 2, 1, 0,  0, 3, 4, 0, 1,  0, 4, 1, 2, 0,  1, 3, 6, 0, 0,  0, 7, 1, 3, 2]}),
+                                ),
+                            );
+                        }
+                    }
                     "textDocument/formatting" => send(
                         &mut out,
                         reply(
@@ -1565,6 +1590,61 @@ console.log( answer )
 }
 
 #[gpui::test]
+fn semantic_tokens_colour_names_follow_edits_and_retry(cx: &mut TestAppContext) {
+    init(cx);
+    let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    crate::lsp::TEST_LAUNCHER.with(|t| *t.borrow_mut() = Some(fake_language_server_with(log.clone())));
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("main.rs");
+    std::fs::write(
+        &file,
+        "fn main() {}
+fn helper(x: u8) {}
+",
+    )
+    .unwrap();
+    let root = dir.path().to_path_buf();
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_folder(root.clone(), window, cx)));
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(file.clone(), window, cx)));
+    cx.run_until_parked();
+    let editor = ws.read_with(cx, |ws, _| ws.active_editor_for_test().unwrap());
+    let spans = |cx: &mut VisualTestContext| {
+        editor.read_with(cx, |e, _| {
+            e.semantic_spans_for_test().iter().map(|s| (s.range.clone(), s.name)).collect::<Vec<_>>()
+        })
+    };
+
+    // The first answer is "content modified"; it is asked again and then shown.
+    // Punctuation keeps the grammar's colour; a readonly variable is a constant.
+    wait_until(cx, |cx| {
+        cx.executor().advance_clock(std::time::Duration::from_millis(100));
+        !spans(cx).is_empty()
+    });
+    assert_eq!(spans(cx), [(0..2, "keyword"), (3..7, "function"), (16..22, "function"), (23..24, "constant")]);
+
+    // Typing moves the colours with the text before the server answers again.
+    cx.update(|window, cx| window.focus(&editor.focus_handle(cx)));
+    cx.simulate_keystrokes("ctrl-home");
+    cx.simulate_input(
+        "//
+",
+    );
+    assert_eq!(spans(cx), [(3..5, "keyword"), (6..10, "function"), (19..25, "function"), (26..27, "constant")]);
+
+    // Turning the setting off stops the requests.
+    let asked = log.lock().unwrap().iter().filter(|v| v.get("semanticTokens").is_some()).count();
+    cx.update(|_, cx| {
+        gpui::BorrowAppContext::update_global::<SettingsState, _>(cx, |s, _| s.0.editor.semantic_highlighting = false)
+    });
+    cx.simulate_input("x");
+    cx.executor().advance_clock(std::time::Duration::from_secs(2));
+    cx.run_until_parked();
+    let after = log.lock().unwrap().iter().filter(|v| v.get("semanticTokens").is_some()).count();
+    assert_eq!(asked, after);
+}
+
+#[gpui::test]
 fn language_server_features(cx: &mut TestAppContext) {
     init(cx);
     crate::lsp::TEST_LAUNCHER.with(|t| *t.borrow_mut() = Some(fake_language_server()));
@@ -1786,8 +1866,8 @@ fn language_server_references_rename_code_actions_and_signatures(cx: &mut TestAp
     cx.simulate_keystrokes("ctrl-end");
     cx.simulate_input("x");
     cx.executor().advance_clock(std::time::Duration::from_millis(200)); // the sync debounce
-    wait_until(cx, |_| !log.lock().unwrap().is_empty());
-    let change = log.lock().unwrap()[0][0].clone();
+    wait_until(cx, |_| log.lock().unwrap().iter().any(|v| v.is_array()));
+    let change = log.lock().unwrap().iter().find(|v| v.is_array()).unwrap()[0].clone();
     assert_eq!(change["text"], "x");
     assert_eq!(change["range"]["start"]["line"], 2, "{change}");
     cx.simulate_keystrokes("backspace");
@@ -1842,7 +1922,7 @@ fn settings_page_changes_apply_at_once(cx: &mut TestAppContext) {
     cx.update(|window, cx| window.focus(&ws.focus_handle(cx)));
     cx.simulate_keystrokes("ctrl-,");
     let page = ws.read_with(cx, |ws, _| ws.settings_page_for_test()).expect("settings tab is shown");
-    assert_eq!(page.read_with(cx, |p, cx| p.visible_for_test(cx)), 29);
+    assert_eq!(page.read_with(cx, |p, cx| p.visible_for_test(cx)), 30);
 
     // Search narrows the list (labels, descriptions and keys).
     cx.update(|_, cx| page.update(cx, |p, cx| p.set_search_for_test("minimap", cx)));
@@ -1912,7 +1992,7 @@ fn plugin_settings_appear_in_the_settings_page_and_restart_the_plugin(cx: &mut T
     cx.update(|window, cx| window.focus(&ws.focus_handle(cx)));
     cx.simulate_keystrokes("ctrl-,");
     let page = ws.read_with(cx, |ws, _| ws.settings_page_for_test()).expect("settings tab is shown");
-    assert_eq!(page.read_with(cx, |p, cx| p.visible_for_test(cx)), 29 + 3);
+    assert_eq!(page.read_with(cx, |p, cx| p.visible_for_test(cx)), 30 + 3);
     cx.update(|_, cx| page.update(cx, |p, cx| p.set_search_for_test("word count", cx)));
     assert_eq!(page.read_with(cx, |p, cx| p.visible_for_test(cx)), 3, "the plugin's name finds its settings");
 
