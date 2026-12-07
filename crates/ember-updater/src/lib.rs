@@ -24,7 +24,7 @@ pub use install::{Installer, Notice, Startup};
 
 use ed25519_dalek::VerifyingKey;
 use semver::Version;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 pub const REPOSITORY: &str = "Domin-Studio/Ember-Code";
@@ -59,6 +59,12 @@ pub fn platform() -> Option<&'static str> {
 /// at compile time). Builds from source never replace themselves.
 pub fn is_official_build() -> bool {
     matches!(option_env!("EMBER_OFFICIAL_BUILD"), Some("1"))
+}
+
+/// True when `exe` was installed by a system package (a Linux `.deb` puts it in
+/// `/usr/bin`): the package manager updates it, never Ember Code itself.
+pub fn installed_by_package_manager(exe: &Path) -> bool {
+    cfg!(target_os = "linux") && ["/usr/", "/opt/", "/snap/", "/app/"].iter().any(|p| exe.starts_with(p))
 }
 
 /// Public keys allowed to sign update manifests (from `update-key.pub`).
@@ -99,6 +105,8 @@ impl Updater {
             Some("no update signing key is embedded")
         } else if platform().is_none() {
             Some("no updates are published for this platform")
+        } else if std::env::current_exe().is_ok_and(|exe| installed_by_package_manager(&exe)) {
+            Some("it was installed by the system's package manager; update it there")
         } else {
             None
         }
@@ -143,6 +151,15 @@ mod tests {
         let k = manifest::tests::key(3).verifying_key();
         let text = format!("# Ember Code release key\n\n{}\nnot-hex\n{}\n", hex::encode(k.as_bytes()), "ab".repeat(16));
         assert_eq!(parse_keys(&text), vec![k]);
+    }
+
+    #[test]
+    fn package_installs_are_left_to_the_package_manager() {
+        let linux = cfg!(target_os = "linux");
+        assert_eq!(installed_by_package_manager(Path::new("/usr/bin/ember")), linux);
+        assert_eq!(installed_by_package_manager(Path::new("/opt/ember-code/ember")), linux);
+        assert!(!installed_by_package_manager(Path::new("/home/me/.local/bin/ember")));
+        assert!(!installed_by_package_manager(Path::new("/usr-local-ish/ember")));
     }
 
     #[test]

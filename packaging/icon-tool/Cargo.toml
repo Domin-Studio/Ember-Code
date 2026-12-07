@@ -1,0 +1,15 @@
+# Renders packaging/icons/ember.svg into the PNG sizes and the Windows .ico the
+# packages use. Not part of the app's workspace: run it only when the icon changes.
+#
+#   cargo run --release --manifest-path packaging/icon-tool/Cargo.toml -- packaging/icons
+[package]
+name = "ember-icon-tool"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace]
+
+[dependencies]
+resvg = { version = "=0.45.1", default-features = false }

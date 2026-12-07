@@ -87,6 +87,6 @@ Each milestone ships as reviewed pull requests. Nothing is called "supported" un
 - ⏳ VS Code extension compatibility study (Open VSX only)
 
 ## Phase 7 — Release preparation
-- ⏳ Windows installer (MSIX/MSI), Linux packages, macOS bundle
+- 🔨 Installers: Windows per-user MSI ✅, Debian package ✅ (both installed and removed in CI); macOS bundle ⏳ (no macOS build yet); code signing needs an owner certificate
 - ⏳ Release CI that builds signed update packages as **draft** releases (publishing stays manual)
 - ⏳ Release process (publishing requires owner approval)

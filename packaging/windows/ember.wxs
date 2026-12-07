@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Ember Code installer (WiX 5). Built by packaging/windows/build-msi.ps1.
+
+  Per-user: installs to %LOCALAPPDATA%\Programs\Ember Code without asking for
+  administrator rights. That folder is writable by the user, so the in-app
+  updater can replace ember.exe in place. A newer MSI replaces an older one
+  (MajorUpgrade); uninstalling removes the program, its shortcut and the
+  updater's backup (ember.exe.old). Settings in %APPDATA%\ember-code stay.
+
+  Never change the UpgradeCode: it is how Windows recognises an installed
+  Ember Code when a newer installer runs.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+      Name="Ember Code"
+      Manufacturer="Domin Studio"
+      Version="$(Version)"
+      UpgradeCode="CB10EC38-87F5-4859-9639-61D664BCA2D6"
+      Scope="perUser"
+      Compressed="yes">
+    <MajorUpgrade
+        AllowSameVersionUpgrades="yes"
+        DowngradeErrorMessage="A newer version of Ember Code is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Icon Id="ember.ico" SourceFile="$(Icon)" />
+    <Property Id="ARPPRODUCTICON" Value="ember.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/Domin-Studio/Ember-Code" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+
+    <!-- Per-user installs map ProgramFiles64Folder to %LOCALAPPDATA%\Programs. -->
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="Ember Code">
+        <Component Id="Program" Guid="*">
+          <File Id="EmberExe" Source="$(Exe)" Name="ember.exe" KeyPath="yes" />
+          <RemoveFile Id="UpdaterBackup" Name="ember.exe.old" On="uninstall" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Component Id="StartMenuShortcut" Guid="*">
+        <Shortcut
+            Id="EmberShortcut"
+            Name="Ember Code"
+            Description="Code editor"
+            Target="[INSTALLFOLDER]ember.exe"
+            WorkingDirectory="INSTALLFOLDER"
+            Icon="ember.ico" />
+        <RegistryValue Root="HKCU" Key="Software\Domin Studio\Ember Code" Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+
+    <Feature Id="Main" Title="Ember Code">
+      <ComponentRef Id="Program" />
+      <ComponentRef Id="StartMenuShortcut" />
+    </Feature>
+  </Package>
+</Wix>

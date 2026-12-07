@@ -78,10 +78,26 @@ jobs:
         run: |
           mkdir dist
           cp "target/release/${{ matrix.bin }}" "dist/${{ matrix.asset }}"
+      # Installers, attached next to the plain binaries (which the updater uses).
+      - name: Windows installer (MSI)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          dotnet tool install --global wix --version 5.0.2
+          $msi = ./packaging/windows/build-msi.ps1 -Exe target/release/ember.exe -Out dist
+          ./packaging/windows/test-msi.ps1 -Msi $msi
+      - name: Linux package (.deb)
+        if: runner.os == 'Linux'
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deb
+      - name: Build .deb
+        if: runner.os == 'Linux'
+        run: cargo deb -p ember-app --no-build --locked --output dist/
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.platform }}
-          path: dist/${{ matrix.asset }}
+          path: dist/*
           if-no-files-found: error
 
   draft:

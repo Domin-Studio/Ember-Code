@@ -43,8 +43,18 @@ Builds without `update-key.pub`, and all builds from source, never update themse
 
 ## Platform status
 
-| Platform | Built by the workflow | In-app update tested |
-|---|---|---|
-| Windows x86-64 | yes | apply/rollback logic tested, including replacing a running `.exe`; no end-to-end test against a real release yet (none published) |
-| Linux x86-64 | yes | unit tests only; the GUI hasn't been run on Linux yet |
-| macOS | no | — |
+| Platform | Built by the workflow | Installer | In-app update tested |
+|---|---|---|---|
+| Windows x86-64 | yes | per-user MSI (WiX 5); CI installs, checks and uninstalls it | apply/rollback logic tested, including replacing a running `.exe`; no end-to-end test against a real release yet (none published) |
+| Linux x86-64 | yes | `.deb` (cargo-deb); CI installs, checks and removes it | unit tests only; the GUI hasn't been run on Linux yet. `.deb` installs never update themselves (the package manager owns `/usr/bin/ember`) |
+| macOS | no | — | — |
+
+## Installers
+- **Windows MSI**:
+  - Built by [`packaging/windows/build-msi.ps1`](../../packaging/windows/build-msi.ps1) from [`ember.wxs`](../../packaging/windows/ember.wxs) with WiX **5.0.2**. WiX 6 changed its licence terms, so stay on 5 unless that's reviewed.
+  - It is per-user, in `%LOCALAPPDATA%\Programs\Ember Code`, so the in-app updater can still replace `ember.exe`. A newer MSI upgrades an older one.
+  - **Never change the `UpgradeCode`.** Windows uses it to recognise the installed app.
+  - The MSI isn't code-signed yet, so SmartScreen warns on first run. Signing needs a certificate the owner provides.
+- **Debian package**: `cargo deb -p ember-app`, configured in `[package.metadata.deb]` in `crates/ember-app/Cargo.toml`. The desktop entry is `packaging/linux/ember-code.desktop`.
+- **App icon**: `packaging/icons/ember.svg` is the source. After changing it, regenerate the PNGs and `ember.ico` with
+  `cargo run --release --manifest-path packaging/icon-tool/Cargo.toml -- packaging/icons`. `crates/ember-app/build.rs` puts the icon and version information into `ember.exe`.

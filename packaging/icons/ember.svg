@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <!-- Ember Code app icon: a glowing ember over a dark tile. Original artwork, MIT OR Apache-2.0. -->
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2A2A33"/>
+      <stop offset="1" stop-color="#17171C"/>
+    </linearGradient>
+    <linearGradient id="outer" x1="0" y1="1" x2="0" y2="0">
+      <stop offset="0" stop-color="#E8461E"/>
+      <stop offset="0.6" stop-color="#F27A23"/>
+      <stop offset="1" stop-color="#F9A23B"/>
+    </linearGradient>
+    <linearGradient id="inner" x1="0" y1="1" x2="0" y2="0">
+      <stop offset="0" stop-color="#FFD166"/>
+      <stop offset="1" stop-color="#FFF1C1"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.78" r="0.5">
+      <stop offset="0" stop-color="#F27A23" stop-opacity="0.45"/>
+      <stop offset="1" stop-color="#F27A23" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="52" fill="url(#tile)"/>
+  <rect x="8" y="8" width="240" height="240" rx="52" fill="url(#glow)"/>
+  <!-- Outer flame -->
+  <path d="M128 36
+           C 140 72, 188 96, 186 150
+           C 184 192, 158 218, 128 218
+           C 98 218, 72 192, 70 154
+           C 68 122, 88 104, 98 84
+           C 102 104, 110 114, 120 118
+           C 116 92, 118 62, 128 36 Z" fill="url(#outer)"/>
+  <!-- Inner flame -->
+  <path d="M130 106
+           C 136 128, 160 140, 158 170
+           C 157 192, 144 204, 128 204
+           C 112 204, 99 192, 99 174
+           C 99 156, 110 146, 116 136
+           C 119 148, 123 154, 128 156
+           C 125 140, 124 122, 130 106 Z" fill="url(#inner)"/>
+  <!-- Code underscore: the ember sits on a cursor line -->
+  <rect x="84" y="226" width="88" height="8" rx="4" fill="#F27A23" opacity="0.9"/>
+</svg>

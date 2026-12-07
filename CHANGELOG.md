@@ -4,6 +4,10 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 ### Added
+- **Installers**: a per-user Windows MSI (no administrator rights; Start menu shortcut; uninstall from Settings → Apps)
+  and a Debian/Ubuntu `.deb` package (menu entry and icons). Both are attached to draft releases and tested in CI by
+  installing and removing them. Copies installed by a system package don't try to update themselves.
+- An app icon, also shown on the window and the taskbar on Windows; `ember.exe` now carries version information.
 - **Semantic highlighting**: language servers that classify code (rust-analyzer, clangd, gopls, the TypeScript
   server…) colour it on top of the grammar, so parameters, constants, modules, macros and methods get their own
   colours. The colours move with the text while you type and are refreshed when the server has caught up; a
