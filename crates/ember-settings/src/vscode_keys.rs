@@ -48,6 +48,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ("workbench.action.terminal.split", "terminal::SplitTerminal"),
     ("workbench.action.terminal.focusNextPane", "terminal::FocusNextPane"),
     ("workbench.action.terminal.focusPreviousPane", "terminal::FocusPreviousPane"),
+    ("workbench.action.terminal.focusFind", "terminal::FindInTerminal"),
     ("workbench.action.tasks.build", "workspace::RunTask"),
     ("workbench.action.tasks.runTask", "workspace::RunTask"),
     ("workbench.action.tasks.reRunTask", "workspace::RerunTask"),

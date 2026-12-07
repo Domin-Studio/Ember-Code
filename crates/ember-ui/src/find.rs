@@ -1,7 +1,9 @@
-//! The find / replace bar shown over the active editor (Ctrl+F, Ctrl+H).
+//! The find / replace bar shown over the active editor (Ctrl+F, Ctrl+H), and
+//! over a terminal (find only; it searches the output and scrollback).
 
 use crate::editor::{Editor, EditorEvent};
 use crate::input::{InputEvent, TextInput};
+use crate::terminal::TerminalView;
 use crate::theme::{ActiveTheme, c};
 use ember_i18n::{t, tf};
 use ember_text::SearchQuery;
@@ -49,6 +51,10 @@ pub struct FindBar {
     whole_word: bool,
     regex: bool,
     editor: Option<Entity<Editor>>,
+    /// Searching a terminal instead of an editor (no replace).
+    terminal: Option<Entity<TerminalView>>,
+    /// The terminal's match count and current match.
+    terminal_status: Option<ember_terminal::FindStatus>,
     matches: Vec<Range<usize>>,
     active: Option<usize>,
     error: Option<String>,
@@ -71,6 +77,8 @@ impl FindBar {
             whole_word: false,
             regex: false,
             editor: None,
+            terminal: None,
+            terminal_status: None,
             matches: Vec::new(),
             active: None,
             error: None,
@@ -93,6 +101,20 @@ impl FindBar {
             })
         });
         self.editor = editor;
+        self.search(false, cx);
+    }
+
+    /// Points the bar at a terminal (or none) and searches it.
+    pub fn set_terminal(&mut self, terminal: Option<Entity<TerminalView>>, cx: &mut Context<Self>) {
+        if self.terminal == terminal {
+            return;
+        }
+        if let Some(old) = self.terminal.take() {
+            old.update(cx, |t, cx| t.clear_search(cx));
+        }
+        self.terminal = terminal;
+        self.show_replace = false;
+        self.terminal_status = None;
         self.search(false, cx);
     }
 
@@ -124,6 +146,27 @@ impl FindBar {
 
     /// Recomputes matches. With `jump`, selects the first match at or after the cursor.
     fn search(&mut self, jump: bool, cx: &mut Context<Self>) {
+        if let Some(terminal) = self.terminal.clone() {
+            let query = self.query(cx);
+            let options = ember_terminal::SearchOptions {
+                case_sensitive: query.case_sensitive,
+                whole_word: query.whole_word,
+                regex: query.regex,
+            };
+            self.error = None;
+            self.terminal_status = terminal.update(cx, |t, cx| match t.set_search(&query.pattern, options, cx) {
+                Err(e) => {
+                    self.error = Some(e);
+                    None
+                }
+                Ok(()) if query.pattern.is_empty() => None,
+                // The newest match first: recent output is at the bottom.
+                Ok(()) if jump => t.find_newest(cx).or(Some(ember_terminal::FindStatus { index: 0, total: 0 })),
+                Ok(()) => t.search_status(),
+            });
+            cx.notify();
+            return;
+        }
         let Some(editor) = self.editor.clone() else {
             self.matches.clear();
             self.active = None;
@@ -168,7 +211,15 @@ impl FindBar {
         }
     }
 
+    /// Moves to the next match (`forward`: further down).
     fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
+        if let Some(terminal) = self.terminal.clone() {
+            if let Some(status) = terminal.update(cx, |t, cx| t.find(forward, cx)) {
+                self.terminal_status = Some(status);
+                cx.notify();
+            }
+            return;
+        }
         let Some(editor) = self.editor.clone() else { return };
         if self.matches.is_empty() {
             return;
@@ -189,21 +240,29 @@ impl FindBar {
         self.push_highlights(cx);
     }
 
+    /// Enter. In a terminal it goes up, to older output, as in VS Code.
     pub fn find_next(&mut self, _: &FindNext, _: &mut Window, cx: &mut Context<Self>) {
-        self.step(true, cx);
+        self.step(self.terminal.is_none(), cx);
     }
 
     pub fn find_prev(&mut self, _: &FindPrev, _: &mut Window, cx: &mut Context<Self>) {
-        self.step(false, cx);
+        self.step(self.terminal.is_some(), cx);
     }
 
     fn close(&mut self, _: &CloseFind, _: &mut Window, cx: &mut Context<Self>) {
         self.clear_highlights(cx);
+        if let Some(terminal) = self.terminal.take() {
+            terminal.update(cx, |t, cx| t.clear_search(cx));
+            self.terminal_status = None;
+        }
         cx.emit(FindEvent::Closed);
     }
 
     /// Replaces the current match (if the editor selection is on it) and moves to the next.
     fn replace_next(&mut self, _: &ReplaceNext, _: &mut Window, cx: &mut Context<Self>) {
+        if self.terminal.is_some() {
+            return;
+        }
         let Some(editor) = self.editor.clone() else { return };
         let Ok(Some(search)) = self.query(cx).compile() else { return };
         let selection = editor.read(cx).state.selections().primary().range();
@@ -227,6 +286,9 @@ impl FindBar {
     }
 
     fn replace_all(&mut self, _: &ReplaceAll, _: &mut Window, cx: &mut Context<Self>) {
+        if self.terminal.is_some() {
+            return;
+        }
         let Some(editor) = self.editor.clone() else { return };
         let Ok(Some(search)) = self.query(cx).compile() else { return };
         let replacement = self.replacement.read(cx).text().to_string();
@@ -268,6 +330,17 @@ impl FindBar {
         if self.query.read(cx).text().is_empty() {
             return (String::new(), false);
         }
+        if self.terminal.is_some() {
+            let Some(s) = self.terminal_status.filter(|s| s.total > 0) else {
+                return (t("common.no_results").into(), true);
+            };
+            let max = ember_terminal::MAX_FIND_MATCHES;
+            let total = if s.total >= max { format!("{max}+") } else { s.total.to_string() };
+            return match s.index {
+                0 => (tf("find.results", &[("total", &total)]), false),
+                i => (tf("find.of", &[("current", &i), ("total", &total)]), false),
+            };
+        }
         let n = self.matches.len();
         let total = if n >= MAX_MATCHES { format!("{MAX_MATCHES}+") } else { n.to_string() };
         match (n, self.active) {
@@ -275,6 +348,16 @@ impl FindBar {
             (_, Some(i)) => (tf("find.of", &[("current", &(i + 1)), ("total", &total)]), false),
             _ => (tf("find.results", &[("total", &total)]), false),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn terminal_for_test(&self) -> Option<gpui::EntityId> {
+        self.terminal.as_ref().map(|t| t.entity_id())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn status_for_test(&self, cx: &App) -> String {
+        self.status(cx).0
     }
 
     #[cfg(test)]
@@ -287,6 +370,7 @@ impl Render for FindBar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ui = cx.theme().ui.clone();
         let (status, status_is_error) = self.status(cx);
+        let can_replace = self.terminal.is_none();
         let toggle = |id: &'static str, label: &'static str, on: bool, tip: &'static str| {
             div()
                 .id(id)
@@ -338,26 +422,32 @@ impl Render for FindBar {
             .border_color(c(ui.border))
             .shadow_md()
             .text_sm()
-            .child(
-                div()
-                    .id("find-expand")
-                    .flex()
-                    .items_center()
-                    .px_0p5()
-                    .rounded_sm()
-                    .cursor_pointer()
-                    .hover(|s| s.bg(c(ui.hover)))
-                    .child(
-                        svg()
-                            .path(if self.show_replace { "icons/chevron-down.svg" } else { "icons/chevron-right.svg" })
-                            .size(px(14.))
-                            .text_color(c(ui.text_muted)),
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.show_replace = !this.show_replace;
-                        cx.notify();
-                    })),
-            )
+            .when(can_replace, |d| {
+                d.child(
+                    div()
+                        .id("find-expand")
+                        .flex()
+                        .items_center()
+                        .px_0p5()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(c(ui.hover)))
+                        .child(
+                            svg()
+                                .path(if self.show_replace {
+                                    "icons/chevron-down.svg"
+                                } else {
+                                    "icons/chevron-right.svg"
+                                })
+                                .size(px(14.))
+                                .text_color(c(ui.text_muted)),
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.show_replace = !this.show_replace;
+                            cx.notify();
+                        })),
+                )
+            })
             .child(
                 div()
                     .flex()
@@ -384,7 +474,7 @@ impl Render for FindBar {
                                     .on_click(cx.listener(|this, _, w, cx| this.toggle_regex(&ToggleRegex, w, cx))),
                             ),
                     )
-                    .when(self.show_replace, |d| {
+                    .when(self.show_replace && can_replace, |d| {
                         d.child(
                             div()
                                 .flex()
