@@ -127,6 +127,9 @@ fn drag_boundary(sizes: &mut [f32], k: usize, pos: f32, total_px: f32, min: f32)
     sizes[k] = (end - pos) / px_per;
 }
 
+/// The widest an editor tab gets (pixels); longer names are cut off with "…".
+const MAX_TAB_WIDTH: f32 = 240.;
+
 pub struct Workspace {
     root: Option<Arc<Root>>,
     explorer: Entity<Explorer>,
@@ -3244,6 +3247,8 @@ impl Workspace {
                     .pr_1()
                     .h_full()
                     .flex_none()
+                    // Long names are cut off with "…" so the close button stays inside the tab.
+                    .max_w(px(MAX_TAB_WIDTH))
                     .cursor_pointer()
                     .border_r_1()
                     .border_color(c(ui.border))
@@ -3259,13 +3264,28 @@ impl Workspace {
                             ui.border
                         })))
                     })
-                    .child(crate::ui_kit::file_icon(&title, 14.))
-                    .child(div().when(dirty, |d| d.italic()).child(title))
+                    .child(div().flex_none().child(crate::ui_kit::file_icon(&title, 14.)))
+                    .child(
+                        div()
+                            .id(("tab-title", g * 100_000 + ix))
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .when(dirty, |d| d.italic())
+                            .tooltip(crate::ui_kit::tooltip(title.clone(), None))
+                            .child(title),
+                    )
                     .child(
                         // Close button: always on the active tab, on hover elsewhere.
                         // Unsaved tabs show a dot that turns into the close button on hover.
                         div()
                             .id(("tab-close", g * 100_000 + ix))
+                            .debug_selector({
+                                let name =
+                                    if g == 0 { format!("tab-close-{ix}") } else { format!("tab-close-{g}-{ix}") };
+                                move || name.clone()
+                            })
+                            .flex_none()
                             .tooltip(crate::ui_kit::tooltip(t("tip.close"), Some("ctrl-w")))
                             .relative()
                             .flex()
