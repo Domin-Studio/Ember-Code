@@ -2934,3 +2934,54 @@ fn dragging_the_divider_resizes_editor_groups(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!((width(cx, 0) - width(cx, 1)).abs() < px(2.));
 }
+
+/// The Rust & Cargo plugin (built plugin.wasm): hover in a workspace member's Cargo.toml finds the
+/// version in the workspace's Cargo.lock, and Cargo: Check runs cargo. Needs EMBER_TEST_PLUGINS_REPO,
+/// EMBER_TEST_RUST_REPO (a Cargo workspace whose crates/ember-ui/Cargo.toml has `ropey`) and
+/// EMBER_TEST_RS_DEMO (a project whose src/main.rs has a type error), and cargo on PATH.
+#[gpui::test]
+#[ignore]
+fn real_rust_cargo_plugin(cx: &mut TestAppContext) {
+    let env = |k: &str| std::path::PathBuf::from(std::env::var(k).unwrap_or_else(|_| panic!("set {k}")));
+    let (repo, rust_repo, rs_demo) =
+        (env("EMBER_TEST_PLUGINS_REPO"), env("EMBER_TEST_RUST_REPO"), env("EMBER_TEST_RS_DEMO"));
+    init(cx);
+    let plugins = tempfile::tempdir().unwrap();
+    let dir = plugins.path().join("ember.rust-cargo");
+    std::fs::create_dir_all(&dir).unwrap();
+    for f in ["plugin.toml", "plugin.wasm"] {
+        std::fs::copy(repo.join("plugins/rust-cargo").join(f), dir.join(f)).unwrap();
+    }
+    crate::workspace::TEST_PLUGINS_DIR.with(|d| *d.borrow_mut() = Some(plugins.path().to_path_buf()));
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    wait_until(cx, |cx| cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Allow");
+    let store = ws.read_with(cx, |ws, _| ws.plugins_for_test());
+    wait_until(cx, |cx| store.read_with(cx, |s, _| s.installed_plugins().iter().any(|(_, on)| *on)));
+
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_folder(rust_repo.clone(), window, cx)));
+    let manifest = rust_repo.join("crates").join("ember-ui").join("Cargo.toml");
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(manifest.clone(), window, cx)));
+    cx.run_until_parked();
+    let editor = ws.read_with(cx, |ws, _| ws.active_editor_for_test().unwrap());
+    let at = editor.read_with(cx, |e, _| e.state.buffer.text().find("ropey").unwrap() + 1);
+    cx.update(|_, cx| editor.update(cx, |_, cx| cx.emit(crate::editor::EditorEvent::Hover(at))));
+    wait_until(cx, |cx| editor.read_with(cx, |e, _| e.hover_text_for_test()).is_some_and(|t| t.contains("locked")));
+    let hover = editor.read_with(cx, |e, _| e.hover_text_for_test().unwrap());
+    eprintln!("hover:\n{hover}");
+    assert!(hover.starts_with("ropey 1.") && hover.contains("docs.rs/ropey/"), "{hover}");
+
+    // Cargo: Check in a project with a type error shows rustc's error in the terminal.
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_folder(rs_demo.clone(), window, cx)));
+    cx.run_until_parked();
+    cx.update(|_, cx| store.update(cx, |s, cx| s.run_command("ember.rust-cargo".into(), "check".into(), cx)));
+    wait_until_for(cx, 30, |cx| ws.read_with(cx, |ws, _| ws.terminal_for_test()).is_some());
+    let panel = ws.read_with(cx, |ws, _| ws.terminal_for_test()).unwrap();
+    wait_until_for(cx, 300, |cx| {
+        panel
+            .read_with(cx, |p, _| p.active_view())
+            .is_some_and(|v| v.read_with(cx, |v, _| v.screen_for_test()).contains("E0308"))
+    });
+    let view = panel.read_with(cx, |p, _| p.active_view()).unwrap();
+    eprintln!("terminal:\n{}", view.read_with(cx, |v, _| v.screen_for_test()).trim());
+}
