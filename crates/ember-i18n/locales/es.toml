@@ -255,10 +255,13 @@
 "search.replaced" = "Se reemplazaron {matches} coincidencia(s) en {files} archivo(s)."
 
 "cmd.git_open_changes" = "Git: Abrir cambios"
-"cmd.git_open_changes_side" = "Git: Abrir cambios en paralelo"
+"cmd.git_file_history" = "Git: Ver historial del archivo"
 "cmd.git_stash" = "Git: Guardar cambios en stash (incluir no rastreados)"
 "cmd.git_stash_pop" = "Git: Aplicar el último stash"
 "git.diff_title" = "{name} (cambios)"
+"git.diff_commit" = "{name} ({commit})"
+"git.no_history" = "Este archivo aún no tiene commits."
+"cmd.git_open_changes_side" = "Git: Abrir cambios en paralelo"
 "git.diff_old" = "{name} (HEAD)"
 "git.diff_new" = "{name} (árbol de trabajo)"
 "git.blame_uncommitted" = "Tú • Cambios sin confirmar"
@@ -379,6 +382,7 @@
 "cmd.run_task" = "Tareas: Ejecutar tarea…"
 "cmd.rerun_task" = "Tareas: Volver a ejecutar la última tarea"
 "palette.tasks" = "Selecciona una tarea para ejecutar"
+"palette.file_history" = "Selecciona un commit para ver qué cambió"
 "tasks.none" = "No se encontraron tareas. Añade las tuyas en .ember/tasks.toml."
 
 

@@ -255,10 +255,13 @@
 "search.replaced" = "Nahrazeno {matches} shod v {files} souborech."
 
 "cmd.git_open_changes" = "Git: Otevřít změny"
-"cmd.git_open_changes_side" = "Git: Otevřít změny vedle sebe"
+"cmd.git_file_history" = "Git: Zobrazit historii souboru"
 "cmd.git_stash" = "Git: Uložit do stashe (včetně nesledovaných)"
 "cmd.git_stash_pop" = "Git: Použít poslední stash"
 "git.diff_title" = "{name} (změny)"
+"git.diff_commit" = "{name} ({commit})"
+"git.no_history" = "Tento soubor zatím nemá žádné commity."
+"cmd.git_open_changes_side" = "Git: Otevřít změny vedle sebe"
 "git.diff_old" = "{name} (HEAD)"
 "git.diff_new" = "{name} (pracovní strom)"
 "git.blame_uncommitted" = "Vy • Nepotvrzené změny"
@@ -379,6 +382,7 @@
 "cmd.run_task" = "Úlohy: Spustit úlohu…"
 "cmd.rerun_task" = "Úlohy: Znovu spustit poslední úlohu"
 "palette.tasks" = "Vyberte úlohu ke spuštění"
+"palette.file_history" = "Vyberte commit a zobrazte, co změnil"
 "tasks.none" = "Nebyly nalezeny žádné úlohy. Přidejte vlastní do .ember/tasks.toml."
 
 

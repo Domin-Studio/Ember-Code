@@ -255,10 +255,13 @@
 "search.replaced" = "{files} dosyada {matches} eşleşme değiştirildi."
 
 "cmd.git_open_changes" = "Git: Değişiklikleri Aç"
-"cmd.git_open_changes_side" = "Git: Değişiklikleri yan yana aç"
+"cmd.git_file_history" = "Git: Dosya Geçmişini Görüntüle"
 "cmd.git_stash" = "Git: Stash (İzlenmeyenler Dahil)"
 "cmd.git_stash_pop" = "Git: Son Stash'i Uygula"
 "git.diff_title" = "{name} (değişiklikler)"
+"git.diff_commit" = "{name} ({commit})"
+"git.no_history" = "Bu dosyanın henüz commit'i yok."
+"cmd.git_open_changes_side" = "Git: Değişiklikleri yan yana aç"
 "git.diff_old" = "{name} (HEAD)"
 "git.diff_new" = "{name} (çalışma ağacı)"
 "git.blame_uncommitted" = "Siz • Commit edilmemiş değişiklikler"
@@ -379,6 +382,7 @@
 "cmd.run_task" = "Görevler: Görev Çalıştır…"
 "cmd.rerun_task" = "Görevler: Son Görevi Yeniden Çalıştır"
 "palette.tasks" = "Çalıştırılacak görevi seçin"
+"palette.file_history" = "Değişikliklerini görmek için bir commit seçin"
 "tasks.none" = "Görev bulunamadı. Kendi görevlerinizi .ember/tasks.toml dosyasına ekleyin."
 
 

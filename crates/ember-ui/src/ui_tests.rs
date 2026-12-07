@@ -3614,6 +3614,63 @@ fn importing_vscode_keybindings_asks_then_rebinds(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn git_file_history_lists_commits_and_opens_their_changes(cx: &mut TestAppContext) {
+    init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path())
+        .map(|p| {
+            let s = p.to_string_lossy().to_string();
+            std::path::PathBuf::from(s.strip_prefix(r"\?\").unwrap_or(&s))
+        })
+        .unwrap();
+    git(&root, &["init", "-q", "-b", "main"]);
+    git(&root, &["config", "user.name", "Ember Test"]);
+    git(&root, &["config", "user.email", "test@example.invalid"]);
+    git(&root, &["config", "commit.gpgsign", "false"]);
+    git(&root, &["config", "core.autocrlf", "false"]);
+    let file = root.join("a.txt");
+    std::fs::write(&file, "one\ntwo\n").unwrap();
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-q", "-m", "First lines"]);
+    std::fs::write(&file, "one\nTWO\nthree\n").unwrap();
+    git(&root, &["commit", "-q", "-am", "Shout and add"]);
+    let older = git(&root, &["rev-parse", "--short", "HEAD~1"]).trim().to_string();
+
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    cx.update(|window, cx| window.focus(&ws.focus_handle(cx)));
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_folder(root.clone(), window, cx)));
+    cx.run_until_parked();
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(file.clone(), window, cx)));
+    cx.run_until_parked();
+
+    // The commits that changed the file, newest first, from the palette.
+    cx.dispatch_action(actions::GitFileHistory);
+    wait_until(cx, |cx| ws.read_with(cx, |ws, _| ws.palette_for_test()).is_some());
+    let palette = ws.read_with(cx, |ws, _| ws.palette_for_test().unwrap());
+    assert_eq!(palette.read_with(cx, |p, _| p.labels_for_test()), ["Shout and add", "First lines"]);
+
+    // Choosing the older one shows what it changed: the whole file, added.
+    cx.simulate_keystrokes("down enter");
+    wait_until(cx, |cx| {
+        ws.read_with(cx, |ws, _| ws.active_editor_for_test())
+            .is_some_and(|e| e.read_with(cx, |e, _| e.title()) == format!("a.txt ({older})"))
+    });
+    let diff = ws.read_with(cx, |ws, _| ws.active_editor_for_test().unwrap());
+    use ember_git::RowKind::*;
+    assert_eq!(diff.read_with(cx, |e, _| e.diff_kinds_for_test()), Some(vec![Added, Added]));
+    assert_eq!(text(&diff, cx), "one\ntwo");
+
+    // The newer one: the changed line and the added one.
+    cx.dispatch_action(actions::GitFileHistory);
+    wait_until(cx, |cx| ws.read_with(cx, |ws, _| ws.palette_for_test()).is_some());
+    cx.simulate_keystrokes("enter");
+    wait_until(cx, |cx| {
+        ws.read_with(cx, |ws, _| ws.active_editor_for_test())
+            .is_some_and(|e| e.read_with(cx, |e, _| e.diff_kinds_for_test()) == Some(vec![Same, Removed, Added, Added]))
+    });
+}
+
+#[gpui::test]
 fn multiline_input_moves_between_lines_and_keeps_pasted_newlines(cx: &mut TestAppContext) {
     init(cx);
     // In a 400 px wide box, as in a panel (on its own it would be 0 px wide).

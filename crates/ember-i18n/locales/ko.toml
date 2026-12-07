@@ -255,10 +255,13 @@
 "search.replaced" = "{files}개 파일에서 {matches}개를 바꿨습니다."
 
 "cmd.git_open_changes" = "Git: 변경 내용 열기"
-"cmd.git_open_changes_side" = "Git: 변경 내용을 나란히 열기"
+"cmd.git_file_history" = "Git: 파일 기록 보기"
 "cmd.git_stash" = "Git: 스태시(추적되지 않은 파일 포함)"
 "cmd.git_stash_pop" = "Git: 최근 스태시 적용"
 "git.diff_title" = "{name} (변경 내용)"
+"git.diff_commit" = "{name} ({commit})"
+"git.no_history" = "이 파일에는 아직 커밋이 없습니다."
+"cmd.git_open_changes_side" = "Git: 변경 내용을 나란히 열기"
 "git.diff_old" = "{name} (HEAD)"
 "git.diff_new" = "{name} (작업 트리)"
 "git.blame_uncommitted" = "나 • 커밋되지 않은 변경 내용"
@@ -379,6 +382,7 @@
 "cmd.run_task" = "작업: 작업 실행…"
 "cmd.rerun_task" = "작업: 마지막 작업 다시 실행"
 "palette.tasks" = "실행할 작업 선택"
+"palette.file_history" = "변경 내용을 볼 커밋을 선택하세요"
 "tasks.none" = "작업이 없습니다. .ember/tasks.toml에 직접 추가하세요."
 
 
