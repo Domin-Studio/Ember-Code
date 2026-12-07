@@ -81,7 +81,7 @@ Each milestone ships as reviewed pull requests. Nothing is called "supported" un
 
 ## Phase 6 — Performance & compatibility
 - ✅ First comparison with VS Code: start-up and idle memory (`benches/compare-vscode.ps1`, results in `PERFORMANCE.md`)
-- 🔨 Benchmark suite: editor core on large inputs (`ember-bench`), project search vs ripgrep ✅; time-to-interactive and keystroke-to-paint against VS Code need instrumentation in both editors
+- 🔨 Benchmark suite: editor core on large inputs (`ember-bench`), project search vs ripgrep ✅; time-to-interactive and keystroke-to-paint in Ember (built-in trace, `EMBER_TRACE`) ✅; measuring VS Code the same way is still open
 - ✅ Large-workspace and large-file testing: 100 MB text, 10 MB single line, 4 MB code, 100 000-file project (`ember-bench`, results in `PERFORMANCE.md`)
 - ✅ VS Code settings import (`settings.json` → Ember settings, with a preview)
 - ✅ VS Code keybinding import (`keybindings.json` → `keybindings.toml`, with a preview)
