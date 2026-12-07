@@ -26,6 +26,14 @@ command = "workspace::ToggleSidebar"
 keys = ""          # no shortcut
 ```
 
+**Coming from VS Code:** *Preferences: Import VS Code Keyboard Shortcuts* reads your VS Code (or
+VS Code Insiders or VSCodium) `keybindings.json`. It translates the shortcuts of about 70 common commands,
+such as Quick Open, the Command Palette, splitting and moving editors, find, the terminal, debugging,
+Go to Definition, Rename, comments and multi-cursor. It shows them, and after you confirm it adds them to
+`keybindings.toml` and applies them. A removed default (`"-command"`) with no replacement leaves the
+command without a shortcut. `when` clauses are ignored, and each command keeps its usual context.
+Shortcuts for extensions' commands are listed as left out.
+
 Saving the file in Ember applies it. Unknown commands and invalid keys are reported and skipped.
 The Command Palette always shows the shortcut that is currently in use.
 

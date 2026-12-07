@@ -7,6 +7,7 @@
 pub mod editorconfig;
 pub mod keybindings;
 pub mod vscode;
+pub mod vscode_keys;
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};

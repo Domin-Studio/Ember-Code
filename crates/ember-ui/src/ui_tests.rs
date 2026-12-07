@@ -3200,3 +3200,45 @@ fn real_claude_panel_session(cx: &mut TestAppContext) {
     assert!(written.contains("made in Ember"), "{written:?}");
     assert_eq!(transcript(cx).iter().filter(|l| l.starts_with("done")).count(), 1, "one end per turn");
 }
+
+#[gpui::test]
+fn every_vscode_command_maps_to_a_real_action(cx: &mut TestAppContext) {
+    init(cx);
+    cx.update(|cx| {
+        for name in ember_settings::vscode_keys::ember_actions() {
+            assert!(cx.build_action(name, None).is_ok(), "{name} is not an Ember Code action");
+        }
+    });
+}
+
+#[gpui::test]
+fn importing_vscode_keybindings_asks_then_rebinds(cx: &mut TestAppContext) {
+    init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("keybindings.json");
+    let target = dir.path().join("keybindings.toml");
+    std::fs::write(
+        &source,
+        r#"[
+            { "key": "ctrl+e", "command": "workbench.action.quickOpen" },
+            { "key": "ctrl+p", "command": "-workbench.action.quickOpen" },
+            { "key": "ctrl+shift+l", "command": "gitlens.toggleFileBlame" }
+        ]"#,
+    )
+    .unwrap();
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+
+    cx.update(|window, cx| {
+        ws.update(cx, |ws, cx| ws.import_vscode_keybindings(source.clone(), Some(target.clone()), window, cx))
+    });
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Import");
+    cx.run_until_parked();
+    let keys = cx.update(|_, cx| crate::keymap::keys_for(&crate::actions::QuickOpen, cx));
+    assert_eq!(keys.as_deref(), Some("ctrl-e"), "the imported shortcut is live");
+    let saved = ember_settings::keybindings::load(&target).unwrap();
+    assert_eq!(saved.len(), 1);
+    assert_eq!((saved[0].command.as_str(), saved[0].keys.as_str()), ("workspace::QuickOpen", "ctrl-e"));
+    let notices = ws.read_with(cx, |ws, _| ws.notices_for_test());
+    assert!(notices.iter().any(|n| n.contains("1 commands") && n.contains("1 left out")), "{notices:?}");
+}

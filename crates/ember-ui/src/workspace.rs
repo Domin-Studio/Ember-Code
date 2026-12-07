@@ -1790,6 +1790,102 @@ impl Workspace {
         }
     }
 
+    /// Imports the user's VS Code keybindings.json into keybindings.toml.
+    fn on_import_vscode_keybindings(
+        &mut self,
+        _: &ImportVsCodeKeybindings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match ember_settings::vscode_keys::keybindings_files().into_iter().next() {
+            Some(source) => self.import_vscode_keybindings(source, crate::user_keybindings_path(), window, cx),
+            None => self.notify(t("import_keys.not_found"), false, cx),
+        }
+    }
+
+    /// Translates `source` (a VS Code keybindings.json), shows what will
+    /// change, and after confirmation saves it to `target` (when there is one)
+    /// and applies it.
+    pub(crate) fn import_vscode_keybindings(
+        &mut self,
+        source: PathBuf,
+        target: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text = match std::fs::read_to_string(&source) {
+            Ok(t) => t,
+            Err(e) => {
+                return self.notify(tf("notice.couldnt_open", &[("path", &source.display()), ("error", &e)]), true, cx);
+            }
+        };
+        let import = match ember_settings::vscode::parse_jsonc(&text) {
+            Ok(json) => ember_settings::vscode_keys::translate_keybindings(&json),
+            Err(e) => return self.notify(tf("import.invalid", &[("error", &e)]), true, cx),
+        };
+        if import.commands.is_empty() {
+            return self.notify(t("import_keys.nothing"), false, cx);
+        }
+        let mut detail: Vec<String> = import
+            .commands
+            .iter()
+            .take(14)
+            .map(|(command, keys)| {
+                let shown: Vec<String> = keys
+                    .iter()
+                    .map(|k| if k.is_empty() { t("keys.remove").to_string() } else { crate::actions::display_keys(k) })
+                    .collect();
+                format!("{command}: {}", shown.join(", "))
+            })
+            .collect();
+        if import.commands.len() > 14 {
+            detail.push(tf("import.more", &[("count", &(import.commands.len() - 14))]));
+        }
+        if !import.skipped.is_empty() {
+            detail.push(String::new());
+            detail.push(tf("import_keys.skipped", &[("count", &import.skipped.len())]));
+        }
+        let answer = window.prompt(
+            PromptLevel::Info,
+            &tf("import_keys.confirm", &[("count", &import.commands.len())]),
+            Some(&detail.join("\n")),
+            &[t("import.import"), t("common.cancel")],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.await != Ok(0) {
+                return;
+            }
+            this.update(cx, |this, cx| {
+                let mut user =
+                    cx.try_global::<crate::keymap::UserKeybindings>().map(|u| u.0.clone()).unwrap_or_default();
+                for (command, keys) in &import.commands {
+                    if let Some(path) = &target
+                        && let Err(e) = ember_settings::keybindings::set_command(path, command, keys)
+                    {
+                        this.notify(e.to_string(), true, cx);
+                    }
+                    user.retain(|b| b.command != *command);
+                    user.extend(keys.iter().map(|k| ember_settings::keybindings::UserBinding {
+                        command: command.to_string(),
+                        keys: k.clone(),
+                    }));
+                }
+                for e in crate::keymap::apply(user, cx) {
+                    this.notify(e, true, cx);
+                }
+                this.notify(
+                    tf("import_keys.done", &[("count", &import.commands.len()), ("skipped", &import.skipped.len())]),
+                    false,
+                    cx,
+                );
+                cx.refresh_windows();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Translates `source` (a VS Code settings.json), shows what will change,
     /// and after confirmation writes it into `target` and applies it.
     pub(crate) fn import_vscode_settings(
@@ -3420,6 +3516,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_rerun_task))
             .on_action(cx.listener(Self::on_open_settings_file))
             .on_action(cx.listener(Self::on_import_vscode_settings))
+            .on_action(cx.listener(Self::on_import_vscode_keybindings))
             .on_action(cx.listener(Self::on_toggle_word_wrap))
             .on_action(cx.listener(Self::on_show_explorer))
             .on_action(cx.listener(Self::on_show_extensions))
