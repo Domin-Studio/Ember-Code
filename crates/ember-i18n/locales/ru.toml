@@ -264,9 +264,12 @@
 "conflict.accept_incoming" = "Принять входящее изменение"
 "conflict.accept_both" = "Принять оба изменения"
 "cmd.git_open_changes_side" = "Git: Открыть изменения рядом"
+"cmd.git_file_history" = "Git: Показать историю файла"
 "cmd.git_stash" = "Git: Спрятать изменения (с неотслеживаемыми)"
 "cmd.git_stash_pop" = "Git: Применить последний stash"
 "git.diff_title" = "{name} (изменения)"
+"git.diff_commit" = "{name} ({commit})"
+"git.no_history" = "У этого файла ещё нет коммитов."
 "git.diff_old" = "{name} (HEAD)"
 "git.diff_new" = "{name} (рабочее дерево)"
 "git.blame_uncommitted" = "Вы • Незакоммиченные изменения"
@@ -387,6 +390,7 @@
 "cmd.run_task" = "Задачи: Запустить задачу…"
 "cmd.rerun_task" = "Задачи: Повторить последнюю задачу"
 "palette.tasks" = "Выберите задачу для запуска"
+"palette.file_history" = "Выберите коммит, чтобы увидеть его изменения"
 "tasks.none" = "Задачи не найдены. Добавьте свои в .ember/tasks.toml."
 
 

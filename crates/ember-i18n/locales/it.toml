@@ -264,9 +264,12 @@
 "conflict.accept_incoming" = "Accetta modifica in arrivo"
 "conflict.accept_both" = "Accetta entrambe le modifiche"
 "cmd.git_open_changes_side" = "Git: Apri modifiche affiancate"
+"cmd.git_file_history" = "Git: Visualizza cronologia file"
 "cmd.git_stash" = "Git: Stash (inclusi file non tracciati)"
 "cmd.git_stash_pop" = "Git: Applica l'ultimo stash"
 "git.diff_title" = "{name} (modifiche)"
+"git.diff_commit" = "{name} ({commit})"
+"git.no_history" = "Questo file non ha ancora commit."
 "git.diff_old" = "{name} (HEAD)"
 "git.diff_new" = "{name} (albero di lavoro)"
 "git.blame_uncommitted" = "Tu • Modifiche non committate"
@@ -387,6 +390,7 @@
 "cmd.run_task" = "Attività: Esegui attività…"
 "cmd.rerun_task" = "Attività: Riesegui l'ultima attività"
 "palette.tasks" = "Seleziona un'attività da eseguire"
+"palette.file_history" = "Seleziona un commit per vedere cosa ha cambiato"
 "tasks.none" = "Nessuna attività trovata. Aggiungi le tue in .ember/tasks.toml."
 
 

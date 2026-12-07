@@ -264,9 +264,12 @@
 "conflict.accept_incoming" = "Zaakceptuj przychodzącą zmianę"
 "conflict.accept_both" = "Zaakceptuj obie zmiany"
 "cmd.git_open_changes_side" = "Git: Otwórz zmiany obok siebie"
+"cmd.git_file_history" = "Git: Pokaż historię pliku"
 "cmd.git_stash" = "Git: Schowaj zmiany (z nieśledzonymi)"
 "cmd.git_stash_pop" = "Git: Przywróć ostatnio schowane"
 "git.diff_title" = "{name} (zmiany)"
+"git.diff_commit" = "{name} ({commit})"
+"git.no_history" = "Ten plik nie ma jeszcze commitów."
 "git.diff_old" = "{name} (HEAD)"
 "git.diff_new" = "{name} (drzewo robocze)"
 "git.blame_uncommitted" = "Ty • Niezatwierdzone zmiany"
@@ -387,6 +390,7 @@
 "cmd.run_task" = "Zadania: Uruchom zadanie…"
 "cmd.rerun_task" = "Zadania: Uruchom ponownie ostatnie zadanie"
 "palette.tasks" = "Wybierz zadanie do uruchomienia"
+"palette.file_history" = "Wybierz commit, aby zobaczyć jego zmiany"
 "tasks.none" = "Nie znaleziono zadań. Dodaj własne w .ember/tasks.toml."
 
 

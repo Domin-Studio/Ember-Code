@@ -265,9 +265,12 @@
 "conflict.accept_incoming" = "Accept Incoming Change"
 "conflict.accept_both" = "Accept Both Changes"
 "cmd.git_open_changes_side" = "Git: Open Changes Side by Side"
+"cmd.git_file_history" = "Git: View File History"
 "cmd.git_stash" = "Git: Stash (Include Untracked)"
 "cmd.git_stash_pop" = "Git: Pop Latest Stash"
 "git.diff_title" = "{name} (changes)"
+"git.diff_commit" = "{name} ({commit})"
+"git.no_history" = "This file has no commits yet."
 "git.diff_old" = "{name} (HEAD)"
 "git.diff_new" = "{name} (working tree)"
 "git.blame_uncommitted" = "You • Uncommitted changes"
@@ -388,6 +391,7 @@
 "cmd.run_task" = "Tasks: Run Task…"
 "cmd.rerun_task" = "Tasks: Rerun Last Task"
 "palette.tasks" = "Select a task to run"
+"palette.file_history" = "Select a commit to see what it changed"
 "tasks.none" = "No tasks found. Add your own in .ember/tasks.toml."
 
 
