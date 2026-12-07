@@ -4,6 +4,12 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 ### Added
+- **Embedded languages are highlighted**: `<script>` and `<style>` in HTML, the HTML around PHP code, Markdown code blocks
+  in their tagged language (` ```rust `, ` ```js `, ` ```sql ` …), and Markdown's emphasis, links and code spans. Also
+  covered: JavaScript tagged templates (``css`…` `` and ``html`…` ``) and shell in Dockerfile `RUN` lines. Embedded code
+  reparses incrementally as you type. It is skipped in files over 1 MB.
+- **Kotlin, PowerShell and Dockerfile highlighting**. `Containerfile`, `Dockerfile.*` and `*.dockerfile` are recognised
+  as Dockerfiles.
 - **Merge conflicts in the editor**: conflict blocks are tinted, with the current change in green and the incoming
   change in blue. **Accept Current Change | Accept Incoming Change | Accept Both Changes** appear after each `<<<<<<<`
   line; clicking one keeps that side and removes the markers, as one undo step. The diff3 style (`|||||||` base section)
