@@ -110,7 +110,8 @@ fn parse_into(chars: &[char], i: &mut usize, out: &mut Snippet, len: &mut usize,
     while *i < chars.len() {
         let c = chars[*i];
         match c {
-            '\\' if *i + 1 < chars.len() => {
+            // Only `\$`, `\}` and `\\` are escapes; other backslashes (regexes, paths) stay.
+            '\\' if matches!(chars.get(*i + 1), Some('$' | '}' | '\\')) => {
                 push(out, len, &chars[*i + 1].to_string());
                 *i += 2;
             }
@@ -292,6 +293,8 @@ mod tests {
         assert_eq!(s.text, "new Thing() $5 } bot bot.js dflt .");
         assert_eq!(s.stops, [(2, 4..9), (1, 0..11)]);
         assert_eq!(p("cost $ 5").text, "cost $ 5");
+        // Only `\$`, `\}` and `\\` escape: regexes and template literals survive.
+        assert_eq!(p(r"split(/\s+/) \\ `\${x}`").text, r"split(/\s+/) \ `${x}`");
     }
 
     #[test]
