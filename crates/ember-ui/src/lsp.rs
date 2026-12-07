@@ -110,6 +110,8 @@ pub struct LspStore {
     code_actions: Option<Vec<(String, Encoding, lsp::CodeActionOrCommand)>>,
     /// Documents (and servers) that changed since their diagnostics were last pulled.
     needs_pull: std::collections::HashSet<(PathBuf, String)>,
+    /// Plugins that answer hover and go-to-definition too.
+    plugins: Option<gpui::WeakEntity<crate::plugins::PluginStore>>,
 }
 
 impl EventEmitter<LspEvent> for LspStore {}
@@ -162,7 +164,52 @@ impl LspStore {
             sync_task: None,
             code_actions: None,
             needs_pull: Default::default(),
+            plugins: None,
         }
+    }
+
+    pub fn set_plugins(&mut self, plugins: &Entity<crate::plugins::PluginStore>) {
+        self.plugins = Some(plugins.downgrade());
+    }
+
+    /// The document as plugins see it: (path relative to the folder, text, line, column).
+    fn plugin_position(
+        &self,
+        path: &Path,
+        editor: &Entity<Editor>,
+        offset: usize,
+        cx: &App,
+    ) -> Option<(String, String, u32, u32)> {
+        let rel = path.strip_prefix(self.root.as_ref()?).ok()?.to_string_lossy().replace('\\', "/");
+        let e = editor.read(cx);
+        let pos = char_to_position(e.state.buffer.rope(), offset, Encoding::Utf32);
+        Some((rel, e.state.buffer.text(), pos.line, pos.character))
+    }
+
+    fn plugin_hover(
+        &mut self,
+        path: &Path,
+        editor: &Entity<Editor>,
+        offset: usize,
+        cx: &mut Context<Self>,
+    ) -> Option<Task<Vec<Option<String>>>> {
+        let (rel, text, line, col) = self.plugin_position(path, editor, offset, cx)?;
+        let language = editor.read(cx).language().id;
+        let plugins = self.plugins.as_ref()?.upgrade()?;
+        plugins.update(cx, |p, cx| p.language_request(language, move |pl| pl.hover(&rel, &text, line, col), cx))
+    }
+
+    fn plugin_definition(
+        &mut self,
+        path: &Path,
+        editor: &Entity<Editor>,
+        offset: usize,
+        cx: &mut Context<Self>,
+    ) -> Option<Task<Vec<Vec<ember_plugin_host::Location>>>> {
+        let (rel, text, line, col) = self.plugin_position(path, editor, offset, cx)?;
+        let language = editor.read(cx).language().id;
+        let plugins = self.plugins.as_ref()?.upgrade()?;
+        plugins.update(cx, |p, cx| p.language_request(language, move |pl| pl.definition(&rel, &text, line, col), cx))
     }
 
     /// Language servers and formatters from enabled plugins. Servers that are
@@ -284,9 +331,7 @@ impl LspStore {
             return;
         }
         let configs = self.configs_for(language);
-        if configs.is_empty() {
-            return;
-        }
+        // Documents are tracked even without a server: plugins may answer for them.
         if !self.docs.contains_key(&path) {
             let sub = cx.subscribe(editor, |this, editor, ev: &EditorEvent, cx| this.on_editor_event(editor, ev, cx));
             self.docs.insert(
@@ -590,46 +635,83 @@ impl LspStore {
         ))
     }
 
+    /// Hover text from the language server and from plugins, together.
     fn hover(&mut self, path: &Path, editor: Entity<Editor>, offset: usize, cx: &mut Context<Self>) {
-        let Some((client, pos)) = self.prepare(path, &editor, offset, cx) else { return };
-        if client.capabilities.hover_provider.is_none() {
+        let request = self
+            .prepare(path, &editor, offset, cx)
+            .filter(|(client, _)| client.capabilities.hover_provider.is_some())
+            .map(|(client, pos)| {
+                client.request::<req::HoverRequest>(lsp::HoverParams {
+                    text_document_position_params: pos,
+                    work_done_progress_params: Default::default(),
+                })
+            });
+        let from_plugins = self.plugin_hover(path, &editor, offset, cx);
+        if request.is_none() && from_plugins.is_none() {
             return;
         }
-        let request = client.request::<req::HoverRequest>(lsp::HoverParams {
-            text_document_position_params: pos,
-            work_done_progress_params: Default::default(),
-        });
         cx.spawn(async move |_, cx| {
-            if let Ok(Some(hover)) = request.await {
-                let text = hover_text(&hover.contents);
-                editor.update(cx, |e, cx| e.show_hover(text, offset, cx)).ok();
+            let mut parts = Vec::new();
+            if let Some(request) = request
+                && let Ok(Some(hover)) = request.await
+            {
+                parts.push(hover_text(&hover.contents));
+            }
+            if let Some(task) = from_plugins {
+                parts.extend(task.await.into_iter().flatten());
+            }
+            parts.retain(|p| !p.trim().is_empty());
+            if !parts.is_empty() {
+                editor.update(cx, |e, cx| e.show_hover(parts.join("\n\n"), offset, cx)).ok();
             }
         })
         .detach();
     }
 
+    /// Goes to the definition the language server reports, else the first one a plugin finds.
     fn definition(&mut self, path: &Path, editor: Entity<Editor>, offset: usize, cx: &mut Context<Self>) {
-        let Some((client, pos)) = self.prepare(path, &editor, offset, cx) else {
+        let request = self.prepare(path, &editor, offset, cx).map(|(client, pos)| {
+            let request = client.request::<req::GotoDefinition>(lsp::GotoDefinitionParams {
+                text_document_position_params: pos,
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+            });
+            (client.encoding, request)
+        });
+        let from_plugins = self.plugin_definition(path, &editor, offset, cx);
+        if request.is_none() && from_plugins.is_none() {
             cx.emit(LspEvent::Notice(t("lsp.no_server").into(), false));
             return;
-        };
-        let encoding = client.encoding;
-        let request = client.request::<req::GotoDefinition>(lsp::GotoDefinitionParams {
-            text_document_position_params: pos,
-            work_done_progress_params: Default::default(),
-            partial_result_params: Default::default(),
-        });
+        }
+        let root = self.root.clone().unwrap_or_default();
         cx.spawn(async move |this, cx| {
-            let target = match request.await {
-                Ok(Some(lsp::GotoDefinitionResponse::Scalar(l))) => Some((l.uri, l.range)),
-                Ok(Some(lsp::GotoDefinitionResponse::Array(v))) => v.into_iter().next().map(|l| (l.uri, l.range)),
-                Ok(Some(lsp::GotoDefinitionResponse::Link(v))) => {
-                    v.into_iter().next().map(|l| (l.target_uri, l.target_selection_range))
-                }
-                _ => None,
-            };
-            this.update(cx, |_, cx| match target.and_then(|(u, r)| ember_lsp::uri_to_path(&u).map(|p| (p, r))) {
-                Some((path, range)) => cx.emit(LspEvent::Open { path, range, encoding }),
+            let mut target = None;
+            if let Some((encoding, request)) = request {
+                let found = match request.await {
+                    Ok(Some(lsp::GotoDefinitionResponse::Scalar(l))) => Some((l.uri, l.range)),
+                    Ok(Some(lsp::GotoDefinitionResponse::Array(v))) => v.into_iter().next().map(|l| (l.uri, l.range)),
+                    Ok(Some(lsp::GotoDefinitionResponse::Link(v))) => {
+                        v.into_iter().next().map(|l| (l.target_uri, l.target_selection_range))
+                    }
+                    _ => None,
+                };
+                target = found.and_then(|(u, r)| ember_lsp::uri_to_path(&u).map(|p| (p, r, encoding)));
+            }
+            if target.is_none()
+                && let Some(task) = from_plugins
+            {
+                target = task.await.into_iter().flatten().next().map(|l| {
+                    let range = lsp::Range {
+                        start: lsp::Position { line: l.line, character: l.column },
+                        end: lsp::Position { line: l.end_line, character: l.end_column },
+                    };
+                    // Plugins use `/`; join the parts so the path matches open tabs and the explorer.
+                    let path = l.path.split('/').filter(|p| !p.is_empty()).fold(root.clone(), |p, part| p.join(part));
+                    (path, range, Encoding::Utf32)
+                });
+            }
+            this.update(cx, |_, cx| match target {
+                Some((path, range, encoding)) => cx.emit(LspEvent::Open { path, range, encoding }),
                 None => cx.emit(LspEvent::Notice(t("lsp.no_definition").into(), false)),
             })
             .ok();

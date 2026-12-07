@@ -8,6 +8,8 @@ use ropey::Rope;
 pub enum Encoding {
     Utf8,
     Utf16,
+    /// Columns counted in characters (plugins use these; never negotiated with servers).
+    Utf32,
 }
 
 impl Encoding {
@@ -15,6 +17,7 @@ impl Encoding {
         match self {
             Encoding::Utf8 => c.len_utf8() as u32,
             Encoding::Utf16 => c.len_utf16() as u32,
+            Encoding::Utf32 => 1,
         }
     }
 }

@@ -21,6 +21,15 @@ use std::path::{Component, Path, PathBuf};
 use wasmtime::component::{Component as WasmComponent, HasSelf, Linker};
 use wasmtime::{Config, Engine, Store, StoreLimits, StoreLimitsBuilder};
 
+/// The optional `language` exports, bound separately so plugins without them still load.
+mod language_world {
+    wasmtime::component::bindgen!({
+        world: "language-extension",
+        path: "../../sdk/wit",
+    });
+}
+pub use language_world::exports::ember::plugin::language::Location;
+
 wasmtime::component::bindgen!({
     world: "extension",
     path: "../../sdk/wit",
@@ -180,6 +189,40 @@ impl ember::plugin::integrations::Host for State {
         }
         self.workspace.as_ref()?.file_name().map(|n| n.to_string_lossy().into_owned())
     }
+
+    fn find_files(&mut self, pattern: String, limit: u32) -> Vec<String> {
+        if !self.allowed("workspace.read", "find-files") {
+            return Vec::new();
+        }
+        let Some(root) = self.workspace.clone() else { return Vec::new() };
+        find_files(&root, &pattern, limit.min(MAX_FIND) as usize)
+    }
+}
+
+/// At most this many results from `find-files`.
+const MAX_FIND: u32 = 2000;
+
+/// Files under `root` matching a glob (relative, `/`-separated paths), the
+/// way a project search sees them: .gitignore'd and hidden files are skipped.
+fn find_files(root: &Path, pattern: &str, limit: usize) -> Vec<String> {
+    let mut overrides = ignore::overrides::OverrideBuilder::new(root);
+    if overrides.add(pattern).is_err() {
+        return Vec::new();
+    }
+    let Ok(overrides) = overrides.build() else { return Vec::new() };
+    let mut out = Vec::new();
+    for entry in ignore::WalkBuilder::new(root).overrides(overrides).build().flatten() {
+        if out.len() >= limit {
+            break;
+        }
+        if entry.file_type().is_some_and(|t| t.is_file())
+            && let Ok(rel) = entry.path().strip_prefix(root)
+        {
+            out.push(rel.to_string_lossy().replace('\\', "/"));
+        }
+    }
+    out.sort();
+    out
 }
 
 /// Accepts a component, or a core module built with `wit-bindgen` (which
@@ -253,9 +296,23 @@ impl Host {
         let mut store = Store::new(&self.engine, state);
         store.limiter(|s| &mut s.limits);
         store.set_fuel(FUEL_PER_CALL)?;
-        let bindings = Extension::instantiate(&mut store, &component, &self.linker)
+        let instance = self
+            .linker
+            .instantiate(&mut store, &component)
             .map_err(|e| anyhow!("{} couldn't start: {e:#}", manifest.name))?;
-        Ok(Plugin { manifest, store, bindings, commands: Vec::new(), status: String::new() })
+        let bindings =
+            Extension::new(&mut store, &instance).map_err(|e| anyhow!("{} couldn't start: {e:#}", manifest.name))?;
+        // Plugins that answer language features also export `language`.
+        let language = language_world::LanguageExtension::new(&mut store, &instance).ok();
+        Ok(Plugin {
+            manifest,
+            store,
+            bindings,
+            language,
+            languages: Vec::new(),
+            commands: Vec::new(),
+            status: String::new(),
+        })
     }
 }
 
@@ -263,6 +320,9 @@ pub struct Plugin {
     pub manifest: Manifest,
     store: Store<State>,
     bindings: Extension,
+    language: Option<language_world::LanguageExtension>,
+    /// The languages it answers language features for (after `activate`).
+    pub languages: Vec<String>,
     /// (id, title) of the plugin's palette commands.
     pub commands: Vec<(String, String)>,
     /// The plugin's status-bar text.
@@ -271,6 +331,35 @@ pub struct Plugin {
 
 impl Plugin {
     /// Runs one call with a fresh fuel budget and collects its effects.
+    /// Calls into the `language` exports (callers check `language` first).
+    fn call_language<R>(
+        &mut self,
+        f: impl FnOnce(&language_world::exports::ember::plugin::language::Guest, &mut Store<State>) -> wasmtime::Result<R>,
+    ) -> Result<(R, Vec<Effect>)> {
+        let Some(lang) = self.language.take() else {
+            return Err(anyhow!("{} has no language features", self.manifest.name));
+        };
+        let result = self.call(|_, store| f(lang.ember_plugin_language(), store));
+        self.language = Some(lang);
+        result
+    }
+
+    /// Where the symbol at (line, column) is defined, per the plugin.
+    pub fn definition(
+        &mut self,
+        path: &str,
+        text: &str,
+        line: u32,
+        column: u32,
+    ) -> Result<(Vec<Location>, Vec<Effect>)> {
+        self.call_language(|l, s| l.call_definition(s, path, text, line, column))
+    }
+
+    /// Hover text for (line, column), per the plugin.
+    pub fn hover(&mut self, path: &str, text: &str, line: u32, column: u32) -> Result<(Option<String>, Vec<Effect>)> {
+        self.call_language(|l, s| l.call_hover(s, path, text, line, column))
+    }
+
     fn call<R>(
         &mut self,
         f: impl FnOnce(&Extension, &mut Store<State>) -> wasmtime::Result<R>,
@@ -296,6 +385,11 @@ impl Plugin {
 
     pub fn activate(&mut self) -> Result<Vec<Effect>> {
         let (commands, mut effects) = self.call(|b, s| b.ember_plugin_plugin().call_activate(s))?;
+        if self.language.is_some() {
+            let (languages, more) = self.call_language(|l, s| l.call_languages(s))?;
+            self.languages = languages;
+            effects.extend(more);
+        }
         // Only a plugin that offers commands needs `ui.commands`.
         let allowed = commands.is_empty() || self.store.data_mut().allowed("ui.commands", "commands");
         self.commands = if allowed { commands.into_iter().map(|c| (c.id, c.title)).collect() } else { Vec::new() };

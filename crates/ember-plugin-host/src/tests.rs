@@ -195,3 +195,58 @@ fn integrations_follow_permissions_and_config() {
     assert!(effects.contains(&Effect::Log("config=1234 workspace=-".into())), "no workspace.read: no name");
     assert!(notices(&effects).iter().any(|n| n.contains("ipc:discord")), "the refusal reaches the plugin as an error");
 }
+
+fn language() -> &'static [u8] {
+    static W: OnceLock<Vec<u8>> = OnceLock::new();
+    W.get_or_init(|| build("tests/fixtures/language", "language_plugin.wasm"))
+}
+
+#[test]
+fn plugins_answer_definition_and_hover() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("lib")).unwrap();
+    std::fs::write(dir.path().join("lib/words.txt"), "intro\n  def apple here\n").unwrap();
+    std::fs::write(dir.path().join("notes.md"), "def apple (not a .txt)\n").unwrap();
+    let host = Host::new().unwrap();
+    let perms = ["workspace.read"];
+    let mut p = host
+        .load(manifest(&perms), language(), grant(&perms), Some(dir.path().to_path_buf()), Default::default())
+        .unwrap();
+    p.activate().unwrap();
+    assert_eq!(p.languages, ["plaintext"]);
+    let (hover, _) = p.hover("a.txt", "eat an apple", 0, 9).unwrap();
+    assert_eq!(hover.as_deref(), Some("the word apple"));
+    let (defs, _) = p.definition("a.txt", "eat an apple", 0, 9).unwrap();
+    assert_eq!(defs.len(), 1, "{defs:?}");
+    let d = &defs[0];
+    assert_eq!((d.path.as_str(), d.line, d.column, d.end_column), ("lib/words.txt", 1, 6, 11));
+
+    // find-files needs workspace.read.
+    let mut p =
+        host.load(manifest(&[]), language(), grant(&[]), Some(dir.path().to_path_buf()), Default::default()).unwrap();
+    p.activate().unwrap();
+    assert!(p.definition("a.txt", "eat an apple", 0, 9).unwrap().0.is_empty());
+
+    // Plugins without the language exports still load, and have no languages.
+    let mut wc = host.load(manifest(&perms), word_count(), grant(&perms), None, Default::default()).unwrap();
+    wc.activate().unwrap();
+    assert!(wc.languages.is_empty());
+    assert!(wc.hover("a", "b", 0, 0).is_err());
+}
+
+#[test]
+fn find_files_matches_globs_and_skips_ignored_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for f in ["a.css", "src/b.scss", "src/c.ts", "node_modules/x.css", "build/d.css"] {
+        let p = root.join(f);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, "").unwrap();
+    }
+    std::fs::write(root.join(".gitignore"), "build/\n").unwrap();
+    std::fs::create_dir(root.join(".git")).unwrap(); // so .gitignore applies
+    let found = find_files(root, "**/*.{css,scss}", 100);
+    assert_eq!(found, ["a.css", "node_modules/x.css", "src/b.scss"]);
+    assert_eq!(find_files(root, "**/*.{css,scss}", 1).len(), 1, "the limit holds");
+    assert!(find_files(root, "[", 10).is_empty(), "a bad pattern finds nothing");
+}

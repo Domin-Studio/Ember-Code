@@ -1,6 +1,6 @@
 # Plugin SDK
 
-> **Status: plugin API 0.2, the `ember-plugin` tool and `.ember-plugin` packages work.** Plugins load, ask for permission, add palette commands and status-bar text, read files in the open folder and their own settings, show a Discord presence and start programs in a terminal tab. Panels, HTTP and secrets come next (see the roadmap). Plugins built for API 0.1 still load.
+> **Status: plugin API 0.3, the `ember-plugin` tool and `.ember-plugin` packages work.** Plugins load, ask for permission, add palette commands and status-bar text, read files in the open folder and their own settings, show a Discord presence and start programs in a terminal tab. Panels, HTTP and secrets come next (see the roadmap). Plugins built for API 0.1 still load.
 
 Plugins are **WebAssembly components** implementing the `ember:plugin` WIT world in [`sdk/wit/ember-plugin.wit`](sdk/wit/ember-plugin.wit) ([ADR-0002](docs/adr/0002-plugin-runtime-wasm.md)).
 
@@ -34,6 +34,21 @@ New in 0.2, the `integrations` interface:
 | `activate() -> list<command>` | once after loading; commands need `ui.commands` |
 | `run-command(id)` | when the user picks one of its commands in the palette |
 | `active-file-changed(path)` | when the active editor changes |
+
+## API 0.3: language features
+- `find-files(pattern, limit) -> list<string>` (in `integrations`, needs `workspace.read`): files in the
+  open folder matching a glob such as `**/*.{css,scss}`, with relative paths. Files ignored by `.gitignore`
+  are skipped, and at most 2000 are returned.
+- A plugin built for the **`language-extension`** world also exports `language`:
+
+| Export | Called |
+|---|---|
+| `languages() -> list<string>` | once after `activate`: the language ids it answers for |
+| `definition(path, text, line, column) -> list<location>` | Go to Definition (F12), when the language server finds nothing |
+| `hover(path, text, line, column) -> option<string>` | on hover, shown with the language server's text |
+
+Positions are 0-based lines and columns counted in characters. Paths are relative to the open folder.
+Plugins that don't export `language` keep working unchanged.
 
 ## Settings
 A plugin declares its settings in `plugin.toml`. They appear in **Settings → Plugins → <plugin name>**

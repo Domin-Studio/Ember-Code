@@ -141,6 +141,8 @@
 
 "terminal.no_shell" = "Geen shell gevonden op dit systeem."
 "terminal.couldnt_start" = "Kan {name} niet starten: {error}"
+"terminal.exited" = "Het programma is beëindigd. Druk op Enter om te sluiten."
+"terminal.exited_code" = "Het programma is beëindigd met code {code}. Druk op Enter om te sluiten."
 
 "git.title" = "BRONCODEBEHEER"
 "git.not_repo" = "Deze map is geen Git-repository."

@@ -141,6 +141,8 @@
 
 "terminal.no_shell" = "Nessuna shell trovata su questo sistema."
 "terminal.couldnt_start" = "Impossibile avviare {name}: {error}"
+"terminal.exited" = "Il programma è terminato. Premi Invio per chiudere."
+"terminal.exited_code" = "Il programma è terminato con codice {code}. Premi Invio per chiudere."
 
 "git.title" = "CONTROLLO DEL CODICE SORGENTE"
 "git.not_repo" = "Questa cartella non è un repository Git."

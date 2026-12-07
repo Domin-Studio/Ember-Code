@@ -287,15 +287,13 @@ impl PluginStore {
         .detach();
     }
 
-    pub fn set_workspace(&mut self, root: Option<PathBuf>, cx: &mut Context<Self>) {
+    /// Takes effect at once (it only stores the path), so plugin calls queued
+    /// after it, such as the active file of the new folder, already see it.
+    pub fn set_workspace(&mut self, root: Option<PathBuf>, _cx: &mut Context<Self>) {
         self.workspace = root.clone();
-        self.each(
-            move |p| {
-                p.set_workspace(root.clone());
-                Ok(Vec::new())
-            },
-            cx,
-        );
+        for p in self.plugins.lock().unwrap_or_else(|e| e.into_inner()).iter_mut() {
+            p.set_workspace(root.clone());
+        }
     }
 
     /// `path` relative to the open folder.
@@ -358,6 +356,50 @@ impl PluginStore {
     fn is_enabled(&self, id: &str) -> bool {
         self.active_data.contains(id)
             || self.plugins.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|p| p.manifest.id == id)
+    }
+
+    /// Asks every plugin that answers language features for `language`, on a
+    /// background thread. None when no plugin does.
+    pub fn language_request<R: Send + 'static>(
+        &mut self,
+        language: &str,
+        f: impl Fn(&mut Plugin) -> anyhow::Result<(R, Vec<Effect>)> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Task<Vec<R>>> {
+        let answers = self
+            .plugins
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .any(|p| p.languages.iter().any(|l| l == language));
+        if !answers {
+            return None;
+        }
+        let plugins = self.plugins.clone();
+        let language = language.to_string();
+        Some(cx.spawn(async move |this, cx| {
+            let (results, effects) = cx
+                .background_spawn(async move {
+                    let mut results = Vec::new();
+                    let mut effects = Vec::new();
+                    for p in plugins.lock().unwrap_or_else(|e| e.into_inner()).iter_mut() {
+                        if !p.languages.contains(&language) {
+                            continue;
+                        }
+                        match f(p) {
+                            Ok((r, e)) => {
+                                results.push(r);
+                                effects.extend(e);
+                            }
+                            Err(e) => effects.push(Effect::Notice { message: e.to_string(), is_error: true }),
+                        }
+                    }
+                    (results, effects)
+                })
+                .await;
+            this.update(cx, |this, cx| this.apply(effects, cx)).ok();
+            results
+        }))
     }
 
     /// Icon themes of enabled plugins: (plugin id, theme name).

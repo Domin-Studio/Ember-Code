@@ -141,6 +141,8 @@
 
 "terminal.no_shell" = "Bu sistemde kabuk bulunamadı."
 "terminal.couldnt_start" = "{name} başlatılamadı: {error}"
+"terminal.exited" = "Program sona erdi. Kapatmak için Enter'a basın."
+"terminal.exited_code" = "Program {code} koduyla sona erdi. Kapatmak için Enter'a basın."
 
 "git.title" = "KAYNAK DENETİMİ"
 "git.not_repo" = "Bu klasör bir Git deposu değil."

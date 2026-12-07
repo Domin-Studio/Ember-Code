@@ -141,6 +141,8 @@
 
 "terminal.no_shell" = "У цій системі не знайдено оболонки."
 "terminal.couldnt_start" = "Не вдалося запустити {name}: {error}"
+"terminal.exited" = "Програма завершилася. Натисніть Enter, щоб закрити."
+"terminal.exited_code" = "Програма завершилася з кодом {code}. Натисніть Enter, щоб закрити."
 
 "git.title" = "КЕРУВАННЯ ВЕРСІЯМИ"
 "git.not_repo" = "Ця папка не є репозиторієм Git."

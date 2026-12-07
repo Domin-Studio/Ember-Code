@@ -141,6 +141,8 @@
 
 "terminal.no_shell" = "Nenhum shell encontrado neste sistema."
 "terminal.couldnt_start" = "Não foi possível iniciar {name}: {error}"
+"terminal.exited" = "O programa terminou. Pressione Enter para fechar."
+"terminal.exited_code" = "O programa terminou com o código {code}. Pressione Enter para fechar."
 
 "git.title" = "CONTROLE DO CÓDIGO-FONTE"
 "git.not_repo" = "Esta pasta não é um repositório Git."
