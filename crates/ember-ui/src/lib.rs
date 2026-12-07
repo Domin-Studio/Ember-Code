@@ -16,6 +16,7 @@ mod keybindings_page;
 mod keymap;
 mod lsp;
 mod marketplace;
+mod outline;
 mod palette;
 mod plugins;
 mod search;
@@ -135,7 +136,7 @@ pub fn run(paths: Vec<PathBuf>) {
                 });
             })
             .ok();
-        // Debug builds only: `EMBER_DEV_OPEN=terminal,replace,diff,history,split,split-down,settings,extensions,keys,debug,term-split` opens panels at startup, so
+        // Debug builds only: `EMBER_DEV_OPEN=terminal,replace,diff,history,split,split-down,settings,extensions,keys,debug,term-split,commit` opens panels at startup, so
         // the UI can be checked with screenshots without sending keystrokes.
         #[cfg(debug_assertions)]
         if let Ok(what) = std::env::var("EMBER_DEV_OPEN") {
@@ -207,6 +208,28 @@ pub fn run(paths: Vec<PathBuf>) {
                                     .ok();
                                 })
                                 .detach(),
+                            // Source Control with a sample multi-line commit message.
+                            "commit" => {
+                                let ws = cx.entity();
+                                window
+                                    .spawn(cx, async move |cx| {
+                                        cx.background_executor().timer(std::time::Duration::from_secs(3)).await;
+                                        cx.update(|window, cx| {
+                                            window.dispatch_action(Box::new(actions::ShowSourceControl), cx);
+                                            ws.update(cx, |ws, cx| {
+                                                ws.dev_set_commit_message(
+                                                    "Add side-by-side diff
+
+Both sides scroll together.
+- filler rows keep changes aligned",
+                                                    cx,
+                                                )
+                                            });
+                                        })
+                                        .ok();
+                                    })
+                                    .detach()
+                            }
                             _ => {}
                         }
                     }
