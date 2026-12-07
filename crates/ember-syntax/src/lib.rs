@@ -208,6 +208,46 @@ impl Syntax {
         self.tree.is_some()
     }
 
+    /// Bracket tokens (`()[]{}`) starting in `bytes`, with their nesting depth
+    /// (0 outermost), from the parse tree, so brackets in strings and comments
+    /// are not included. A bracket's depth is the number of enclosing nodes,
+    /// above the node that owns the pair, that themselves open with a bracket.
+    pub fn brackets(&self, bytes: Range<usize>) -> Vec<(usize, usize)> {
+        let Some(tree) = &self.tree else { return Vec::new() };
+        if bytes.is_empty() || bytes.len() > MAX_HIGHLIGHT_BYTES {
+            return Vec::new();
+        }
+        let is_bracket = |kind: &str| matches!(kind, "(" | ")" | "[" | "]" | "{" | "}");
+        let opens = |node: Node| node.child(0).is_some_and(|c| matches!(c.kind(), "(" | "[" | "{") && !c.is_named());
+        let mut out = Vec::new();
+        let mut cursor = tree.walk();
+        // Depth-first over the nodes overlapping `bytes`.
+        let mut stack = vec![tree.root_node()];
+        while let Some(node) = stack.pop() {
+            if node.end_byte() < bytes.start || node.start_byte() > bytes.end {
+                continue;
+            }
+            if node.child_count() == 0 {
+                if !node.is_named() && is_bracket(node.kind()) && bytes.contains(&node.start_byte()) {
+                    let mut depth = 0;
+                    let mut up = node.parent().and_then(|p| p.parent());
+                    while let Some(a) = up {
+                        if opens(a) {
+                            depth += 1;
+                        }
+                        up = a.parent();
+                    }
+                    out.push((node.start_byte(), depth));
+                }
+                continue;
+            }
+            let children: Vec<Node> = node.children(&mut cursor).collect();
+            stack.extend(children.into_iter().rev());
+        }
+        out.sort_unstable();
+        out
+    }
+
     /// Highlight spans covering `bytes`, sorted and non-overlapping. Nested
     /// captures win over enclosing ones; for identical ranges the earlier
     /// query pattern wins (tree-sitter's convention).
@@ -264,6 +304,29 @@ impl Syntax {
 mod tests {
     use super::*;
     use ember_text::{Edit, EditorState, Transaction};
+
+    /// (bracket, depth) for each bracket token in `text`.
+    fn brackets_of(lang: &str, text: &str) -> Vec<(char, usize)> {
+        let mut s = Syntax::new(grammar(lang).unwrap());
+        let rope = Rope::from_str(text);
+        assert!(s.reparse(&rope));
+        s.brackets(0..rope.len_bytes()).into_iter().map(|(b, d)| (text[b..].chars().next().unwrap(), d)).collect()
+    }
+
+    #[test]
+    fn brackets_by_depth_skip_strings_and_comments() {
+        let text = "fn main() {\n    let s = \"([\"; // ) not code\n    f(x[1], {2});\n}\n";
+        let got = brackets_of("rust", text);
+        assert_eq!(
+            got,
+            [('(', 0), (')', 0), ('{', 0), ('(', 1), ('[', 2), (']', 2), ('{', 2), ('}', 2), (')', 1), ('}', 0),]
+        );
+        // Each opening bracket has a closing one at the same depth.
+        let js = brackets_of("javascript", "const a = [1, (2 + 3), { b: [4] }];\n");
+        assert_eq!(js.iter().filter(|(c, _)| "([{".contains(*c)).count(), js.len() / 2);
+        assert_eq!(js.first(), Some(&('[', 0)));
+        assert!(js.contains(&('[', 2)), "{js:?}");
+    }
 
     fn spans_of(lang: &str, text: &str) -> Vec<(String, &'static str)> {
         let mut s = Syntax::new(grammar(lang).unwrap());

@@ -325,6 +325,8 @@
 "settings.editor.minimap.desc" = "在滚动条旁显示代码概览。"
 "settings.editor.format_on_save" = "保存时格式化"
 "settings.editor.format_on_save.desc" = "保存前使用插件的格式化程序（如 Prettier）或语言服务器格式化文件。"
+"settings.editor.bracket_colors" = "括号对着色"
+"settings.editor.bracket_colors.desc" = "按嵌套深度为 ()、[] 和 {} 着色，使配对的括号颜色相同。"
 "settings.editor.inline_diagnostics" = "行内问题"
 "settings.editor.inline_diagnostics.desc" = "在每行末尾显示该行最严重的错误或警告，并为该行着色。"
 "settings.workbench.theme" = "颜色主题"

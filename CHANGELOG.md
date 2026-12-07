@@ -4,6 +4,10 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 ### Added
+- Bracket pair colours: `()`, `[]` and `{}` are coloured by nesting depth (three repeating colours per
+  theme), as with VS Code's bracket pair colourisation. Brackets come from the syntax tree, so those in
+  strings and comments are left alone. It works in every language with a grammar. Turn it off with
+  `editor.bracket_colors` (**Settings → Editor → Bracket pair colours**).
 - Plugin API 0.4: `platform()` and `show-locations(title, items)`. With `show-locations` a plugin can
   list places in the open folder (for example TODO comments), and choosing one opens the file there.
   Plugins built for earlier versions keep working.

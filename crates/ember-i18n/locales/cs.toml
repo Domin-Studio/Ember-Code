@@ -325,6 +325,8 @@
 "settings.editor.minimap.desc" = "Zobrazit přehled kódu vedle posuvníku."
 "settings.editor.format_on_save" = "Formátovat při uložení"
 "settings.editor.format_on_save.desc" = "Před uložením soubor naformátovat formátovačem z modulu (např. Prettier) nebo jazykovým serverem."
+"settings.editor.bracket_colors" = "Barevné páry závorek"
+"settings.editor.bracket_colors.desc" = "Obarví (), [] a {} podle hloubky vnoření, takže párové závorky mají stejnou barvu."
 "settings.editor.inline_diagnostics" = "Problémy v řádku"
 "settings.editor.inline_diagnostics.desc" = "Zobrazí nejzávažnější chybu nebo varování na konci řádku a podbarví řádek."
 "settings.workbench.theme" = "Barevný motiv"

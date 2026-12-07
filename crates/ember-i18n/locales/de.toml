@@ -325,6 +325,8 @@
 "settings.editor.minimap.desc" = "Codeübersicht neben der Bildlaufleiste anzeigen."
 "settings.editor.format_on_save" = "Beim Speichern formatieren"
 "settings.editor.format_on_save.desc" = "Die Datei vor dem Speichern formatieren, mit dem Formatierer eines Plugins (z. B. Prettier) oder dem Sprachserver."
+"settings.editor.bracket_colors" = "Farbige Klammerpaare"
+"settings.editor.bracket_colors.desc" = "Färbt (), [] und {} nach Verschachtelungstiefe, sodass zusammengehörige Paare gleich gefärbt sind."
 "settings.editor.inline_diagnostics" = "Probleme in der Zeile"
 "settings.editor.inline_diagnostics.desc" = "Zeigt den schwersten Fehler oder die schwerste Warnung am Zeilenende an und färbt die Zeile ein."
 "settings.workbench.theme" = "Farbdesign"

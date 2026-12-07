@@ -325,6 +325,8 @@
 "settings.editor.minimap.desc" = "스크롤 막대 옆에 코드 개요를 표시합니다."
 "settings.editor.format_on_save" = "저장 시 서식 지정"
 "settings.editor.format_on_save.desc" = "저장하기 전에 플러그인 포매터(예: Prettier)나 언어 서버로 파일 서식을 지정합니다."
+"settings.editor.bracket_colors" = "괄호 쌍 색상"
+"settings.editor.bracket_colors.desc" = "(), [], {}를 중첩 깊이에 따라 색칠해 짝이 되는 괄호가 같은 색이 되게 합니다."
 "settings.editor.inline_diagnostics" = "줄 안의 문제"
 "settings.editor.inline_diagnostics.desc" = "각 줄에서 가장 심각한 오류나 경고를 줄 끝에 표시하고 줄에 색을 입힙니다."
 "settings.workbench.theme" = "색 테마"
