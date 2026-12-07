@@ -4,6 +4,10 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 ### Added
+- **Language server settings** (`[lsp."<name>"]` in settings.toml): switch a server off, run a different
+  program or arguments, pass `initialization_options`, answer its `workspace/configuration` requests
+  (merged over the defaults), or add a server Ember doesn't know with `command` and `languages`. Saving a
+  change restarts only that server. See the user guide's *Language servers* section.
 - **Multi-line commit messages**: in Source Control, Enter starts a new line in the message box and `Ctrl+Enter`
   commits. The box grows with the message up to 10 lines, then scrolls, and long lines wrap. Up/Down move
   between rows, Home/End go to the start or end of the line, and `Ctrl+Home`/`Ctrl+End` to the start or end

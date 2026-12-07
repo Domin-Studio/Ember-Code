@@ -235,6 +235,7 @@
 "lsp.edit_skipped" = "{count} Dateioperation(en) des Sprachservers wurden nicht angewendet (Erstellen, Umbenennen oder Löschen von Dateien wird noch nicht unterstützt)."
 "lsp.command_failed" = "Der Befehl des Sprachservers ist fehlgeschlagen: {error}"
 "lsp.program_missing" = "{name} benötigt {command}, das nicht installiert ist. {install}"
+"lsp.check_settings" = "Prüfen Sie `command` unter [lsp.{name}] in Ihren Einstellungen."
 
 "cmd.replace_in_files" = "Suchen: In Dateien ersetzen"
 "search.replace_placeholder" = "Ersetzen"

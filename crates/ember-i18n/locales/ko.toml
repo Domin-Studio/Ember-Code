@@ -235,6 +235,7 @@
 "lsp.edit_skipped" = "언어 서버의 파일 작업 {count}개가 적용되지 않았습니다(파일 만들기, 이름 바꾸기, 삭제는 아직 지원되지 않음)."
 "lsp.command_failed" = "언어 서버 명령이 실패했습니다: {error}"
 "lsp.program_missing" = "{name}에 {command}이(가) 필요하지만 설치되어 있지 않습니다. {install}"
+"lsp.check_settings" = "설정의 [lsp.{name}]에서 `command`를 확인하세요."
 
 "cmd.replace_in_files" = "검색: 파일에서 바꾸기"
 "search.replace_placeholder" = "바꾸기"

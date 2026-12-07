@@ -235,6 +235,7 @@
 "lsp.edit_skipped" = "{count} bestandsbewerking(en) van de taalserver zijn niet toegepast (bestanden maken, hernoemen of verwijderen wordt nog niet ondersteund)."
 "lsp.command_failed" = "Opdracht van de taalserver mislukt: {error}"
 "lsp.program_missing" = "{name} heeft {command} nodig, maar dat is niet geïnstalleerd. {install}"
+"lsp.check_settings" = "Controleer `command` onder [lsp.{name}] in je instellingen."
 
 "cmd.replace_in_files" = "Zoeken: Vervangen in bestanden"
 "search.replace_placeholder" = "Vervangen"

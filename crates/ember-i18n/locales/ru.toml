@@ -235,6 +235,7 @@
 "lsp.edit_skipped" = "Операции с файлами от языкового сервера ({count}) не применены (создание, переименование и удаление файлов пока не поддерживаются)."
 "lsp.command_failed" = "Команда языкового сервера завершилась ошибкой: {error}"
 "lsp.program_missing" = "{name} требуется {command}, но он не установлен. {install}"
+"lsp.check_settings" = "Проверьте `command` в разделе [lsp.{name}] настроек."
 
 "cmd.replace_in_files" = "Поиск: Заменить в файлах"
 "search.replace_placeholder" = "Заменить"

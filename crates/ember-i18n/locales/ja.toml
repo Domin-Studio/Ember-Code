@@ -235,6 +235,7 @@
 "lsp.edit_skipped" = "言語サーバーからのファイル操作 {count} 件は適用されませんでした (ファイルの作成・名前変更・削除はまだサポートされていません)。"
 "lsp.command_failed" = "言語サーバーのコマンドが失敗しました: {error}"
 "lsp.program_missing" = "{name} には {command} が必要ですが、インストールされていません。{install}"
+"lsp.check_settings" = "設定の [lsp.{name}] にある `command` を確認してください。"
 
 "cmd.replace_in_files" = "検索: 複数ファイルで置換"
 "search.replace_placeholder" = "置換"

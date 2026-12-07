@@ -1124,10 +1124,14 @@ fn named_language_servers(
                     continue;
                 }
                 match msg["method"].as_str().unwrap_or("") {
-                    "initialize" => send(
-                        &mut out,
-                        reply(json!({"capabilities": {"textDocumentSync": 1, "codeActionProvider": true}})),
-                    ),
+                    "initialize" => {
+                        let options = msg["params"]["initializationOptions"].clone();
+                        log.lock().unwrap().push((format!("init:{name}"), options));
+                        send(
+                            &mut out,
+                            reply(json!({"capabilities": {"textDocumentSync": 1, "codeActionProvider": true}})),
+                        )
+                    }
                     "initialized" => send(
                         &mut out,
                         json!({"jsonrpc": "2.0", "id": 900, "method": "workspace/configuration",
@@ -3564,4 +3568,91 @@ fn multiline_input_moves_between_lines_and_keeps_pasted_newlines(cx: &mut TestAp
     assert!(sel.is_empty() && sel.start > 20 && sel.start < 80, "{sel:?}");
     cx.simulate_keystrokes("up");
     assert_eq!(input.read_with(cx, |i, _| i.selection_for_test()).0, 0..0);
+}
+
+#[gpui::test]
+fn lsp_settings_change_disable_and_add_servers(cx: &mut TestAppContext) {
+    use ember_lsp::serde_json::json;
+    init(cx);
+    let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let launches = std::sync::Arc::new(std::sync::Mutex::new(Vec::<(String, String, Vec<String>)>::new()));
+    let inner = named_language_servers(log.clone());
+    let recorded = launches.clone();
+    let launcher: crate::lsp::Launcher = std::sync::Arc::new(move |config, root, on_event| {
+        recorded.lock().unwrap().push((config.name.clone(), config.command.clone(), config.args.clone()));
+        inner(config, root, on_event)
+    });
+    crate::lsp::TEST_LAUNCHER.with(|t| *t.borrow_mut() = Some(launcher));
+    let set_lsp = |cx: &mut VisualTestContext, toml_text: &str| {
+        let table: std::collections::BTreeMap<String, ember_settings::LspServerSettings> =
+            toml::from_str(toml_text).unwrap();
+        cx.update(|_, cx| gpui::BorrowAppContext::update_global::<SettingsState, _>(cx, |s, _| s.0.lsp = table));
+        cx.run_until_parked();
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("proj");
+    std::fs::create_dir(&root).unwrap();
+    let file = root.join("main.rs");
+    std::fs::write(
+        &file,
+        "fn main() {}
+",
+    )
+    .unwrap();
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+
+    // (Opening a folder reads its settings, so they are set after.)
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_folder(root.clone(), window, cx)));
+    cx.run_until_parked();
+    // The built-in rust-analyzer with other arguments, settings and startup options.
+    set_lsp(
+        cx,
+        r#"
+        [rust-analyzer]
+        args = ["--log", "x"]
+        initialization_options = { cargo = { features = "all" } }
+        settings = { rust-analyzer = { checkOnSave = false } }
+        "#,
+    );
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(file.clone(), window, cx)));
+    cx.run_until_parked();
+    let editor = ws.read_with(cx, |ws, _| ws.active_editor_for_test().unwrap());
+    let messages = |cx: &mut VisualTestContext| {
+        editor.read_with(cx, |e, _| e.diagnostics_for_test().iter().map(|d| d.message.clone()).collect::<Vec<_>>())
+    };
+    let logged = |key: &str| log.lock().unwrap().iter().find(|(n, _)| n == key).map(|(_, v)| v.clone());
+    wait_until(cx, |cx| messages(cx) == ["rust-analyzer says hi"]);
+    assert_eq!(
+        launches.lock().unwrap()[0],
+        ("rust-analyzer".to_string(), "rust-analyzer".to_string(), vec!["--log".to_string(), "x".to_string()])
+    );
+    assert_eq!(logged("init:rust-analyzer"), Some(json!({"cargo": {"features": "all"}})));
+    wait_until(cx, |_| logged("rust-analyzer").is_some());
+    assert_eq!(logged("rust-analyzer"), Some(json!([{"rust-analyzer": {"checkOnSave": false}}])));
+
+    // Switched off, it stops and its problems go.
+    set_lsp(
+        cx,
+        "[rust-analyzer]
+enabled = false
+",
+    );
+    wait_until(cx, |cx| messages(cx).is_empty());
+
+    // A server of one's own for the language starts in its place.
+    set_lsp(
+        cx,
+        r#"
+        [rust-analyzer]
+        enabled = false
+        [my-rust]
+        command = "my-rust-ls"
+        args = ["--stdio"]
+        languages = ["rust"]
+        "#,
+    );
+    wait_until(cx, |cx| messages(cx) == ["my-rust says hi"]);
+    let last = launches.lock().unwrap().last().cloned().unwrap();
+    assert_eq!(last, ("my-rust".to_string(), "my-rust-ls".to_string(), vec!["--stdio".to_string()]));
+    assert_eq!(launches.lock().unwrap().len(), 2, "rust-analyzer wasn't started again");
 }

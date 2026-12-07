@@ -235,6 +235,7 @@
 "lsp.edit_skipped" = "{count} operação(ões) de arquivo do servidor de linguagem não foram aplicadas (criar, renomear ou excluir arquivos ainda não é suportado)."
 "lsp.command_failed" = "O comando do servidor de linguagem falhou: {error}"
 "lsp.program_missing" = "{name} precisa de {command}, que não está instalado. {install}"
+"lsp.check_settings" = "Verifique `command` em [lsp.{name}] nas suas configurações."
 
 "cmd.replace_in_files" = "Pesquisar: Substituir em arquivos"
 "search.replace_placeholder" = "Substituir"

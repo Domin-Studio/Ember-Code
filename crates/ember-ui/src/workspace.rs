@@ -311,6 +311,12 @@ impl Workspace {
             LspEvent::ApplyEdit { edits, encoding } => this.apply_file_edits(edits.clone(), *encoding, window, cx),
         });
         let lsp_changed = cx.observe(&lsp, |_, _, cx| cx.notify());
+        // `[lsp.<name>]` settings: applied now and whenever settings change.
+        lsp.update(cx, |l, cx| l.set_user_settings(cx.settings().lsp.clone(), cx));
+        let lsp_settings = cx.observe_global::<crate::theme::SettingsState>(|this, cx| {
+            let user = cx.settings().lsp.clone();
+            this.lsp.update(cx, |l, cx| l.set_user_settings(user, cx));
+        });
         // Tests never touch the user's real plugins folder.
         #[cfg(not(test))]
         let plugins_dir = ember_settings::data_dir().map(|d| d.join("plugins"));
@@ -421,6 +427,7 @@ impl Workspace {
                 claude_sub,
                 lsp_sub,
                 lsp_changed,
+                lsp_settings,
                 plugins_sub,
                 plugins_changed,
                 updates_notice,

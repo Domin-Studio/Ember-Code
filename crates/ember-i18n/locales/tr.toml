@@ -235,6 +235,7 @@
 "lsp.edit_skipped" = "Dil sunucusundan gelen {count} dosya işlemi uygulanmadı (dosya oluşturma, yeniden adlandırma veya silme henüz desteklenmiyor)."
 "lsp.command_failed" = "Dil sunucusu komutu başarısız oldu: {error}"
 "lsp.program_missing" = "{name} için {command} gerekli, ancak yüklü değil. {install}"
+"lsp.check_settings" = "Ayarlarınızda [lsp.{name}] altındaki `command` değerini denetleyin."
 
 "cmd.replace_in_files" = "Ara: Dosyalarda Değiştir"
 "search.replace_placeholder" = "Değiştir"
