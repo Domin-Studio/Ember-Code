@@ -55,7 +55,7 @@ Each milestone ships as reviewed pull requests. Nothing is called "supported" un
 - ✅ LSP: outline (symbols of the active file under the Explorer)
 - ✅ LSP: inlay hints (types, parameter names; `editor.inlay_hints`)
 - ✅ LSP: workspace symbols (Go to Symbol in Workspace, Ctrl+T)
-- ⏳ LSP: semantic tokens
+- ✅ LSP: semantic highlighting (semantic tokens over the grammar's colours; `editor.semantic_highlighting`)
 - ✅ DAP debugger: breakpoints, stepping, variables, watch, call stack, debug console (debugpy, lldb-dap, CodeLLDB, gdb, custom)
 - ✅ Debugger: conditional breakpoints, hit counts and logpoints
 - ⏳ Debugger: exception breakpoints, multi-thread UI, breakpoints following edits, run-in-terminal

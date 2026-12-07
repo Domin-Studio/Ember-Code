@@ -364,6 +364,8 @@
 "settings.editor.bracket_colors.desc" = "Раскрашивает (), [] и {} по глубине вложенности, чтобы парные скобки были одного цвета."
 "settings.editor.inline_diagnostics" = "Проблемы в строке"
 "settings.editor.inline_diagnostics.desc" = "Показывает самую серьёзную ошибку или предупреждение в конце строки и подсвечивает строку."
+"settings.editor.semantic_highlighting" = "Семантическая подсветка"
+"settings.editor.semantic_highlighting.desc" = "Раскрашивать код по сведениям языкового сервера (параметры, константы, макросы…) поверх подсветки грамматики."
 "settings.editor.inlay_hints" = "Встроенные подсказки"
 "settings.editor.inlay_hints.desc" = "Показывать подсказки языкового сервера прямо в коде, например имена параметров и выведенные типы."
 "settings.workbench.theme" = "Цветовая тема"

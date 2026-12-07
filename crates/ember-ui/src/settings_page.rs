@@ -64,6 +64,7 @@ const SPECS: &[Spec] = &[
     spec("editor", "format_on_save", Kind::Bool),
     spec("editor", "bracket_colors", Kind::Bool),
     spec("editor", "inline_diagnostics", Kind::Bool),
+    spec("editor", "semantic_highlighting", Kind::Bool),
     spec("editor", "inlay_hints", Kind::Bool),
     spec("workbench", "theme", Kind::Choice),
     spec("workbench", "language", Kind::Choice),

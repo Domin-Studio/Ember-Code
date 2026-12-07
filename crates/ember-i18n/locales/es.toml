@@ -364,6 +364,8 @@
 "settings.editor.bracket_colors.desc" = "Colorea (), [] y {} según su anidamiento, para que cada par comparta color."
 "settings.editor.inline_diagnostics" = "Problemas en línea"
 "settings.editor.inline_diagnostics.desc" = "Muestra el error o la advertencia más grave de cada línea al final de la línea y la resalta."
+"settings.editor.semantic_highlighting" = "Resaltado semántico"
+"settings.editor.semantic_highlighting.desc" = "Colorea el código según lo que el servidor de lenguaje sabe de él (parámetros, constantes, macros…), sobre el resaltado de la gramática."
 "settings.editor.inlay_hints" = "Sugerencias insertadas"
 "settings.editor.inlay_hints.desc" = "Muestra las sugerencias del servidor de lenguaje dentro del código, como nombres de parámetros y tipos inferidos."
 "settings.workbench.theme" = "Tema de color"

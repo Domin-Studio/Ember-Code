@@ -364,6 +364,8 @@
 "settings.editor.bracket_colors.desc" = "Kleurt (), [] en {} naar nestdiepte, zodat bij elkaar horende paren dezelfde kleur hebben."
 "settings.editor.inline_diagnostics" = "Problemen in de regel"
 "settings.editor.inline_diagnostics.desc" = "Toont de ernstigste fout of waarschuwing van elke regel aan het einde ervan en kleurt de regel."
+"settings.editor.semantic_highlighting" = "Semantische markering"
+"settings.editor.semantic_highlighting.desc" = "Kleur code naar wat de taalserver ervan weet (parameters, constanten, macro's…), bovenop de markering van de grammatica."
 "settings.editor.inlay_hints" = "Inlay-hints"
 "settings.editor.inlay_hints.desc" = "Toon hints van de taalserver in de code, zoals parameternamen en afgeleide typen."
 "settings.workbench.theme" = "Kleurthema"

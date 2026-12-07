@@ -364,6 +364,8 @@
 "settings.editor.bracket_colors.desc" = "(), [] ve {} ayraçlarını iç içe geçme derinliğine göre renklendirir; eşleşen çiftler aynı renkte olur."
 "settings.editor.inline_diagnostics" = "Satır içi sorunlar"
 "settings.editor.inline_diagnostics.desc" = "Her satırın en ciddi hata veya uyarısını satır sonunda gösterir ve satırı renklendirir."
+"settings.editor.semantic_highlighting" = "Anlamsal vurgulama"
+"settings.editor.semantic_highlighting.desc" = "Kodu dil sunucusunun bildiklerine göre (parametreler, sabitler, makrolar…) dilbilgisi vurgusunun üzerine renklendirir."
 "settings.editor.inlay_hints" = "Satır içi ipuçları"
 "settings.editor.inlay_hints.desc" = "Dil sunucusunun ipuçlarını kodun içinde gösterir; örneğin parametre adları ve çıkarılan türler."
 "settings.workbench.theme" = "Renk teması"
