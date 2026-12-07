@@ -73,7 +73,7 @@ path = "snippets/node.json"
 {
   "Event handler": {
     "prefix": ["on", "event"],
-    "body": ["client.on('${1:ready}', (${2:client}) => {", "	$0", "});"],
+    "body": ["client.on('${1:ready}', (${2:client}) => {", "\t$0", "});"],
     "description": "discord.js event handler"
   }
 }
