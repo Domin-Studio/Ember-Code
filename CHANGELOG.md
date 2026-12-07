@@ -4,6 +4,9 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 ### Added
+- **`ember-plugin import-icons`** converts a VS Code file icon theme (such as vscode-icons or Material Icon
+  Theme) into an Ember Code plugin: icons, file extensions, file names and folder names. Font icons,
+  `languageIds` and light variants are left out and counted. Themes may now have up to 20 000 mappings.
 - **Plugin API 0.6**: plugins can make HTTPS requests to the hosts their `net:` permissions name (`fetch`) and
   keep secrets such as API tokens in the system's credential store (`secret-get`, `secret-set`, `secret-delete`;
   permission `secrets`). Windows uses the Credential Manager, macOS the Keychain, and Linux a file only you can read.
