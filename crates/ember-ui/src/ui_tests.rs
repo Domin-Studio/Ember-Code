@@ -2744,3 +2744,34 @@ fn plugin_snippets_expand_with_tab_stops(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("tab");
     assert!(text(&editor, cx).contains("msg`);    \n"), "{}", text(&editor, cx));
 }
+
+/// Every snippet file in the plugins repo loads and parses: placeholders become tab stops and none
+/// is left unparsed. Needs EMBER_TEST_PLUGINS_REPO.
+#[test]
+#[ignore]
+fn real_plugin_snippet_files_parse() {
+    let repo = std::path::PathBuf::from(std::env::var("EMBER_TEST_PLUGINS_REPO").expect("set EMBER_TEST_PLUGINS_REPO"));
+    let mut checked = 0;
+    for entry in std::fs::read_dir(repo.join("plugins")).unwrap() {
+        let dir = entry.unwrap().path();
+        let Ok(text) = std::fs::read_to_string(dir.join("plugin.toml")) else { continue };
+        let manifest = ember_plugin_host::Manifest::parse(&text).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
+        for spec in &manifest.snippets {
+            let file = std::fs::read_to_string(dir.join(&spec.path)).unwrap();
+            let defs = crate::editor::snippet::load_snippet_file(&file).unwrap();
+            assert!(!defs.is_empty(), "{}", spec.path);
+            for d in defs {
+                let body = crate::editor::snippet::adapt_body(&d.body, "", "    ");
+                let s = crate::editor::snippet::parse(&body, &Default::default());
+                // A placeholder left unparsed (template literals like `${x}` are fine).
+                let unparsed =
+                    s.text.match_indices("${").any(|(i, _)| s.text[i + 2..].starts_with(|c: char| c.is_ascii_digit()));
+                assert!(!unparsed, "{} `{}`: unparsed placeholder in {:?}", spec.path, d.prefix, s.text);
+                assert!(!s.stops.is_empty() || d.body.contains('$'), "{} `{}` has no tab stops", spec.path, d.prefix);
+                checked += 1;
+            }
+        }
+    }
+    eprintln!("{checked} snippets parsed");
+    assert!(checked > 0);
+}
