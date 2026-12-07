@@ -9,6 +9,9 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
   line; clicking one keeps that side and removes the markers, as one undo step. The diff3 style (`|||||||` base section)
   works too. The same actions are commands for the conflict at the cursor, along with *Next/Previous Conflict*. VS Code's
   `merge-conflict.*` key bindings are imported.
+- **Git: Open Changes Side by Side** shows the file at HEAD on the left and the working tree on the right,
+  in two editor columns. Changed lines line up, with blank filler rows where one side has no matching line,
+  and the two sides scroll together.
 - **Outline** under the Explorer: the active file's symbols from its language server, nested, with the one
   the cursor is in highlighted. Click a symbol to select its name in the editor. It updates when you switch
   files and shortly after you stop typing, and fills in once a server that was still starting is ready.

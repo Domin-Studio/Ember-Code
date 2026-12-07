@@ -13,7 +13,7 @@ mod status;
 
 pub use blame::{BlameLine, date_of, parse_porcelain};
 pub use conflict::{Conflict, Resolution, find_conflicts, may_have_conflicts};
-pub use diff::{DiffRow, Hunk, HunkKind, RowKind, diff_rows, line_diff};
+pub use diff::{DiffRow, Hunk, HunkKind, RowKind, diff_rows, line_diff, side_by_side};
 pub use status::{Change, Entry, Status, parse_status};
 
 use std::ffi::OsStr;
