@@ -4,8 +4,9 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 ### Added
-- `ember-bench`: repeatable timings of the editor core on large generated inputs (100 MB of text, a 10 MB line,
-  4 MB of Rust, a 100 000-file project). Results and the comparison with ripgrep are in `PERFORMANCE.md`.
+- **Plugin API 0.7: panels**. A plugin with the `ui.panel` permission can show a panel of rows in the sidebar's new
+  Plugins view, with a title, nested rows and muted descriptions. Clicking a row runs one of the plugin's commands.
+  The view's activity-bar button appears only once a plugin shows a panel.
 - **`ember-plugin import-icons`** converts a VS Code file icon theme (such as vscode-icons or Material Icon
   Theme) into an Ember Code plugin: icons, file extensions, file names and folder names. Font icons,
   `languageIds` and light variants are left out and counted. Themes may now have up to 20 000 mappings.
@@ -275,9 +276,6 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
   palette commands, show status-bar text, notify, and read files in the open folder. *Plugins:
   Install from Folder…*, *Show Running Plugins*, *Open Plugins Folder*. Example: `sdk/examples/word-count`.
 ### Fixed
-- Typing in a file too large to parse within the time budget (about 4 MB of code) no longer stalls: every keystroke
-  used to retry the full parse (up to 0.5 s each). Parsing resumes when the file shrinks to half that size.
-- Opening a large file no longer freezes the window: decoding and the first syntax parse run in the background.
 - Editor tabs for long file names no longer push the close button out of the tab: a tab is at most 240 px wide,
   the name is cut off with "…", and hovering it shows the full name.
 - Windows: a program that printed several lines and exited at once (for example `cmd /c "echo a & echo b"`, or a
