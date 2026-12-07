@@ -32,6 +32,8 @@ pub struct EditorSettings {
     pub minimap: bool,
     /// Format the document (plugin formatter or language server) before saving.
     pub format_on_save: bool,
+    /// Show each line's most severe problem after the end of the line.
+    pub inline_diagnostics: bool,
 }
 
 impl Default for EditorSettings {
@@ -51,6 +53,7 @@ impl Default for EditorSettings {
             word_wrap: false,
             minimap: true,
             format_on_save: false,
+            inline_diagnostics: true,
         }
     }
 }
