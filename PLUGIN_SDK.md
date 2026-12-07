@@ -237,6 +237,23 @@ src = "icons/folder-src-open.svg"
 
 Icon files are packed with the plugin. Paths must be relative `.svg` or `.png` files inside it.
 
+### Import a VS Code icon theme
+`ember-plugin import-icons` turns an unpacked VS Code icon theme extension (the folder with its
+`package.json`) into a plugin folder:
+
+```sh
+ember-plugin import-icons ./vscode-icons yourname.vscode-icons out/vscode-icons
+ember-plugin import-icons ./material-icon-theme yourname.material-icons --theme material-icon-theme
+```
+
+`--theme` picks one theme when the extension has several (the first is used otherwise). The default,
+file, folder and open-folder icons, file extensions, file names and folder names are converted, with
+their SVG or PNG files. Left out, and counted in the summary: font icons, `languageIds` mappings (Ember
+picks icons by name) and the light and high-contrast variants. A theme may have at most 20 000 mappings.
+
+The extension's licence is copied to `LICENSE-ICONS`. Check that it allows the icons to be
+redistributed before you publish the plugin.
+
 ## Write a plugin (Rust)
 The `ember-plugin` tool (in this repository: `cargo install --path crates/ember-plugin-cli`) does the steps:
 
