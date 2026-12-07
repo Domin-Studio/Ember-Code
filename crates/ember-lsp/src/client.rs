@@ -216,7 +216,10 @@ impl Client {
                                     let _ = write_message(&mut *w, &reply);
                                 }
                                 // The editor acts on some requests after we've answered.
-                                if method == "workspace/diagnostic/refresh" {
+                                if method == "workspace/diagnostic/refresh"
+                                    || method == "workspace/semanticTokens/refresh"
+                                    || method == "workspace/inlayHint/refresh"
+                                {
                                     on_notification(ServerNotification::Notification { method, params });
                                 }
                             }
@@ -336,6 +339,63 @@ impl Client {
                         ..Default::default()
                     }),
                     rename: Some(lsp_types::RenameClientCapabilities::default()),
+                    semantic_tokens: Some(lsp_types::SemanticTokensClientCapabilities {
+                        dynamic_registration: None,
+                        requests: lsp_types::SemanticTokensClientCapabilitiesRequests {
+                            range: None,
+                            full: Some(lsp_types::SemanticTokensFullOptions::Bool(true)),
+                        },
+                        token_types: {
+                            use lsp_types::SemanticTokenType as T;
+                            vec![
+                                T::NAMESPACE,
+                                T::TYPE,
+                                T::CLASS,
+                                T::ENUM,
+                                T::INTERFACE,
+                                T::STRUCT,
+                                T::TYPE_PARAMETER,
+                                T::PARAMETER,
+                                T::VARIABLE,
+                                T::PROPERTY,
+                                T::ENUM_MEMBER,
+                                T::EVENT,
+                                T::FUNCTION,
+                                T::METHOD,
+                                T::MACRO,
+                                T::KEYWORD,
+                                T::MODIFIER,
+                                T::COMMENT,
+                                T::STRING,
+                                T::NUMBER,
+                                T::REGEXP,
+                                T::OPERATOR,
+                                T::DECORATOR,
+                            ]
+                        },
+                        token_modifiers: {
+                            use lsp_types::SemanticTokenModifier as M;
+                            vec![
+                                M::DECLARATION,
+                                M::DEFINITION,
+                                M::READONLY,
+                                M::STATIC,
+                                M::DEPRECATED,
+                                M::ABSTRACT,
+                                M::ASYNC,
+                                M::MODIFICATION,
+                                M::DOCUMENTATION,
+                                M::DEFAULT_LIBRARY,
+                            ]
+                        },
+                        formats: vec![lsp_types::TokenFormat::RELATIVE],
+                        overlapping_token_support: Some(false),
+                        multiline_token_support: Some(false),
+                        server_cancel_support: Some(true),
+                        // The grammar's highlighting stays; the server's is drawn over it.
+                        augments_syntax_tokens: Some(true),
+                    }),
+                    inlay_hint: Some(lsp_types::InlayHintClientCapabilities::default()),
                     signature_help: Some(lsp_types::SignatureHelpClientCapabilities {
                         signature_information: Some(lsp_types::SignatureInformationSettings {
                             documentation_format: Some(vec![MarkupKind::PlainText, MarkupKind::Markdown]),
@@ -375,6 +435,10 @@ impl Client {
                     // We answer workspace/configuration (with the server's settings, if any).
                     configuration: Some(true),
                     diagnostic: Some(lsp_types::DiagnosticWorkspaceClientCapabilities { refresh_support: Some(true) }),
+                    semantic_tokens: Some(lsp_types::SemanticTokensWorkspaceClientCapabilities {
+                        refresh_support: Some(true),
+                    }),
+                    inlay_hint: Some(lsp_types::InlayHintWorkspaceClientCapabilities { refresh_support: Some(true) }),
                     workspace_edit: Some(lsp_types::WorkspaceEditClientCapabilities {
                         document_changes: Some(true),
                         ..Default::default()

@@ -152,6 +152,10 @@ pub struct Workspace {
     /// The Outline section under the Explorer.
     outline: Entity<crate::outline::OutlinePanel>,
     _outline_events: Subscription,
+    /// The Problems list, shown in the bottom panel instead of the terminal.
+    problems: Entity<crate::problems::ProblemsPanel>,
+    problems_visible: bool,
+    _problems_events: Subscription,
     /// Bumped each time the palette opens, so its entrance animation replays.
     palette_seq: usize,
     /// Recently opened folders, newest first.
@@ -344,11 +348,29 @@ impl Workspace {
             LspEvent::ApplyEdit { edits, encoding } => this.apply_file_edits(edits.clone(), *encoding, window, cx),
         });
         let lsp_changed = cx.observe(&lsp, |_, _, cx| cx.notify());
+        // `[lsp.<name>]` settings: applied now and whenever settings change.
+        lsp.update(cx, |l, cx| l.set_user_settings(cx.settings().lsp.clone(), cx));
+        let lsp_settings = cx.observe_global::<crate::theme::SettingsState>(|this, cx| {
+            let user = cx.settings().lsp.clone();
+            this.lsp.update(cx, |l, cx| l.set_user_settings(user, cx));
+        });
         let outline = cx.new(|cx| crate::outline::OutlinePanel::new(lsp.clone(), cx));
         let outline_events =
             cx.subscribe_in(&outline, window, |this, _, ev: &crate::outline::OutlineEvent, window, cx| match ev {
                 crate::outline::OutlineEvent::Reveal { path, range, encoding } => {
                     this.open_file_lsp(path.clone(), *range, *encoding, window, cx);
+                }
+            });
+        let problems = cx.new(|cx| crate::problems::ProblemsPanel::new(lsp.clone(), cx));
+        let problems_events =
+            cx.subscribe_in(&problems, window, |this, _, ev: &crate::problems::ProblemsEvent, window, cx| match ev {
+                crate::problems::ProblemsEvent::Open { path, range, encoding } => {
+                    this.open_file_lsp(path.clone(), *range, *encoding, window, cx);
+                }
+                crate::problems::ProblemsEvent::Close => {
+                    this.problems_visible = false;
+                    this.focus_editor_or_workspace(window, cx);
+                    cx.notify();
                 }
             });
         // Tests never touch the user's real plugins folder.
@@ -426,6 +448,9 @@ impl Workspace {
             symbol_search: None,
             outline,
             _outline_events: outline_events,
+            problems,
+            problems_visible: false,
+            _problems_events: problems_events,
             palette_seq: 0,
             recent: load_recent(),
             rename_target: None,
@@ -465,6 +490,7 @@ impl Workspace {
                 claude_sub,
                 lsp_sub,
                 lsp_changed,
+                lsp_settings,
                 plugins_sub,
                 plugins_changed,
                 updates_notice,
@@ -518,6 +544,7 @@ impl Workspace {
         let folder = self.root.as_ref().map(|r| r.path.clone());
         self.git.update(cx, |g, cx| g.open(folder.clone(), cx));
         self.lsp.update(cx, |l, cx| l.set_root(folder.clone(), cx));
+        self.problems.update(cx, |p, cx| p.set_root(folder.clone(), cx));
         self.claude.update(cx, |c, cx| c.set_root(folder.clone(), cx));
         self.plugins.update(cx, |p, cx| p.set_workspace(folder, cx));
         if let Some((panel, _)) = &self.terminal {
@@ -1408,6 +1435,9 @@ impl Workspace {
                 cx.notify();
             }
             TerminalPanelEvent::Error(e) => this.notify(e.clone(), true, cx),
+            TerminalPanelEvent::TaskProblems(task, owner, problems) => {
+                this.lsp.update(cx, |l, cx| l.set_task_problems(task, owner, problems.clone(), cx));
+            }
             TerminalPanelEvent::OpenFile(path, line, col) => {
                 let line = line.unwrap_or(1).saturating_sub(1);
                 let col = col.unwrap_or(1).saturating_sub(1);
@@ -1425,6 +1455,23 @@ impl Workspace {
         }
     }
 
+    /// Shows the Problems list in the bottom panel (in place of the terminal), or hides it.
+    pub(crate) fn on_toggle_problems(&mut self, _: &ToggleProblems, window: &mut Window, cx: &mut Context<Self>) {
+        if self.problems_visible {
+            self.problems_visible = false;
+            self.focus_editor_or_workspace(window, cx);
+        } else {
+            self.problems_visible = true;
+            self.terminal_visible = false;
+        }
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn problems_for_test(&self) -> Option<Entity<crate::problems::ProblemsPanel>> {
+        self.problems_visible.then(|| self.problems.clone())
+    }
+
     fn on_toggle_terminal(&mut self, _: &ToggleTerminal, window: &mut Window, cx: &mut Context<Self>) {
         let panel = self.terminal_panel(window, cx);
         if self.terminal_visible {
@@ -1432,6 +1479,7 @@ impl Workspace {
             self.focus_editor_or_workspace(window, cx);
         } else {
             self.terminal_visible = true;
+            self.problems_visible = false;
             if panel.read(cx).is_empty() {
                 panel.update(cx, |p, cx| p.new_terminal(None, window, cx));
             } else {
@@ -1486,6 +1534,7 @@ impl Workspace {
         };
         let panel = self.terminal_panel(window, cx);
         self.terminal_visible = true;
+        self.problems_visible = false;
         panel.update(cx, |p, cx| p.run_program(profile, window, cx));
         cx.notify();
     }
@@ -1521,9 +1570,26 @@ impl Workspace {
     fn run_task(&mut self, task: crate::tasks::Task, window: &mut Window, cx: &mut Context<Self>) {
         let panel = self.terminal_panel(window, cx);
         self.terminal_visible = true;
-        panel.update(cx, |p, cx| p.run_command(&task.command, window, cx));
+        self.problems_visible = false;
+        // With a problem matcher, errors in the output go to the Problems list.
+        let output = task.matcher.clone().zip(self.root.as_ref()).map(|(matcher, root)| crate::terminal::TaskOutput {
+            name: task.name.clone(),
+            matcher,
+            background: task.background.clone(),
+            root: root.path.clone(),
+        });
+        panel.update(cx, |p, cx| p.run_task(&task.command, output, window, cx));
         self.last_task = Some(task);
         cx.notify();
+    }
+
+    /// Runs the folder's task called `name` (debug builds: `EMBER_DEV_OPEN=task=NAME`).
+    #[cfg(debug_assertions)]
+    pub(crate) fn run_task_named(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.root.as_ref().map(|r| r.path.clone()) else { return };
+        if let Some(task) = crate::tasks::detect(&root).0.into_iter().find(|t| t.name == name) {
+            self.run_task(task, window, cx);
+        }
     }
 
     #[cfg(test)]
@@ -1534,6 +1600,7 @@ impl Workspace {
     fn on_new_terminal(&mut self, _: &NewTerminal, window: &mut Window, cx: &mut Context<Self>) {
         let panel = self.terminal_panel(window, cx);
         self.terminal_visible = true;
+        self.problems_visible = false;
         panel.update(cx, |p, cx| p.new_terminal(None, window, cx));
         cx.notify();
     }
@@ -3665,18 +3732,30 @@ impl Workspace {
         let lsp = self.lsp.read(cx);
         let (errors, warnings) = lsp.diagnostic_counts();
         let status = lsp.status();
-        if errors == 0 && warnings == 0 && status.is_none() {
+        if self.root.is_none() && errors == 0 && warnings == 0 && status.is_none() {
             return None;
         }
+        let muted = |n: usize, color| if n > 0 { c(color) } else { c(ui.text_muted) };
         Some(
             div()
                 .flex()
                 .items_center()
                 .gap_2()
-                .px_2()
-                .when(errors > 0, |d| d.child(div().text_color(c(ui.error)).child(format!("⊗ {errors}"))))
-                .when(warnings > 0, |d| d.child(div().text_color(c(ui.warning)).child(format!("⚠ {warnings}"))))
-                .when_some(status, |d, s| d.child(s))
+                .child(
+                    div()
+                        .id("status-problems")
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px_2()
+                        .cursor_pointer()
+                        .hover(|d| d.bg(c(ui.hover)))
+                        .tooltip(crate::ui_kit::tooltip(t("cmd.toggle_problems"), Some("ctrl-shift-m")))
+                        .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleProblems), cx))
+                        .child(div().text_color(muted(errors, ui.error)).child(format!("⊗ {errors}")))
+                        .child(div().text_color(muted(warnings, ui.warning)).child(format!("⚠ {warnings}"))),
+                )
+                .when_some(status, |d, s| d.child(div().px_2().child(s)))
                 .into_any_element(),
         )
     }
@@ -3933,6 +4012,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_find_in_files))
             .on_action(cx.listener(Self::on_replace_in_files))
             .on_action(cx.listener(Self::on_toggle_terminal))
+            .on_action(cx.listener(Self::on_toggle_problems))
             .on_action(cx.listener(Self::on_show_source_control))
             .on_action(cx.listener(Self::on_install_plugin))
             .on_action(cx.listener(Self::on_show_plugins))
@@ -4027,7 +4107,13 @@ impl Render for Workspace {
                             .min_w_0()
                             .child(div().flex_1().min_h_0().child(main))
                             .when_some(
-                                self.terminal.as_ref().filter(|_| self.terminal_visible).map(|(p, _)| p.clone()),
+                                self.terminal
+                                    .as_ref()
+                                    .filter(|_| self.terminal_visible)
+                                    .map(|(p, _)| p.clone().into_any_element())
+                                    .or_else(|| {
+                                        self.problems_visible.then(|| self.problems.clone().into_any_element())
+                                    }),
                                 |d, panel| {
                                     d.child(
                                         // Drag handle to resize the panel.
