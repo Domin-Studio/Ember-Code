@@ -1938,17 +1938,17 @@ fn a_plugin_program_terminal_stays_open_after_the_program_ends(cx: &mut TestAppC
     let (ws, cx) = cx.add_window_view(Workspace::new);
     let store = ws.read_with(cx, |ws, _| ws.plugins_for_test());
     let (program, args): (&str, Vec<String>) = if cfg!(windows) {
-        ("cmd.exe", ["/d", "/c", "ping -n 2 127.0.0.1 >nul & echo kept-output & exit 3"].map(String::from).to_vec())
+        ("cmd.exe", ["/d", "/c", "echo kept-output & exit 3"].map(String::from).to_vec())
     } else {
-        ("sh", ["-c", "sleep 1; echo kept-output; exit 3"].map(String::from).to_vec())
+        ("sh", ["-c", "echo kept-output; exit 3"].map(String::from).to_vec())
     };
     let effect = ember_plugin_host::Effect::OpenTerminal { title: "Run".into(), program: program.into(), args };
     cx.update(|_, cx| store.update(cx, |s, cx| s.apply_for_test(vec![effect], cx)));
     wait_until_for(cx, 30, |cx| ws.read_with(cx, |ws, _| ws.terminal_for_test()).is_some());
     let panel = ws.read_with(cx, |ws, _| ws.terminal_for_test()).unwrap();
     let view = panel.read_with(cx, |p, _| p.active_view()).expect("the program's terminal");
-    // The program takes a moment, like real ones: on Windows, output of a program that ends
-    // before the terminal first sizes itself can be lost (ConPTY).
+    // The program prints and ends at once: the terminal starts it at its shown size, so a
+    // Windows console doesn't lose the output to a resize right after the start.
     // (The exit can be reported before the last output is drawn.)
     wait_until_for(cx, 30, |cx| {
         view.read_with(cx, |v, _| v.exited_for_test().is_some() && v.screen_for_test().contains("kept-output"))
