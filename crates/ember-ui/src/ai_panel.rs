@@ -11,8 +11,8 @@ use gpui::{
     App, AppContext, Context, Entity, FocusHandle, Focusable, KeyBinding, ScrollHandle, SharedString, Task, Window,
     actions, div, prelude::*, px, svg,
 };
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 actions!(ai_chat, [SendToAi, StopAi]);
 
@@ -23,40 +23,77 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
-/// Where API keys are kept, one per provider.
+/// Where API keys are kept: up to [`ember_ai::MAX_KEYS`] per provider, in
+/// slots 0, 1, 2… (used in that order).
 pub trait KeyStore: Send + Sync {
-    fn get(&self, provider: Provider) -> Result<Option<String>, String>;
-    fn set(&self, provider: Provider, key: &str) -> Result<(), String>;
-    fn delete(&self, provider: Provider) -> Result<(), String>;
+    fn get(&self, provider: Provider, slot: usize) -> Result<Option<String>, String>;
+    fn set(&self, provider: Provider, slot: usize, key: &str) -> Result<(), String>;
+    fn delete(&self, provider: Provider, slot: usize) -> Result<(), String>;
 }
 
 /// Keys in memory, for tests.
 #[cfg(test)]
 #[derive(Default)]
-pub struct MemoryKeys(std::sync::Mutex<std::collections::HashMap<Provider, String>>);
+pub struct MemoryKeys(std::sync::Mutex<std::collections::HashMap<(Provider, usize), String>>);
 
 #[cfg(test)]
 impl KeyStore for MemoryKeys {
-    fn get(&self, provider: Provider) -> Result<Option<String>, String> {
-        Ok(self.0.lock().unwrap_or_else(|e| e.into_inner()).get(&provider).cloned())
+    fn get(&self, provider: Provider, slot: usize) -> Result<Option<String>, String> {
+        Ok(self.0.lock().unwrap_or_else(|e| e.into_inner()).get(&(provider, slot)).cloned())
     }
-    fn set(&self, provider: Provider, key: &str) -> Result<(), String> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).insert(provider, key.into());
+    fn set(&self, provider: Provider, slot: usize, key: &str) -> Result<(), String> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).insert((provider, slot), key.into());
         Ok(())
     }
-    fn delete(&self, provider: Provider) -> Result<(), String> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).remove(&provider);
+    fn delete(&self, provider: Provider, slot: usize) -> Result<(), String> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).remove(&(provider, slot));
         Ok(())
     }
 }
 
-/// Sends a chat on a background thread, calling the callback with each piece
-/// of the reply; returns the whole reply.
-pub type ChatFn = Arc<
-    dyn Fn(&Endpoint, Option<&str>, &[Message], &AtomicBool, &mut dyn FnMut(&str)) -> Result<String, AiError>
-        + Send
-        + Sync,
->;
+/// The provider's keys, in order.
+fn stored_keys(store: &dyn KeyStore, provider: Provider) -> Result<Vec<String>, String> {
+    let mut keys = Vec::new();
+    for slot in 0..ember_ai::MAX_KEYS {
+        if let Some(k) = store.get(provider, slot)?.filter(|k| !k.is_empty()) {
+            keys.push(k);
+        }
+    }
+    Ok(keys)
+}
+
+/// Rewrites the provider's keys into slots 0, 1, 2… and clears the rest.
+fn store_keys(store: &dyn KeyStore, provider: Provider, keys: &[String]) -> Result<(), String> {
+    for slot in 0..ember_ai::MAX_KEYS {
+        match keys.get(slot) {
+            Some(k) => store.set(provider, slot, k)?,
+            None => store.delete(provider, slot)?,
+        }
+    }
+    Ok(())
+}
+
+/// One chat to send: where, with which keys (starting at `start`), and what.
+pub struct ChatJob {
+    pub endpoint: Endpoint,
+    pub keys: Vec<String>,
+    pub start: usize,
+    pub system: Option<String>,
+    pub messages: Vec<Message>,
+}
+
+/// What a chat reports while it runs.
+pub enum Progress<'a> {
+    /// More of the reply.
+    Text(&'a str),
+    /// The account behind the key in use is out of credit: moving to key `to`.
+    Switched { to: usize },
+}
+
+/// Sends a chat on a background thread, reporting progress; returns the whole
+/// reply and the key that answered.
+pub type ChatFn =
+    Arc<dyn Fn(&ChatJob, &AtomicBool, &mut dyn FnMut(Progress)) -> Result<(String, usize), AiError> + Send + Sync>;
 /// Lists the models an endpoint offers.
 pub type ModelsFn = Arc<dyn Fn(&Endpoint) -> Result<Vec<String>, AiError> + Send + Sync>;
 
@@ -74,8 +111,19 @@ impl Backend {
         let models_client = client.clone();
         Backend {
             keys: crate::ai_keys::system(),
-            chat: Arc::new(move |endpoint, system, messages, cancel, on_text| {
-                client.chat(endpoint, system, messages, cancel, on_text).map(|r| r.text)
+            chat: Arc::new(move |job, cancel, report| {
+                let report = std::cell::RefCell::new(report);
+                ember_ai::chat_failover(
+                    &client,
+                    &job.endpoint,
+                    &job.keys,
+                    job.start,
+                    job.system.as_deref(),
+                    &job.messages,
+                    cancel,
+                    &mut |t| (report.borrow_mut())(Progress::Text(t)),
+                    &mut |to, _| (report.borrow_mut())(Progress::Switched { to }),
+                )
             }),
             models: Arc::new(move |endpoint| models_client.models(endpoint)),
         }
@@ -96,7 +144,7 @@ fn backend() -> Backend {
     #[cfg(test)]
     return Backend {
         keys: Arc::new(MemoryKeys::default()),
-        chat: Arc::new(|_, _, _, _, _| Err(AiError::Network("no network in tests".into()))),
+        chat: Arc::new(|_, _, _| Err(AiError::Network("no network in tests".into()))),
         models: Arc::new(|_| Err(AiError::Network("no network in tests".into()))),
     };
     #[allow(unreachable_code)]
@@ -121,6 +169,14 @@ pub struct AiPanel {
     provider: Option<Provider>,
     /// Whether the chosen provider has a key (or needs none).
     has_key: bool,
+    /// The provider's stored keys, shown by their last characters.
+    key_tails: Vec<String>,
+    /// The key in use this session (earlier ones ran out of credit).
+    active_key: usize,
+    /// The key box is open to add another key.
+    adding_key: bool,
+    /// A note about the conversation, such as a switch to another key.
+    notice: Option<String>,
     key_input: Entity<TextInput>,
     input: Entity<TextInput>,
     model: String,
@@ -145,6 +201,10 @@ impl AiPanel {
             backend: backend(),
             provider: None,
             has_key: false,
+            key_tails: Vec::new(),
+            active_key: 0,
+            adding_key: false,
+            notice: None,
             key_input: cx.new(|cx| TextInput::masked(t("ai.key_placeholder"), cx)),
             input: cx.new(|cx| TextInput::new(t("ai.placeholder"), cx)),
             model: String::new(),
@@ -164,7 +224,7 @@ impl AiPanel {
     }
 
     pub fn focus_input(&self, window: &mut Window, cx: &App) {
-        let target = if self.provider.is_some() && !self.has_key { &self.key_input } else { &self.input };
+        let target = if self.wants_key() { &self.key_input } else { &self.input };
         target.read(cx).focus_handle(cx).focus(window);
     }
 
@@ -178,50 +238,95 @@ impl AiPanel {
         self.models = None;
         self.models_open = false;
         self.error = None;
-        self.has_key = match self.backend.keys.get(provider) {
-            Ok(k) => !provider.needs_key() || k.is_some_and(|k| !k.is_empty()),
-            Err(e) => {
-                self.error = Some(tf("ai.key_store_failed", &[("error", &e)]));
-                false
-            }
-        };
+        self.active_key = 0;
+        self.adding_key = false;
+        self.notice = None;
+        self.reload_keys();
         if save {
             save_setting(&["ai", "provider"], provider.id(), cx);
         }
         cx.notify();
     }
 
+    /// Whether the key box is shown: the provider needs a key and has none,
+    /// or another key is being added.
+    fn wants_key(&self) -> bool {
+        self.provider.is_some() && (!self.has_key || self.adding_key)
+    }
+
+    /// Reads which keys the provider has.
+    fn reload_keys(&mut self) {
+        let Some(provider) = self.provider else { return };
+        match stored_keys(&*self.backend.keys, provider) {
+            Ok(keys) => {
+                self.key_tails = keys.iter().map(|k| tail(k)).collect();
+                self.has_key = !provider.needs_key() || !keys.is_empty();
+                self.active_key = self.active_key.min(keys.len().saturating_sub(1));
+            }
+            Err(e) => {
+                self.error = Some(tf("ai.key_store_failed", &[("error", &e)]));
+                self.key_tails.clear();
+                self.has_key = !provider.needs_key();
+            }
+        }
+    }
+
+    /// Saves the typed key after the provider's other keys.
     fn save_key(&mut self, cx: &mut Context<Self>) {
         let Some(provider) = self.provider else { return };
         let key = self.key_input.read(cx).text().trim().to_string();
         if key.is_empty() {
             return;
         }
-        match self.backend.keys.set(provider, &key) {
-            Ok(()) => {
-                self.has_key = true;
+        let result = stored_keys(&*self.backend.keys, provider).and_then(|mut keys| {
+            if keys.contains(&key) {
+                return Ok(true);
+            }
+            if keys.len() >= ember_ai::MAX_KEYS {
+                return Ok(false);
+            }
+            keys.push(key);
+            store_keys(&*self.backend.keys, provider, &keys).map(|()| true)
+        });
+        match result {
+            Ok(true) => {
                 self.error = None;
+                self.adding_key = false;
                 self.key_input.update(cx, |i, cx| i.set_text("", cx));
             }
+            Ok(false) => self.error = Some(tf("ai.too_many_keys", &[("count", &ember_ai::MAX_KEYS.to_string())])),
             Err(e) => self.error = Some(tf("ai.key_store_failed", &[("error", &e)])),
         }
+        self.reload_keys();
         cx.notify();
     }
 
-    fn forget_key(&mut self, cx: &mut Context<Self>) {
+    /// Removes key `slot`; the keys after it move up.
+    fn forget_key(&mut self, slot: usize, cx: &mut Context<Self>) {
         let Some(provider) = self.provider else { return };
-        if let Err(e) = self.backend.keys.delete(provider) {
+        let result = stored_keys(&*self.backend.keys, provider).and_then(|mut keys| {
+            if slot < keys.len() {
+                keys.remove(slot);
+            }
+            store_keys(&*self.backend.keys, provider, &keys)
+        });
+        if let Err(e) = result {
             self.error = Some(tf("ai.key_store_failed", &[("error", &e)]));
         }
-        self.has_key = !provider.needs_key();
+        if slot < self.active_key {
+            self.active_key -= 1;
+        }
+        self.reload_keys();
         self.models = None;
         cx.notify();
     }
 
-    /// The address, key and model to use, or why there are none.
-    fn endpoint(&self, cx: &App) -> Result<Endpoint, String> {
+    /// The address, keys and model to use, or why there are none.
+    fn endpoint(&self, cx: &App) -> Result<(Endpoint, Vec<String>), String> {
         let provider = self.provider.ok_or_else(|| t("ai.choose_provider").to_string())?;
-        let key = self.backend.keys.get(provider).map_err(|e| tf("ai.key_store_failed", &[("error", &e)]))?;
+        let keys =
+            stored_keys(&*self.backend.keys, provider).map_err(|e| tf("ai.key_store_failed", &[("error", &e)]))?;
+        let key = keys.get(self.active_key).or(keys.first()).cloned();
         let mut endpoint = Endpoint::new(provider, key);
         if let Some(s) = cx.settings().ai.provider_settings(provider.id())
             && !s.base_url.trim().is_empty()
@@ -229,7 +334,7 @@ impl AiPanel {
             endpoint.base_url = s.base_url.trim().to_string();
         }
         endpoint.model = self.model.clone();
-        Ok(endpoint)
+        Ok((endpoint, keys))
     }
 
     fn set_model(&mut self, model: String, cx: &mut Context<Self>) {
@@ -247,7 +352,7 @@ impl AiPanel {
         self.models_open = !self.models_open;
         if self.models_open && !matches!(self.models, Some(Models::Loaded(_) | Models::Loading(_))) {
             match self.endpoint(cx) {
-                Ok(endpoint) => {
+                Ok((endpoint, _)) => {
                     let list = self.backend.models.clone();
                     let task = cx.spawn(async move |this, cx| {
                         let result = cx.background_spawn(async move { list(&endpoint) }).await;
@@ -279,9 +384,9 @@ impl AiPanel {
         if self.streaming.is_some() {
             return;
         }
-        if self.provider.is_some() && !self.has_key {
+        if self.wants_key() {
             self.save_key(cx);
-            if self.has_key {
+            if !self.wants_key() {
                 self.focus_input(window, cx);
             }
             return;
@@ -290,7 +395,7 @@ impl AiPanel {
         if text.is_empty() {
             return;
         }
-        let endpoint = match self.endpoint(cx) {
+        let (endpoint, keys) = match self.endpoint(cx) {
             Ok(e) => e,
             Err(e) => {
                 self.error = Some(e);
@@ -304,21 +409,37 @@ impl AiPanel {
         let history = self.messages.clone();
         self.messages.push(Message::assistant(""));
         let system = Some(cx.settings().ai.system_prompt.clone()).filter(|s| !s.trim().is_empty());
+        let job = ChatJob {
+            endpoint,
+            start: self.active_key.min(keys.len().saturating_sub(1)),
+            keys,
+            system,
+            messages: history,
+        };
         let cancel = Arc::new(AtomicBool::new(false));
-        let (tx, mut rx) = futures::channel::mpsc::unbounded::<String>();
+        // Text, or the key switched to.
+        let (tx, mut rx) = futures::channel::mpsc::unbounded::<Result<String, usize>>();
         let chat = self.backend.chat.clone();
         let stop = cancel.clone();
         let reply = cx.background_spawn(async move {
-            chat(&endpoint, system.as_deref(), &history, &stop, &mut |piece| {
-                let _ = tx.unbounded_send(piece.to_string());
+            chat(&job, &stop, &mut |progress| {
+                let _ = tx.unbounded_send(match progress {
+                    Progress::Text(t) => Ok(t.to_string()),
+                    Progress::Switched { to } => Err(to),
+                });
             })
         });
         let task = cx.spawn(async move |this, cx| {
             use futures::StreamExt as _;
             while let Some(piece) = rx.next().await {
                 let alive = this.update(cx, |this, cx| {
-                    if let Some(last) = this.messages.last_mut() {
-                        last.text.push_str(&piece);
+                    match piece {
+                        Ok(text) => {
+                            if let Some(last) = this.messages.last_mut() {
+                                last.text.push_str(&text);
+                            }
+                        }
+                        Err(to) => this.switched_to(to),
                     }
                     this.scroll.scroll_to_bottom();
                     cx.notify();
@@ -335,10 +456,17 @@ impl AiPanel {
         cx.notify();
     }
 
-    fn finish(&mut self, result: Result<String, AiError>, cx: &mut Context<Self>) {
+    /// The account behind the key in use ran out of credit; key `to` is used from now on.
+    fn switched_to(&mut self, to: usize) {
+        self.notice =
+            Some(tf("ai.switched_key", &[("from", &(self.active_key + 1).to_string()), ("to", &(to + 1).to_string())]));
+        self.active_key = to;
+    }
+
+    fn finish(&mut self, result: Result<(String, usize), AiError>, cx: &mut Context<Self>) {
         self.streaming = None;
         match result {
-            Ok(_) => {}
+            Ok((_, used)) => self.active_key = used,
             Err(AiError::Cancelled) => {}
             Err(e) => {
                 self.error = Some(match e {
@@ -405,13 +533,29 @@ impl AiPanel {
         self.toggle_models(cx);
     }
     #[cfg(test)]
-    pub(crate) fn forget_key_for_test(&mut self, cx: &mut Context<Self>) {
-        self.forget_key(cx);
+    pub(crate) fn forget_key_for_test(&mut self, slot: usize, cx: &mut Context<Self>) {
+        self.forget_key(slot, cx);
+    }
+    #[cfg(test)]
+    pub(crate) fn add_key_for_test(&mut self, cx: &mut Context<Self>) {
+        self.adding_key = true;
+        cx.notify();
+    }
+    /// The stored keys' tails, the key in use, and the notice shown.
+    #[cfg(test)]
+    pub(crate) fn keys_for_test(&self) -> (Vec<String>, usize, Option<String>) {
+        (self.key_tails.clone(), self.active_key, self.notice.clone())
     }
     #[cfg(test)]
     pub(crate) fn streaming_for_test(&self) -> bool {
         self.streaming.is_some()
     }
+}
+
+/// The last few characters of a key, to tell keys apart without showing them.
+fn tail(key: &str) -> String {
+    let chars: Vec<char> = key.chars().collect();
+    chars[chars.len().saturating_sub(4)..].iter().collect()
 }
 
 /// Saves one `[ai]` value to the user settings file (nothing in tests) and
@@ -563,9 +707,14 @@ impl Render for AiPanel {
                     ),
             )
             .child(div().flex().flex_wrap().gap_1().px_3().pb_2().flex_none().children(providers))
-            // The key, when the provider needs one and none is stored.
-            .when(self.provider.is_some() && !self.has_key, |d| {
+            // The key box: the provider needs a key and has none, or another is being added.
+            .when(self.wants_key(), |d| {
                 let name = self.provider.map(|p| p.name()).unwrap_or_default();
+                let title = if self.has_key {
+                    t("ai.add_key_hint").to_string()
+                } else {
+                    tf("ai.key_needed", &[("provider", &name)])
+                };
                 d.child(
                     div()
                         .flex()
@@ -576,7 +725,7 @@ impl Render for AiPanel {
                         .flex_none()
                         .text_xs()
                         .text_color(c(ui.text_muted))
-                        .child(tf("ai.key_needed", &[("provider", &name)]))
+                        .child(title)
                         .child(
                             div()
                                 .flex()
@@ -605,7 +754,7 @@ impl Render for AiPanel {
                                         .child(t("ai.save_key"))
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.save_key(cx);
-                                            if this.has_key {
+                                            if !this.wants_key() {
                                                 this.focus_input(window, cx);
                                             }
                                         })),
@@ -642,13 +791,42 @@ impl Render for AiPanel {
                                 })
                                 .on_click(cx.listener(|this, _, _, cx| this.toggle_models(cx))),
                         )
-                        .when(needs_key, |d| {
-                            d.child(
-                                link("ai-forget-key", t("ai.forget_key").into())
-                                    .on_click(cx.listener(|this, _, _, cx| this.forget_key(cx))),
-                            )
+                        .when(needs_key && !self.adding_key && self.key_tails.len() < ember_ai::MAX_KEYS, |d| {
+                            d.child(link("ai-add-key", t("ai.add_key").into()).on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    this.adding_key = true;
+                                    this.focus_input(window, cx);
+                                    cx.notify();
+                                },
+                            )))
                         }),
                 )
+                // The stored keys: the one in use is marked; × forgets one.
+                .when(needs_key, |d| {
+                    d.child(div().flex().flex_col().px_3().pb_2().flex_none().text_xs().children(
+                        self.key_tails.iter().enumerate().map(|(i, tail)| {
+                            let in_use = i == self.active_key;
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .text_color(c(if in_use { ui.text } else { ui.text_muted }))
+                                .child(tf("ai.key_label", &[("n", &(i + 1).to_string()), ("tail", tail)]))
+                                .when(in_use, |d| d.child(div().text_color(c(ui.accent)).child(t("ai.key_in_use"))))
+                                .child(
+                                    div()
+                                        .id(("ai-forget-key", i))
+                                        .debug_selector(move || format!("ai-forget-key-{i}"))
+                                        .cursor_pointer()
+                                        .text_color(c(ui.text_disabled))
+                                        .hover(|d| d.text_color(c(ui.error)))
+                                        .tooltip(crate::ui_kit::tooltip(t("ai.forget_key"), None))
+                                        .child("×")
+                                        .on_click(cx.listener(move |this, _, _, cx| this.forget_key(i, cx))),
+                                )
+                        }),
+                    ))
+                })
             })
             .when(self.models_open, |d| {
                 let body: gpui::AnyElement = match &self.models {
@@ -711,6 +889,11 @@ impl Render for AiPanel {
                         }))
                     })
                     .children(transcript)
+                    .when_some(self.notice.clone(), |d, n| {
+                        d.child(
+                            div().debug_selector(|| "ai-notice".into()).text_xs().text_color(c(ui.text_muted)).child(n),
+                        )
+                    })
                     .when(running, |d| d.child(div().text_xs().text_color(c(ui.text_muted)).child(t("ai.working"))))
                     .when_some(self.error.clone(), |d, e| {
                         d.child(
