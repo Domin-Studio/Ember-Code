@@ -16,6 +16,19 @@ use gpui::{
 };
 use std::ops::Range;
 use std::path::PathBuf;
+use std::sync::Arc;
+
+/// Output stops changing for this long before a task's terminal is searched for problems.
+const SCAN_DELAY: std::time::Duration = std::time::Duration::from_millis(300);
+
+/// A task's terminal: its output is searched for problems with `matcher`.
+pub struct TaskOutput {
+    pub name: String,
+    pub matcher: crate::problem_matchers::Matcher,
+    pub background: Option<crate::problem_matchers::Background>,
+    /// Relative paths in the output are relative to this folder.
+    pub root: PathBuf,
+}
 
 const PADDING: f32 = 6.;
 
@@ -23,7 +36,7 @@ gpui::actions!(terminal, [SplitTerminal, FocusNextPane, FocusPreviousPane, FindI
 
 /// Keys the shell needs that are global shortcuts elsewhere: inside a
 /// terminal they go to the program (Ctrl+W deletes a word, Ctrl+B moves
-/// back…). Palette, Go to File, tab switching and Quit still work, and
+/// back, Ctrl+T swaps characters…). Palette, Go to File, tab switching and Quit still work, and
 /// Ctrl+F searches the terminal's output, as in VS Code.
 pub fn bind_keys(cx: &mut App) {
     let t = Some("Terminal");
@@ -34,7 +47,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt-left", FocusPreviousPane, t),
     ]);
     cx.bind_keys(
-        ["ctrl-w", "ctrl-b", "ctrl-n", "ctrl-o", "ctrl-h", "ctrl-k", "f3", "shift-f3"]
+        ["ctrl-w", "ctrl-b", "ctrl-n", "ctrl-o", "ctrl-h", "ctrl-k", "ctrl-t", "f3", "shift-f3"]
             .into_iter()
             .map(|k| KeyBinding::new(k, NoAction, t)),
     );
@@ -62,6 +75,8 @@ pub enum TerminalViewEvent {
     OpenFile(PathBuf, Option<usize>, Option<usize>),
     /// The process could not be started.
     Failed(String),
+    /// The problems now found in a task's output: task name, tool, problems.
+    TaskProblems(String, String, Vec<crate::problem_matchers::TaskProblem>),
 }
 
 /// A terminal that is never drawn (its panel hidden) still starts after this long.
@@ -94,6 +109,11 @@ pub struct TerminalView {
     pub keep_open_on_exit: bool,
     /// Set when the process has ended (with its exit code, if known).
     exited: Option<Option<i32>>,
+    /// A task's terminal: where problems are looked for, the pending search
+    /// and what it last found.
+    task_output: Option<Arc<TaskOutput>>,
+    scan_pending: bool,
+    last_problems: Option<Vec<crate::problem_matchers::TaskProblem>>,
     _events: Task<()>,
     _start_anyway: Option<Task<()>>,
     #[cfg(test)]
@@ -162,6 +182,7 @@ impl TerminalView {
                             }
                         }
                     }
+                    this.output_changed(cx);
                     cx.notify();
                 });
                 if alive.is_err() {
@@ -182,11 +203,64 @@ impl TerminalView {
             hover_link: None,
             keep_open_on_exit: false,
             exited: None,
+            task_output: None,
+            scan_pending: false,
+            last_problems: None,
             _events: events,
             _start_anyway: None,
             #[cfg(test)]
             sent: Vec::new(),
         }
+    }
+
+    /// Makes this the terminal of a task whose output is searched for problems
+    /// (None: it stops being one).
+    pub fn set_task_output(&mut self, output: Option<TaskOutput>) {
+        self.task_output = output.map(Arc::new);
+        self.last_problems = None;
+    }
+
+    pub fn task_name(&self) -> Option<&str> {
+        self.task_output.as_ref().map(|o| o.name.as_str())
+    }
+
+    /// New output: once it pauses, a task's output is searched for problems
+    /// (in the background) and any change is reported.
+    pub(crate) fn output_changed(&mut self, cx: &mut Context<Self>) {
+        if self.task_output.is_none() || self.scan_pending {
+            return;
+        }
+        self.scan_pending = true;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SCAN_DELAY).await;
+            let Ok(Some((lines, output))) = this.update(cx, |this, _| {
+                this.scan_pending = false;
+                this.task_output.clone().map(|o| (this.terminal.logical_lines(), o))
+            }) else {
+                return;
+            };
+            let search = output.clone();
+            let found = cx
+                .background_executor()
+                .spawn(async move {
+                    let run = match &search.background {
+                        Some(bg) => bg.last_run(&lines)?,
+                        None => &lines[..],
+                    };
+                    Some(crate::problem_matchers::find_problems(&search.matcher, run, &search.root))
+                })
+                .await;
+            let Some(found) = found else { return };
+            this.update(cx, |this, cx| {
+                let current = this.task_output.as_ref().is_some_and(|o| Arc::ptr_eq(o, &output));
+                if current && this.last_problems.as_ref() != Some(&found) {
+                    this.last_problems = Some(found.clone());
+                    cx.emit(TerminalViewEvent::TaskProblems(output.name.clone(), output.matcher.owner().into(), found));
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Starts the process now if it hasn't started (at the current size).
@@ -979,6 +1053,8 @@ pub enum TerminalPanelEvent {
     Error(String),
     /// Open a file at a 1-based line and column (from a Ctrl+click).
     OpenFile(PathBuf, Option<usize>, Option<usize>),
+    /// The problems found in a task's output: task name, tool, problems.
+    TaskProblems(String, String, Vec<crate::problem_matchers::TaskProblem>),
 }
 
 /// One terminal in the panel. Terminals with the same `tab` are panes shown
@@ -1145,6 +1221,26 @@ impl TerminalPanel {
         }
     }
 
+    /// Runs a task's command in a new terminal; with `output`, the terminal's
+    /// output is searched for problems, and an earlier run's terminal stops
+    /// being searched.
+    pub fn run_task(&mut self, command: &str, output: Option<TaskOutput>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(o) = &output {
+            for p in &self.terminals {
+                if p.view.read(cx).task_name() == Some(o.name.as_str()) {
+                    p.view.update(cx, |v, _| v.set_task_output(None));
+                }
+            }
+        }
+        let before = self.terminals.len();
+        self.run_command(command, window, cx);
+        if self.terminals.len() > before
+            && let Some(view) = self.active_view()
+        {
+            view.update(cx, |v, _| v.set_task_output(output));
+        }
+    }
+
     /// Opens a terminal with `profile` (or the `terminal.shell` setting) and focuses it.
     /// Runs a program (not a shell) in a new tab that stays after it ends, so
     /// its output can be read; Enter then closes it.
@@ -1187,6 +1283,9 @@ impl TerminalPanel {
             TerminalViewEvent::Exited | TerminalViewEvent::Close => this.remove(&view, cx),
             TerminalViewEvent::OpenFile(path, line, col) => {
                 cx.emit(TerminalPanelEvent::OpenFile(path.clone(), *line, *col))
+            }
+            TerminalViewEvent::TaskProblems(name, owner, problems) => {
+                cx.emit(TerminalPanelEvent::TaskProblems(name.clone(), owner.clone(), problems.clone()))
             }
             TerminalViewEvent::Failed(error) => {
                 let name = view.read(cx).title.clone();

@@ -53,6 +53,8 @@ program = "${file}"
 
 /// The cursor must rest on a line this long before it is blamed.
 const BLAME_DELAY: Duration = Duration::from_millis(400);
+/// How long typing must pause before workspace symbols are searched.
+const SYMBOL_SEARCH_DELAY: Duration = Duration::from_millis(120);
 
 struct Notice {
     id: usize,
@@ -127,6 +129,9 @@ fn drag_boundary(sizes: &mut [f32], k: usize, pos: f32, total_px: f32, min: f32)
     sizes[k] = (end - pos) / px_per;
 }
 
+/// The widest an editor tab gets (pixels); longer names are cut off with "…".
+const MAX_TAB_WIDTH: f32 = 240.;
+
 pub struct Workspace {
     root: Option<Arc<Root>>,
     explorer: Entity<Explorer>,
@@ -147,9 +152,15 @@ pub struct Workspace {
     group: usize,
     sidebar_visible: bool,
     palette: Option<(Entity<Palette>, Subscription)>,
+    /// Waits for typing to pause before searching workspace symbols.
+    symbol_search: Option<Task<()>>,
     /// The Outline section under the Explorer.
     outline: Entity<crate::outline::OutlinePanel>,
     _outline_events: Subscription,
+    /// The Problems list, shown in the bottom panel instead of the terminal.
+    problems: Entity<crate::problems::ProblemsPanel>,
+    problems_visible: bool,
+    _problems_events: Subscription,
     /// Bumped each time the palette opens, so its entrance animation replays.
     palette_seq: usize,
     /// Recently opened folders, newest first.
@@ -311,6 +322,30 @@ impl Workspace {
                 let palette = cx.new(|cx| Palette::locations(items, cx).with_placeholder(t("palette.symbols").into()));
                 this.attach_palette(palette, window, cx);
             }
+            LspEvent::WorkspaceSymbols { query, symbols } => {
+                let Some((palette, _)) = &this.palette else { return };
+                if palette.read(cx).mode() != PaletteMode::WorkspaceSymbols {
+                    return;
+                }
+                let root = this.root.as_ref().map(|r| r.path.clone());
+                let items = symbols
+                    .iter()
+                    .map(|s| {
+                        let rel = root.as_deref().and_then(|root| s.path.strip_prefix(root).ok()).unwrap_or(&s.path);
+                        let place = rel.to_string_lossy().replace('\\', "/");
+                        let detail = match &s.container {
+                            Some(c) => format!("{}  {c} · {place}", s.kind),
+                            None => format!("{}  {place}", s.kind),
+                        };
+                        (s.name.clone(), Some(detail), s.path.clone(), s.range, s.encoding)
+                    })
+                    .collect();
+                palette.update(cx, |p, cx| {
+                    if p.set_locations(query, items) {
+                        cx.notify();
+                    }
+                });
+            }
             LspEvent::CodeActions(titles) => {
                 let palette = cx.new(|cx| Palette::code_actions(titles.clone(), cx));
                 this.attach_palette(palette, window, cx);
@@ -318,11 +353,29 @@ impl Workspace {
             LspEvent::ApplyEdit { edits, encoding } => this.apply_file_edits(edits.clone(), *encoding, window, cx),
         });
         let lsp_changed = cx.observe(&lsp, |_, _, cx| cx.notify());
+        // `[lsp.<name>]` settings: applied now and whenever settings change.
+        lsp.update(cx, |l, cx| l.set_user_settings(cx.settings().lsp.clone(), cx));
+        let lsp_settings = cx.observe_global::<crate::theme::SettingsState>(|this, cx| {
+            let user = cx.settings().lsp.clone();
+            this.lsp.update(cx, |l, cx| l.set_user_settings(user, cx));
+        });
         let outline = cx.new(|cx| crate::outline::OutlinePanel::new(lsp.clone(), cx));
         let outline_events =
             cx.subscribe_in(&outline, window, |this, _, ev: &crate::outline::OutlineEvent, window, cx| match ev {
                 crate::outline::OutlineEvent::Reveal { path, range, encoding } => {
                     this.open_file_lsp(path.clone(), *range, *encoding, window, cx);
+                }
+            });
+        let problems = cx.new(|cx| crate::problems::ProblemsPanel::new(lsp.clone(), cx));
+        let problems_events =
+            cx.subscribe_in(&problems, window, |this, _, ev: &crate::problems::ProblemsEvent, window, cx| match ev {
+                crate::problems::ProblemsEvent::Open { path, range, encoding } => {
+                    this.open_file_lsp(path.clone(), *range, *encoding, window, cx);
+                }
+                crate::problems::ProblemsEvent::Close => {
+                    this.problems_visible = false;
+                    this.focus_editor_or_workspace(window, cx);
+                    cx.notify();
                 }
             });
         // Tests never touch the user's real plugins folder.
@@ -397,8 +450,12 @@ impl Workspace {
             group: 0,
             sidebar_visible: cx.settings().workbench.sidebar_visible,
             palette: None,
+            symbol_search: None,
             outline,
             _outline_events: outline_events,
+            problems,
+            problems_visible: false,
+            _problems_events: problems_events,
             palette_seq: 0,
             recent: load_recent(),
             rename_target: None,
@@ -438,6 +495,7 @@ impl Workspace {
                 claude_sub,
                 lsp_sub,
                 lsp_changed,
+                lsp_settings,
                 plugins_sub,
                 plugins_changed,
                 updates_notice,
@@ -491,6 +549,7 @@ impl Workspace {
         let folder = self.root.as_ref().map(|r| r.path.clone());
         self.git.update(cx, |g, cx| g.open(folder.clone(), cx));
         self.lsp.update(cx, |l, cx| l.set_root(folder.clone(), cx));
+        self.problems.update(cx, |p, cx| p.set_root(folder.clone(), cx));
         self.claude.update(cx, |c, cx| c.set_root(folder.clone(), cx));
         self.plugins.update(cx, |p, cx| p.set_workspace(folder, cx));
         if let Some((panel, _)) = &self.terminal {
@@ -1381,6 +1440,9 @@ impl Workspace {
                 cx.notify();
             }
             TerminalPanelEvent::Error(e) => this.notify(e.clone(), true, cx),
+            TerminalPanelEvent::TaskProblems(task, owner, problems) => {
+                this.lsp.update(cx, |l, cx| l.set_task_problems(task, owner, problems.clone(), cx));
+            }
             TerminalPanelEvent::OpenFile(path, line, col) => {
                 let line = line.unwrap_or(1).saturating_sub(1);
                 let col = col.unwrap_or(1).saturating_sub(1);
@@ -1398,6 +1460,23 @@ impl Workspace {
         }
     }
 
+    /// Shows the Problems list in the bottom panel (in place of the terminal), or hides it.
+    pub(crate) fn on_toggle_problems(&mut self, _: &ToggleProblems, window: &mut Window, cx: &mut Context<Self>) {
+        if self.problems_visible {
+            self.problems_visible = false;
+            self.focus_editor_or_workspace(window, cx);
+        } else {
+            self.problems_visible = true;
+            self.terminal_visible = false;
+        }
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn problems_for_test(&self) -> Option<Entity<crate::problems::ProblemsPanel>> {
+        self.problems_visible.then(|| self.problems.clone())
+    }
+
     fn on_toggle_terminal(&mut self, _: &ToggleTerminal, window: &mut Window, cx: &mut Context<Self>) {
         let panel = self.terminal_panel(window, cx);
         if self.terminal_visible {
@@ -1405,6 +1484,7 @@ impl Workspace {
             self.focus_editor_or_workspace(window, cx);
         } else {
             self.terminal_visible = true;
+            self.problems_visible = false;
             if panel.read(cx).is_empty() {
                 panel.update(cx, |p, cx| p.new_terminal(None, window, cx));
             } else {
@@ -1459,6 +1539,7 @@ impl Workspace {
         };
         let panel = self.terminal_panel(window, cx);
         self.terminal_visible = true;
+        self.problems_visible = false;
         panel.update(cx, |p, cx| p.run_program(profile, window, cx));
         cx.notify();
     }
@@ -1494,9 +1575,26 @@ impl Workspace {
     fn run_task(&mut self, task: crate::tasks::Task, window: &mut Window, cx: &mut Context<Self>) {
         let panel = self.terminal_panel(window, cx);
         self.terminal_visible = true;
-        panel.update(cx, |p, cx| p.run_command(&task.command, window, cx));
+        self.problems_visible = false;
+        // With a problem matcher, errors in the output go to the Problems list.
+        let output = task.matcher.clone().zip(self.root.as_ref()).map(|(matcher, root)| crate::terminal::TaskOutput {
+            name: task.name.clone(),
+            matcher,
+            background: task.background.clone(),
+            root: root.path.clone(),
+        });
+        panel.update(cx, |p, cx| p.run_task(&task.command, output, window, cx));
         self.last_task = Some(task);
         cx.notify();
+    }
+
+    /// Runs the folder's task called `name` (debug builds: `EMBER_DEV_OPEN=task=NAME`).
+    #[cfg(debug_assertions)]
+    pub(crate) fn run_task_named(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.root.as_ref().map(|r| r.path.clone()) else { return };
+        if let Some(task) = crate::tasks::detect(&root).0.into_iter().find(|t| t.name == name) {
+            self.run_task(task, window, cx);
+        }
     }
 
     #[cfg(test)]
@@ -1507,6 +1605,7 @@ impl Workspace {
     fn on_new_terminal(&mut self, _: &NewTerminal, window: &mut Window, cx: &mut Context<Self>) {
         let panel = self.terminal_panel(window, cx);
         self.terminal_visible = true;
+        self.problems_visible = false;
         panel.update(cx, |p, cx| p.new_terminal(None, window, cx));
         cx.notify();
     }
@@ -1921,6 +2020,22 @@ impl Workspace {
     fn on_go_to_symbol(&mut self, _: &GoToSymbol, _: &mut Window, cx: &mut Context<Self>) {
         let Some(editor) = self.active_editor().cloned() else { return };
         self.lsp.update(cx, |l, cx| l.document_symbols(editor, cx));
+    }
+
+    /// Go to Symbol in Workspace (Ctrl+T): a palette that asks the language
+    /// servers for matching symbols as the query changes.
+    fn on_go_to_workspace_symbol(&mut self, _: &GoToWorkspaceSymbol, window: &mut Window, cx: &mut Context<Self>) {
+        let palette = cx.new(Palette::workspace_symbols);
+        self.attach_palette(palette, window, cx);
+        self.lsp.update(cx, |l, cx| l.workspace_symbols(String::new(), cx));
+    }
+
+    /// Searches workspace symbols for `query` once typing pauses.
+    fn search_workspace_symbols(&mut self, query: String, cx: &mut Context<Self>) {
+        self.symbol_search = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SYMBOL_SEARCH_DELAY).await;
+            this.update(cx, |this, cx| this.lsp.update(cx, |l, cx| l.workspace_symbols(query, cx))).ok();
+        }));
     }
 
     /// Shows the Claude panel and focuses its message box.
@@ -2424,6 +2539,9 @@ impl Workspace {
             }
             PaletteMode::Branches => return self.on_git_switch_branch(&GitSwitchBranch, window, cx),
             PaletteMode::Languages => cx.new(Palette::languages),
+            PaletteMode::WorkspaceSymbols => {
+                return self.on_go_to_workspace_symbol(&GoToWorkspaceSymbol, window, cx);
+            }
             // These need data from a language server; see the LSP events.
             PaletteMode::References
             | PaletteMode::CodeActions
@@ -2496,6 +2614,7 @@ impl Workspace {
                     this.lsp.update(cx, |l, cx| l.choose_code_action(ix, cx));
                 }
             }
+            PaletteEvent::QueryChanged(query) => this.search_workspace_symbols(query.clone(), cx),
             PaletteEvent::InstallUrl(url) => {
                 let url = url.clone();
                 this.close_palette(window, cx);
@@ -2527,6 +2646,7 @@ impl Workspace {
 
     fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.palette = None;
+        self.symbol_search = None;
         self.focus_main(window, cx);
         cx.notify();
     }
@@ -3259,6 +3379,8 @@ impl Workspace {
                     .pr_1()
                     .h_full()
                     .flex_none()
+                    // Long names are cut off with "…" so the close button stays inside the tab.
+                    .max_w(px(MAX_TAB_WIDTH))
                     .cursor_pointer()
                     .border_r_1()
                     .border_color(c(ui.border))
@@ -3274,13 +3396,28 @@ impl Workspace {
                             ui.border
                         })))
                     })
-                    .child(crate::ui_kit::file_icon(&title, 14.))
-                    .child(div().when(dirty, |d| d.italic()).child(title))
+                    .child(div().flex_none().child(crate::ui_kit::file_icon(&title, 14.)))
+                    .child(
+                        div()
+                            .id(("tab-title", g * 100_000 + ix))
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .when(dirty, |d| d.italic())
+                            .tooltip(crate::ui_kit::tooltip(title.clone(), None))
+                            .child(title),
+                    )
                     .child(
                         // Close button: always on the active tab, on hover elsewhere.
                         // Unsaved tabs show a dot that turns into the close button on hover.
                         div()
                             .id(("tab-close", g * 100_000 + ix))
+                            .debug_selector({
+                                let name =
+                                    if g == 0 { format!("tab-close-{ix}") } else { format!("tab-close-{g}-{ix}") };
+                                move || name.clone()
+                            })
+                            .flex_none()
                             .tooltip(crate::ui_kit::tooltip(t("tip.close"), Some("ctrl-w")))
                             .relative()
                             .flex()
@@ -3728,18 +3865,30 @@ impl Workspace {
         let lsp = self.lsp.read(cx);
         let (errors, warnings) = lsp.diagnostic_counts();
         let status = lsp.status();
-        if errors == 0 && warnings == 0 && status.is_none() {
+        if self.root.is_none() && errors == 0 && warnings == 0 && status.is_none() {
             return None;
         }
+        let muted = |n: usize, color| if n > 0 { c(color) } else { c(ui.text_muted) };
         Some(
             div()
                 .flex()
                 .items_center()
                 .gap_2()
-                .px_2()
-                .when(errors > 0, |d| d.child(div().text_color(c(ui.error)).child(format!("⊗ {errors}"))))
-                .when(warnings > 0, |d| d.child(div().text_color(c(ui.warning)).child(format!("⚠ {warnings}"))))
-                .when_some(status, |d, s| d.child(s))
+                .child(
+                    div()
+                        .id("status-problems")
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px_2()
+                        .cursor_pointer()
+                        .hover(|d| d.bg(c(ui.hover)))
+                        .tooltip(crate::ui_kit::tooltip(t("cmd.toggle_problems"), Some("ctrl-shift-m")))
+                        .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleProblems), cx))
+                        .child(div().text_color(muted(errors, ui.error)).child(format!("⊗ {errors}")))
+                        .child(div().text_color(muted(warnings, ui.warning)).child(format!("⚠ {warnings}"))),
+                )
+                .when_some(status, |d, s| d.child(div().px_2().child(s)))
                 .into_any_element(),
         )
     }
@@ -3975,6 +4124,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_show_extensions))
             .on_action(cx.listener(Self::on_open_keyboard_shortcuts))
             .on_action(cx.listener(Self::on_go_to_symbol))
+            .on_action(cx.listener(Self::on_go_to_workspace_symbol))
             .on_action(cx.listener(Self::on_show_claude))
             .on_action(cx.listener(Self::on_open_keybindings_file))
             .on_action(cx.listener(Self::on_show_run_and_debug))
@@ -3995,6 +4145,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_find_in_files))
             .on_action(cx.listener(Self::on_replace_in_files))
             .on_action(cx.listener(Self::on_toggle_terminal))
+            .on_action(cx.listener(Self::on_toggle_problems))
             .on_action(cx.listener(Self::on_show_source_control))
             .on_action(cx.listener(Self::on_install_plugin))
             .on_action(cx.listener(Self::on_show_plugins))
@@ -4089,7 +4240,13 @@ impl Render for Workspace {
                             .min_w_0()
                             .child(div().flex_1().min_h_0().child(main))
                             .when_some(
-                                self.terminal.as_ref().filter(|_| self.terminal_visible).map(|(p, _)| p.clone()),
+                                self.terminal
+                                    .as_ref()
+                                    .filter(|_| self.terminal_visible)
+                                    .map(|(p, _)| p.clone().into_any_element())
+                                    .or_else(|| {
+                                        self.problems_visible.then(|| self.problems.clone().into_any_element())
+                                    }),
                                 |d, panel| {
                                     d.child(
                                         // Drag handle to resize the panel.
