@@ -14,6 +14,7 @@
 "cmd.next_editor" = "Exibir: Próximo editor"
 "cmd.prev_editor" = "Exibir: Editor anterior"
 "cmd.split_editor" = "Exibir: Dividir editor à direita"
+"cmd.split_editor_down" = "Exibir: Dividir editor para baixo"
 "cmd.focus_next_group" = "Exibir: Focar no próximo grupo de editores"
 "cmd.focus_prev_group" = "Exibir: Focar no grupo de editores anterior"
 "cmd.move_editor_next_group" = "Exibir: Mover editor para o próximo grupo"

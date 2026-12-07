@@ -2987,6 +2987,83 @@ fn dragging_the_divider_resizes_editor_groups(cx: &mut TestAppContext) {
     assert!((width(cx, 0) - width(cx, 1)).abs() < px(2.));
 }
 
+#[gpui::test]
+fn splitting_down_stacks_groups_and_the_divider_resizes_them(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton, point, px};
+    let (ws, _editor, _dir, cx) = workspace_with_file("one\n", cx);
+    let path = ws.read_with(cx, |ws, cx| ws.groups_for_test(cx)).0[0][0].clone();
+    // Right, then down in the right column: [one] | [one / one].
+    cx.simulate_keystrokes("ctrl-\\");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("ctrl-k ctrl-\\");
+    cx.run_until_parked();
+    let (groups, focused) = ws.read_with(cx, |ws, cx| ws.groups_for_test(cx));
+    assert_eq!(groups, vec![vec![path.clone()]; 3]);
+    assert_eq!(focused, 2, "the new lower group has focus");
+    let b = |cx: &mut VisualTestContext, s: &'static str| cx.debug_bounds(s).unwrap_or_else(|| panic!("{s}"));
+    let (left, upper, lower) = (b(cx, "editor-group-0"), b(cx, "editor-group-1"), b(cx, "editor-group-2"));
+    assert!((upper.size.width - left.size.width).abs() < px(2.), "the right column keeps its half");
+    assert!((upper.left() - lower.left()).abs() < px(1.), "stacked in one column");
+    assert!(lower.top() > upper.top() + px(50.), "{upper:?} {lower:?}");
+    assert!((upper.size.height - lower.size.height).abs() < px(3.), "equal heights at first");
+    assert!(cx.debug_bounds("group-row-divider-1").is_none(), "no divider above a column's top group");
+
+    // Dragging the divider between them moves only that boundary.
+    let divider = b(cx, "group-row-divider-2");
+    let start = divider.center();
+    let to = point(start.x, start.y - px(60.));
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    let (upper2, lower2) = (b(cx, "editor-group-1"), b(cx, "editor-group-2"));
+    assert!((upper2.size.height - (upper.size.height - px(60.))).abs() < px(3.), "{upper2:?}");
+    assert!((lower2.size.height - (lower.size.height + px(60.))).abs() < px(3.), "{lower2:?}");
+    assert!((b(cx, "editor-group-0").size.height - left.size.height).abs() < px(1.), "other column untouched");
+
+    // Groups keep a minimum height however far it is dragged.
+    let divider = b(cx, "group-row-divider-2");
+    cx.simulate_mouse_down(divider.center(), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(point(divider.center().x, px(0.)), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(point(divider.center().x, px(0.)), MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    assert!(b(cx, "editor-group-1").size.height >= px(79.), "{:?}", b(cx, "editor-group-1"));
+
+    // Closing the lower tab removes its group; the upper one fills the column again.
+    cx.simulate_keystrokes("ctrl-w");
+    cx.run_until_parked();
+    let (groups, _) = ws.read_with(cx, |ws, cx| ws.groups_for_test(cx));
+    assert_eq!(groups.len(), 2);
+    assert!((b(cx, "editor-group-1").size.height - left.size.height).abs() < px(2.));
+
+    // Moving a tab to the next group from the last column opens a new column, not a row.
+    cx.simulate_keystrokes("ctrl-k ctrl-\\");
+    cx.run_until_parked();
+    let left_before = b(cx, "editor-group-0").size.width;
+    cx.simulate_keystrokes("ctrl-alt-right");
+    cx.run_until_parked();
+    let (groups, focused) = ws.read_with(cx, |ws, cx| ws.groups_for_test(cx));
+    assert_eq!((groups.len(), focused), (3, 2));
+    let (g1, g2) = (b(cx, "editor-group-1"), b(cx, "editor-group-2"));
+    assert!(g2.left() > g1.left() + px(50.), "a new column to the right: {g1:?} {g2:?}");
+    assert!(b(cx, "editor-group-0").size.width < left_before, "three columns share the width");
+}
+
+#[gpui::test]
+fn closing_a_split_lets_the_remaining_group_fill_the_width(cx: &mut TestAppContext) {
+    use gpui::px;
+    let (_ws, _editor, _dir, cx) = workspace_with_file("one\n", cx);
+    let full = cx.debug_bounds("editor-group-0").unwrap().size.width;
+    cx.simulate_keystrokes("ctrl-\\");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("editor-group-0").unwrap().size.width < full - px(100.));
+    cx.simulate_keystrokes("ctrl-w");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("editor-group-1").is_none());
+    let w = cx.debug_bounds("editor-group-0").unwrap().size.width;
+    assert!((w - full).abs() < px(2.), "{w:?} of {full:?}");
+}
+
 /// The Rust & Cargo plugin (built plugin.wasm): hover in a workspace member's Cargo.toml finds the
 /// version in the workspace's Cargo.lock, and Cargo: Check runs cargo. Needs EMBER_TEST_PLUGINS_REPO,
 /// EMBER_TEST_RUST_REPO (a Cargo workspace whose crates/ember-ui/Cargo.toml has `ropey`) and
