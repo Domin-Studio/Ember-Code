@@ -728,6 +728,63 @@ fn side_by_side_diff_aligns_both_sides_and_scrolls_them_together(cx: &mut TestAp
     assert_eq!(ws.read_with(cx, |ws, cx| ws.editor_paths_for_test(cx)).len(), 2);
 }
 
+#[gpui::test]
+fn full_screen_programs_get_mouse_clicks_drags_and_the_wheel(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton, ScrollDelta, ScrollWheelEvent, point, px};
+    init(cx);
+    cx.update(|cx| {
+        let mut settings = ember_settings::Settings::default();
+        settings.terminal.shell = if cfg!(windows) { "cmd.exe".into() } else { "/bin/sh".into() };
+        cx.set_global(SettingsState(settings));
+    });
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    cx.update(|window, cx| window.focus(&ws.focus_handle(cx)));
+    cx.simulate_keystrokes("ctrl-`");
+    cx.run_until_parked();
+    let panel = ws.read_with(cx, |ws, _| ws.terminal_for_test()).expect("terminal panel shown");
+    let view = panel.read_with(cx, |p, _| p.active_view()).expect("a shell started");
+    let at = |cx: &mut VisualTestContext, row, col| view.read_with(cx, |v, _| v.cell_center_for_test(row, col));
+    let sent = |cx: &mut VisualTestContext| view.read_with(cx, |v, _| v.recorded_input_for_test());
+    view.read_with(cx, |v, _| v.record_input_for_test());
+
+    // Without mouse mode a drag selects text and nothing is sent.
+    view.read_with(cx, |v, _| v.feed_for_test(b"\x1b[1;1Hhello"));
+    let (a, b) = (at(cx, 0, 0), at(cx, 0, 3));
+    cx.simulate_mouse_down(a, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(b, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(b, MouseButton::Left, Modifiers::none());
+    assert!(sent(cx).is_empty());
+    assert!(view.read_with(cx, |v, _| v.selection_for_test()).is_some_and(|s| s.starts_with("hel")));
+
+    // A program turns on click + drag reports with SGR coordinates (as vim and htop do).
+    view.read_with(cx, |v, _| v.feed_for_test(b"\x1b[?1002h\x1b[?1006h"));
+    let (a, b) = (at(cx, 2, 4), at(cx, 3, 6));
+    cx.simulate_mouse_down(a, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(b, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(b, MouseButton::Left, Modifiers::none());
+    assert_eq!(sent(cx), [b"\x1b[<0;5;3M".to_vec(), b"\x1b[<32;7;4M".to_vec(), b"\x1b[<0;7;4m".to_vec()]);
+    assert_eq!(view.read_with(cx, |v, _| v.selection_for_test()), None, "a click the program gets ends the selection");
+
+    // Right button, and the wheel (one report per line).
+    cx.simulate_mouse_down(a, MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(a, MouseButton::Right, Modifiers::none());
+    assert_eq!(sent(cx), [b"\x1b[<2;5;3M".to_vec(), b"\x1b[<2;5;3m".to_vec()]);
+    let line = view.read_with(cx, |v, _| v.cell_for_test().1);
+    cx.simulate_event(ScrollWheelEvent {
+        position: a,
+        delta: ScrollDelta::Pixels(point(px(0.), line * 2.)),
+        ..Default::default()
+    });
+    assert_eq!(sent(cx), [b"\x1b[<64;5;3M".to_vec(), b"\x1b[<64;5;3M".to_vec()]);
+
+    // Shift keeps the mouse for selecting.
+    let shift = Modifiers { shift: true, ..Modifiers::none() };
+    cx.simulate_mouse_down(a, MouseButton::Left, shift);
+    cx.simulate_mouse_up(a, MouseButton::Left, shift);
+    assert!(sent(cx).is_empty());
+    cx.update(|_, cx| panel.update(cx, |p, cx| p.kill_active(cx)));
+}
+
 fn git(dir: &std::path::Path, args: &[&str]) -> String {
     let out = std::process::Command::new("git").current_dir(dir).args(args).output().expect("git is installed");
     assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
@@ -2046,6 +2103,58 @@ fn a_plugin_program_terminal_stays_open_after_the_program_ends(cx: &mut TestAppC
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     assert_eq!(panel.read_with(cx, |p, _| p.active_view()), None);
+}
+
+#[gpui::test]
+fn ctrl_f_in_a_terminal_searches_its_output(cx: &mut TestAppContext) {
+    init(cx);
+    let plugins = tempfile::tempdir().unwrap();
+    crate::workspace::TEST_PLUGINS_DIR.with(|d| *d.borrow_mut() = Some(plugins.path().to_path_buf()));
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    let store = ws.read_with(cx, |ws, _| ws.plugins_for_test());
+    let (program, args): (&str, Vec<String>) = if cfg!(windows) {
+        ("cmd.exe", ["/d", "/c", "echo alpha one, beta, Alpha two"].map(String::from).to_vec())
+    } else {
+        ("sh", ["-c", "echo alpha one, beta, Alpha two"].map(String::from).to_vec())
+    };
+    let effect = ember_plugin_host::Effect::OpenTerminal { title: "Out".into(), program: program.into(), args };
+    cx.update(|_, cx| store.update(cx, |s, cx| s.apply_for_test(vec![effect], cx)));
+    wait_until_for(cx, 30, |cx| ws.read_with(cx, |ws, _| ws.terminal_for_test()).is_some());
+    let panel = ws.read_with(cx, |ws, _| ws.terminal_for_test()).unwrap();
+    let view = panel.read_with(cx, |p, _| p.active_view()).unwrap();
+    wait_until_for(cx, 30, |cx| view.read_with(cx, |v, _| v.screen_for_test().contains("Alpha two")));
+
+    cx.update(|window, cx| window.focus(&view.focus_handle(cx)));
+    cx.simulate_keystrokes("ctrl-f");
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |v, _| v.sent.is_empty()), "Ctrl+F isn't sent to the program");
+    let bar = panel.read_with(cx, |p, _| p.find_bar_for_test()).expect("the find bar opens over the terminal");
+    assert!(cx.debug_bounds("find-expand").is_none(), "no replace in a terminal");
+    let status = |cx: &mut VisualTestContext| bar.read_with(cx, |b, cx| b.status_for_test(cx));
+
+    cx.simulate_input("alpha");
+    cx.run_until_parked();
+    assert_eq!(status(cx), "2 of 2", "starts at the newest match");
+    assert_eq!(view.read_with(cx, |v, _| v.selection()).as_deref(), Some("Alpha"));
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(status(cx), "1 of 2", "Enter goes up to older output");
+    assert_eq!(view.read_with(cx, |v, _| v.selection()).as_deref(), Some("alpha"));
+    cx.simulate_keystrokes("shift-enter");
+    cx.run_until_parked();
+    assert_eq!(status(cx), "2 of 2");
+    cx.simulate_keystrokes("alt-c");
+    cx.run_until_parked();
+    assert_eq!(status(cx), "1 of 1", "match case");
+    cx.simulate_input("zz");
+    cx.run_until_parked();
+    assert_eq!(status(cx), "No results");
+
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(panel.read_with(cx, |p, _| p.find_bar_for_test()).is_none());
+    assert!(cx.update(|window, cx| view.focus_handle(cx).is_focused(window)), "focus returns to the terminal");
+    assert_eq!(view.read_with(cx, |v, _| v.search_status()), None, "the search ended");
 }
 
 #[gpui::test]

@@ -7,6 +7,12 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 - **Git: Open Changes Side by Side** shows the file at HEAD on the left and the working tree on the right,
   in two editor columns. Changed lines line up, with blank filler rows where one side has no matching line,
   and the two sides scroll together.
+- **Mouse reporting in the terminal**: programs that ask for the mouse (vim, htop, less, tmux, Midnight Commander…)
+  get clicks, drags, motion and the wheel, in the classic, UTF-8 and SGR encodings xterm uses. Hold Shift to
+  select text instead.
+- **Search in the terminal** (`Ctrl+F` inside a terminal): searches the output and scrollback, with match case,
+  whole word and regex. All matches on screen are highlighted, and Enter steps up through older output
+  (Shift+Enter goes down), scrolling to each match. `Ctrl+F` used to be sent to the shell.
 - **View: Split Editor Down** (`Ctrl+K Ctrl+\`) opens the active file in a new group below the current one.
   Editor groups are now arranged in columns of stacked groups. Drag the line between two stacked groups to
   resize them (each keeps at least 80 px), or double-click it to make the column's groups equal. Moving a
