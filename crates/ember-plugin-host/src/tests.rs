@@ -265,3 +265,199 @@ fn find_files_matches_globs_and_skips_ignored_files() {
     assert_eq!(find_files(root, "**/*.{css,scss}", 1).len(), 1, "the limit holds");
     assert!(find_files(root, "[", 10).is_empty(), "a bad pattern finds nothing");
 }
+
+fn net_secrets() -> &'static [u8] {
+    static W: OnceLock<Vec<u8>> = OnceLock::new();
+    W.get_or_init(|| build("tests/fixtures/net-secrets", "net_secrets_plugin.wasm"))
+}
+
+/// An HTTP/1.1 server on localhost that answers every request with what it
+/// got ("got <METHOD> <path> x-test=<header> body=<body>"), keeping
+/// connections open. Returns its base URL and the number of requests seen.
+fn echo_server() -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = count.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let seen = seen.clone();
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut out = stream;
+                loop {
+                    let mut first = String::new();
+                    if reader.read_line(&mut first).unwrap_or(0) == 0 {
+                        return;
+                    }
+                    let (mut length, mut test) = (0, String::new());
+                    loop {
+                        let mut line = String::new();
+                        reader.read_line(&mut line).unwrap();
+                        let line = line.trim_end();
+                        if line.is_empty() {
+                            break;
+                        }
+                        let (k, v) = line.split_once(':').unwrap();
+                        match k.to_ascii_lowercase().as_str() {
+                            "content-length" => length = v.trim().parse().unwrap(),
+                            "x-test" => test = v.trim().to_string(),
+                            _ => {}
+                        }
+                    }
+                    let mut body = vec![0; length];
+                    reader.read_exact(&mut body).unwrap();
+                    seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let mut parts = first.split_whitespace();
+                    let (method, path) = (parts.next().unwrap(), parts.next().unwrap());
+                    let text = format!("got {method} {path} x-test={test} body={}", String::from_utf8_lossy(&body));
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\n\r\n",
+                        text.len()
+                    );
+                    out.write_all(head.as_bytes()).unwrap();
+                    out.write_all(text.as_bytes()).unwrap();
+                }
+            });
+        }
+    });
+    (url, count)
+}
+
+fn logs(effects: &[Effect]) -> Vec<String> {
+    effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Log(m) => Some(m.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn fetch_follows_net_permissions() {
+    let (base, count) = echo_server();
+    let host = Host::new().unwrap();
+    let config: BTreeMap<String, String> = [("url".to_string(), format!("{base}/data?q=1"))].into();
+    let all = ["ui.commands", "net:127.0.0.1"];
+    let mut m = manifest(&all);
+    m.id = "test.net".into();
+    let mut p = host.load(m.clone(), net_secrets(), grant(&all), None, config.clone()).unwrap();
+    p.activate().unwrap();
+
+    let effects = p.run_command("fetch").unwrap();
+    let log = logs(&effects);
+    assert!(log.contains(&"status=200 type=text/plain body=got GET /data?q=1 x-test=yes body=".to_string()), "{log:?}");
+    assert!(log.iter().any(|l| l.starts_with("fetch GET 127.0.0.1 → 200")), "requests are logged: {log:?}");
+
+    let log = logs(&p.run_command("post").unwrap());
+    assert!(log.contains(&"status=200 body=got POST /data?q=1 x-test= body={\"a\":1}".to_string()), "{log:?}");
+
+    // At most 20 requests per call; the next call starts again.
+    let before = count.load(std::sync::atomic::Ordering::SeqCst);
+    let log = logs(&p.run_command("many").unwrap());
+    assert!(log.contains(&"fetched 20, then: at most 20 requests at a time".to_string()), "{log:?}");
+    assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst) - before, 20);
+    assert!(logs(&p.run_command("fetch").unwrap()).iter().any(|l| l.starts_with("status=200")));
+
+    // Another host's permission doesn't cover this one; nothing is sent.
+    let other = ["ui.commands", "net:*.example.com"];
+    let mut p = host.load(m.clone(), net_secrets(), grant(&other), None, config).unwrap();
+    p.activate().unwrap();
+    let before = count.load(std::sync::atomic::Ordering::SeqCst);
+    let effects = p.run_command("fetch").unwrap();
+    assert!(notices(&effects).iter().any(|n| n.contains("\"net:127.0.0.1\" not granted")), "{effects:?}");
+    assert!(logs(&effects).iter().any(|l| l.starts_with("refused fetch")));
+    assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), before);
+
+    // Plain http only for localhost.
+    let config: BTreeMap<String, String> = [("url".to_string(), "http://example.com/".to_string())].into();
+    let plain = ["ui.commands", "net:example.com"];
+    let mut p = host.load(m, net_secrets(), grant(&plain), None, config).unwrap();
+    p.activate().unwrap();
+    let effects = p.run_command("fetch").unwrap();
+    assert!(notices(&effects).iter().any(|n| n.contains("only https://")), "{effects:?}");
+}
+
+#[test]
+fn net_permissions_match_hosts() {
+    let g = |p: &[&str]| p.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    assert!(net_allowed(&g(&["net:api.example.com"]), "API.example.com"));
+    assert!(!net_allowed(&g(&["net:api.example.com"]), "example.com"));
+    assert!(net_allowed(&g(&["net:*.example.com"]), "a.b.example.com"));
+    assert!(!net_allowed(&g(&["net:*.example.com"]), "example.com"), "subdomains only");
+    assert!(!net_allowed(&g(&["net:*.example.com"]), "badexample.com"));
+    assert!(net_allowed(&g(&["net:*"]), "anything.org"));
+    assert!(!net_allowed(&g(&["workspace.read"]), "example.com"));
+
+    let example = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sdk/examples/word-count/plugin.toml"),
+    )
+    .unwrap();
+    let parse = |perm: &str| {
+        Manifest::parse(&example.replace(
+            "permissions = [\"workspace.read\", \"ui.statusbar\", \"ui.commands\"]",
+            &format!("permissions = [\"{perm}\"]"),
+        ))
+    };
+    for good in ["net:api.example.com", "net:*.example.com", "net:*", "net:localhost", "net:127.0.0.1"] {
+        assert!(parse(good).is_ok(), "{good}: {:?}", parse(good).err());
+    }
+    for bad in ["net:https://example.com", "net:example.com/path", "net:example.com:443", "net:.example.com", "net:a b"]
+    {
+        assert!(parse(bad).is_err(), "{bad} should be refused");
+    }
+}
+
+#[test]
+fn secrets_are_per_plugin_and_need_permission() {
+    let mut host = Host::new().unwrap();
+    host.set_secrets(Arc::new(secrets::MemorySecrets::default()));
+    let all = ["ui.commands", "secrets"];
+    let mut m = manifest(&all);
+    m.id = "test.secrets".into();
+    let mut p = host.load(m.clone(), net_secrets(), grant(&all), None, Default::default()).unwrap();
+    p.activate().unwrap();
+    let log = logs(&p.run_command("secrets").unwrap());
+    assert_eq!(
+        log[..4],
+        [
+            "before=None",
+            "after=Some(\"abc123\")",
+            "deleted=None",
+            "bad key: a secret's key is 1–64 letters, digits, '.', '_' or '-'"
+        ],
+        "{log:?}"
+    );
+
+    // The same plugin sees its secret after a restart; another plugin doesn't.
+    let mut again = host.load(m.clone(), net_secrets(), grant(&all), None, Default::default()).unwrap();
+    again.activate().unwrap();
+    assert!(logs(&again.run_command("read-secret").unwrap()).contains(&"kept=Some(\"still here\")".to_string()));
+    let mut other_manifest = m.clone();
+    other_manifest.id = "test.other".into();
+    let mut other = host.load(other_manifest, net_secrets(), grant(&all), None, Default::default()).unwrap();
+    other.activate().unwrap();
+    assert!(logs(&other.run_command("read-secret").unwrap()).contains(&"kept=None".to_string()));
+
+    // Without the permission the plugin gets an error.
+    let few = ["ui.commands"];
+    let mut p = host.load(m, net_secrets(), grant(&few), None, Default::default()).unwrap();
+    p.activate().unwrap();
+    let effects = p.run_command("read-secret").unwrap();
+    assert!(notices(&effects).iter().any(|n| n.contains("\"secrets\" not granted")), "{effects:?}");
+}
+
+/// A real HTTPS request (TLS with the system's certificates). Opt-in: needs the network.
+#[test]
+#[ignore]
+fn fetch_over_https() {
+    let host = Host::new().unwrap();
+    let config: BTreeMap<String, String> = [("url".to_string(), "https://api.github.com/zen".to_string())].into();
+    let all = ["ui.commands", "net:api.github.com"];
+    let mut p = host.load(manifest(&all), net_secrets(), grant(&all), None, config).unwrap();
+    p.activate().unwrap();
+    let log = logs(&p.run_command("fetch").unwrap());
+    assert!(log.iter().any(|l| l.starts_with("status=200")), "{log:?}");
+}
