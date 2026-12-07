@@ -255,9 +255,12 @@
 "search.replaced" = "Zamieniono {matches} dopasowań w {files} plikach."
 
 "cmd.git_open_changes" = "Git: Pokaż zmiany"
+"cmd.git_open_changes_side" = "Git: Otwórz zmiany obok siebie"
 "cmd.git_stash" = "Git: Schowaj zmiany (z nieśledzonymi)"
 "cmd.git_stash_pop" = "Git: Przywróć ostatnio schowane"
 "git.diff_title" = "{name} (zmiany)"
+"git.diff_old" = "{name} (HEAD)"
+"git.diff_new" = "{name} (drzewo robocze)"
 "git.blame_uncommitted" = "Ty • Niezatwierdzone zmiany"
 "git.no_file" = "Najpierw otwórz plik."
 "git.stash" = "Chowanie zmian"
