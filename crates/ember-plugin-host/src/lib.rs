@@ -491,9 +491,8 @@ pub fn install_from_folder(host: &Host, src: &Path, plugins_dir: &Path) -> Resul
 }
 
 /// Public keys (base64 ed25519) whose signatures mark a registry package as
-/// official. Empty until the owner generates the signing key
-/// (`ember-plugin keygen`) and adds its public half here.
-pub const OFFICIAL_SIGNING_KEYS: &[&str] = &[];
+/// official. The private half is kept by the owner (`ember-plugin keygen`).
+pub const OFFICIAL_SIGNING_KEYS: &[&str] = &["M191vyBpmmmOX3NQj4/3PKW6AezRvMQELl1X59Y7U+I="];
 
 pub fn official_keys() -> Vec<ed25519_dalek::VerifyingKey> {
     use base64::Engine as _;
