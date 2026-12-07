@@ -27,6 +27,7 @@ pub enum PaletteMode {
     InstallUrl,
     DebugConfigs,
     WorkspaceSymbols,
+    FileHistory,
 }
 
 pub enum PaletteEvent {
@@ -221,6 +222,13 @@ impl Palette {
     pub fn debug_configs(configs: Vec<(String, String)>, cx: &mut Context<Self>) -> Self {
         let mut p = Self::tasks(configs, cx);
         p.mode = PaletteMode::DebugConfigs;
+        p
+    }
+
+    /// A file's commits: (subject, details); choosing one reports its index.
+    pub fn file_history(commits: Vec<(String, String)>, cx: &mut Context<Self>) -> Self {
+        let mut p = Self::tasks(commits, cx);
+        p.mode = PaletteMode::FileHistory;
         p
     }
 
@@ -438,6 +446,7 @@ impl Palette {
             PaletteMode::InstallUrl => t("palette.install_url"),
             PaletteMode::DebugConfigs => t("palette.debug_configs"),
             PaletteMode::WorkspaceSymbols => t("palette.workspace_symbols"),
+            PaletteMode::FileHistory => t("palette.file_history"),
         })
     }
 }
