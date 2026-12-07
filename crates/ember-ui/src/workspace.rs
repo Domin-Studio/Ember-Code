@@ -1636,6 +1636,82 @@ impl Workspace {
         self.open_file(path, window, cx);
     }
 
+    /// Imports the user's VS Code settings into the Ember settings file.
+    fn on_import_vscode_settings(&mut self, _: &ImportVsCodeSettings, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = crate::user_settings_path() else {
+            self.notify(t("notice.theme_session"), false, cx);
+            return;
+        };
+        match ember_settings::vscode::settings_files().into_iter().next() {
+            Some(source) => self.import_vscode_settings(source, target, window, cx),
+            None => self.notify(t("import.not_found"), false, cx),
+        }
+    }
+
+    /// Translates `source` (a VS Code settings.json), shows what will change,
+    /// and after confirmation writes it into `target` and applies it.
+    pub(crate) fn import_vscode_settings(
+        &mut self,
+        source: PathBuf,
+        target: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text = match std::fs::read_to_string(&source) {
+            Ok(t) => t,
+            Err(e) => {
+                return self.notify(tf("notice.couldnt_open", &[("path", &source.display()), ("error", &e)]), true, cx);
+            }
+        };
+        let import = match ember_settings::vscode::parse_jsonc(&text) {
+            Ok(json) => ember_settings::vscode::translate(&json),
+            Err(e) => return self.notify(tf("import.invalid", &[("error", &e)]), true, cx),
+        };
+        if import.settings.is_empty() {
+            return self.notify(t("import.nothing"), false, cx);
+        }
+        let mut detail: Vec<String> = import
+            .settings
+            .iter()
+            .take(12)
+            .map(|s| format!("{} → {} = {}", s.from, s.key.join("."), s.value.to_string().trim()))
+            .collect();
+        if import.settings.len() > 12 {
+            detail.push(tf("import.more", &[("count", &(import.settings.len() - 12))]));
+        }
+        if !import.skipped.is_empty() {
+            detail.push(String::new());
+            detail.push(tf("import.skipped", &[("count", &import.skipped.len())]));
+        }
+        let answer = window.prompt(
+            PromptLevel::Info,
+            &tf("import.confirm", &[("count", &import.settings.len())]),
+            Some(&detail.join("\n")),
+            &[t("import.import"), t("common.cancel")],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.await != Ok(0) {
+                return;
+            }
+            this.update(cx, |this, cx| {
+                let mut written = 0;
+                for s in &import.settings {
+                    match ember_settings::set_value(&target, &s.key, s.value.clone()) {
+                        Ok(()) => written += 1,
+                        Err(e) => this.notify(e.to_string(), true, cx),
+                    }
+                }
+                let root = this.root.as_ref().map(|r| r.path.clone());
+                this.reload_settings(root.as_deref(), cx);
+                cx.refresh_windows();
+                this.notify(tf("import.done", &[("count", &written), ("skipped", &import.skipped.len())]), false, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     #[cfg(test)]
     pub(crate) fn settings_page_for_test(&self) -> Option<Entity<SettingsPage>> {
         (self.active_page == Some(Page::Settings))
@@ -3154,6 +3230,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_install_plugin_url))
             .on_action(cx.listener(Self::on_rerun_task))
             .on_action(cx.listener(Self::on_open_settings_file))
+            .on_action(cx.listener(Self::on_import_vscode_settings))
             .on_action(cx.listener(Self::on_toggle_word_wrap))
             .on_action(cx.listener(Self::on_show_explorer))
             .on_action(cx.listener(Self::on_show_extensions))

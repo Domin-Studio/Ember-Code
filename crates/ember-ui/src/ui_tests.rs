@@ -2280,6 +2280,46 @@ fn plugin_programs_run_scripts_through_cmd() {
 }
 
 #[gpui::test]
+fn importing_vscode_settings_asks_then_writes(cx: &mut TestAppContext) {
+    init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("settings.json");
+    let target = dir.path().join("settings.toml");
+    std::fs::write(
+        &source,
+        "{\n  // mine\n  \"editor.fontSize\": 17,\n  \"editor.wordWrap\": \"on\",\n  \"vim.enable\": true,\n}\n",
+    )
+    .unwrap();
+    std::fs::write(&target, "# my notes\n[editor]\ntab_size = 3\n").unwrap();
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+
+    // Cancel: nothing is written.
+    cx.update(|window, cx| {
+        ws.update(cx, |ws, cx| ws.import_vscode_settings(source.clone(), target.clone(), window, cx))
+    });
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "# my notes\n[editor]\ntab_size = 3\n");
+
+    // Import: the values join the file, keeping what was there.
+    cx.update(|window, cx| {
+        ws.update(cx, |ws, cx| ws.import_vscode_settings(source.clone(), target.clone(), window, cx))
+    });
+    cx.simulate_prompt_answer("Import");
+    cx.run_until_parked();
+    let written = std::fs::read_to_string(&target).unwrap();
+    assert!(written.starts_with("# my notes\n"), "{written}");
+    let (settings, errors) = ember_settings::load(&target, None);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(settings.editor.font_size, 17.);
+    assert!(settings.editor.word_wrap);
+    assert_eq!(settings.editor.tab_size, 3);
+    let notices = ws.read_with(cx, |ws, _| ws.notices_for_test());
+    assert!(notices.iter().any(|n| n.contains("Imported 2") && n.contains("1 without")), "{notices:?}");
+}
+
+#[gpui::test]
 fn split_editor_shows_one_document_in_two_groups(cx: &mut TestAppContext) {
     let (ws, left, _dir, cx) = workspace_with_file("alpha\nbeta\n", cx);
     let path = left.read_with(cx, |e, _| e.path().unwrap().to_path_buf());
