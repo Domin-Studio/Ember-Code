@@ -1,0 +1,17 @@
+[package]
+name = "net-secrets-plugin"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Built on its own for wasm32-unknown-unknown (a test fixture).
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = "0.64"
+
+[profile.release]
+opt-level = "s"

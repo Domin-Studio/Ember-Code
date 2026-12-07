@@ -8,6 +8,10 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
   and a Debian/Ubuntu `.deb` package (menu entry and icons). Both are attached to draft releases and tested in CI by
   installing and removing them. Copies installed by a system package don't try to update themselves.
 - An app icon, also shown on the window and the taskbar on Windows; `ember.exe` now carries version information.
+- **Plugin API 0.6**: plugins can make HTTPS requests to the hosts their `net:` permissions name (`fetch`) and
+  keep secrets such as API tokens in the system's credential store (`secret-get`, `secret-set`, `secret-delete`;
+  permission `secrets`). Windows uses the Credential Manager, macOS the Keychain, and Linux a file only you can read.
+  Requests are logged, and redirects aren't followed. A manifest asking for `net:` with a URL, port or path is refused.
 - **Problems from task output**: tasks with a problem matcher have the errors and warnings they print put in
   the Problems list and underlined in their files, replaced on each run. Built in: `$rustc` (Clippy too),
   `$tsc`, `$tsc-watch`, `$gcc` (Clang too), `$go`, `$eslint-stylish`, `$eslint-compact`, or your own regular
@@ -270,6 +274,8 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
   palette commands, show status-bar text, notify, and read files in the open folder. *Plugins:
   Install from Folder…*, *Show Running Plugins*, *Open Plugins Folder*. Example: `sdk/examples/word-count`.
 ### Fixed
+- Editor tabs for long file names no longer push the close button out of the tab: a tab is at most 240 px wide,
+  the name is cut off with "…", and hovering it shows the full name.
 - Windows: a program that printed several lines and exited at once (for example `cmd /c "echo a & echo b"`, or a
   quick task or Code Runner run) showed only its first line. The terminal now keeps reading the program's
   output for a moment after it exits, and reports the exit only after that.

@@ -84,6 +84,29 @@ fn minimap_follows_the_setting(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_long_file_name_keeps_the_close_button_inside_its_tab(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join(format!("{}.rs", "a_very_long_file_name_that_keeps_going".repeat(4)));
+    std::fs::write(
+        &file,
+        "fn main() {}
+",
+    )
+    .unwrap();
+    init(cx);
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(file.clone(), window, cx)));
+    cx.run_until_parked();
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let tab = cx.debug_bounds("tab-0").expect("the tab is drawn");
+    let close = cx.debug_bounds("tab-close-0").expect("its close button is drawn");
+    assert!(f32::from(tab.size.width) <= 240.5, "the tab is capped: {tab:?}");
+    assert!(f32::from(close.size.width) >= 19.5, "the close button keeps its size: {close:?}");
+    assert!(close.left() >= tab.left() && close.right() <= tab.right(), "close {close:?} inside tab {tab:?}");
+}
+
+#[gpui::test]
 fn word_wrap_splits_long_lines_into_rows(cx: &mut TestAppContext) {
     use gpui::Modifiers;
     let word = "word ".repeat(200);
@@ -1979,6 +2002,22 @@ fn plugins_ask_for_permission_then_add_commands_and_status(cx: &mut TestAppConte
     // Opening a file updates the plugin's status-bar text.
     cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(folder.path().join("notes.txt"), window, cx)));
     wait_until(cx, |cx| store.read_with(cx, |s, _| s.statuses()) == ["5 words"]);
+
+    // While a plugin call runs (a `fetch` can take seconds; here the test holds
+    // the plugin list), the UI reads what it last knew instead of waiting, and
+    // a new folder reaches the plugin without waiting either.
+    let other = tempfile::tempdir().unwrap();
+    cx.update(|_, cx| {
+        store.update(cx, |s, cx| {
+            let list = s.plugins_for_test();
+            let busy = list.lock().unwrap();
+            assert_eq!(s.statuses(), ["5 words"]);
+            assert_eq!(s.commands().len(), 1);
+            s.set_workspace(Some(other.path().to_path_buf()), cx);
+            drop(busy);
+        })
+    });
+    assert_eq!(store.read_with(cx, |s, _| s.plugin_workspaces_for_test()), [Some(other.path().to_path_buf())]);
 }
 
 /// Tests run side by side: one switching the language mustn't change another's
