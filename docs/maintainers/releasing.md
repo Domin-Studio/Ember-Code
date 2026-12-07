@@ -23,7 +23,7 @@ Builds without `update-key.pub`, and all builds from source, never update themse
 
 ## Cutting a release
 
-1. Update `version` in the root `Cargo.toml` (`[workspace.package]`) and move the `CHANGELOG.md` entries from *Unreleased* to the new version. Merge that via a pull request.
+1. Run `python3 scripts/changelog.py assemble` to move the entries in `changelog.d/` into *Unreleased*, update `version` in the root `Cargo.toml` (`[workspace.package]`), and move the `CHANGELOG.md` entries from *Unreleased* to the new version. Merge that via a pull request.
 2. Tag the merge commit and push the tag:
    ```sh
    git tag v0.2.0 && git push origin v0.2.0
