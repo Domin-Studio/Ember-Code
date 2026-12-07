@@ -84,7 +84,7 @@ Each milestone ships as reviewed pull requests. Nothing is called "supported" un
 - ⏳ Large-workspace and large-file testing
 - ✅ VS Code settings import (`settings.json` → Ember settings, with a preview)
 - ✅ VS Code keybinding import (`keybindings.json` → `keybindings.toml`, with a preview)
-- ⏳ VS Code extension compatibility study (Open VSX only)
+- ✅ VS Code extension compatibility study (Open VSX top 100; `docs/research/VSCODE_EXTENSION_COMPAT.md`): no extension host; language servers, debug adapters and converters instead
 
 ## Phase 7 — Release preparation
 - ⏳ Windows installer (MSIX/MSI), Linux packages, macOS bundle
