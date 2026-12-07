@@ -785,6 +785,77 @@ fn full_screen_programs_get_mouse_clicks_drags_and_the_wheel(cx: &mut TestAppCon
     cx.update(|_, cx| panel.update(cx, |p, cx| p.kill_active(cx)));
 }
 
+#[gpui::test]
+fn terminals_split_into_panes_and_move_between_them(cx: &mut TestAppContext) {
+    use gpui::px;
+    init(cx);
+    cx.update(|cx| {
+        let mut settings = ember_settings::Settings::default();
+        settings.terminal.shell = if cfg!(windows) { "cmd.exe".into() } else { "/bin/sh".into() };
+        cx.set_global(SettingsState(settings));
+    });
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    cx.update(|window, cx| window.focus(&ws.focus_handle(cx)));
+    cx.simulate_keystrokes("ctrl-`");
+    cx.run_until_parked();
+    let panel = ws.read_with(cx, |ws, _| ws.terminal_for_test()).expect("terminal panel shown");
+    let layout = |cx: &mut VisualTestContext| panel.read_with(cx, |p, cx| p.layout_for_test(cx));
+    let focused = |cx: &mut VisualTestContext| {
+        let view = panel.read_with(cx, |p, _| p.active_view()).unwrap();
+        cx.update(|window, cx| view.focus_handle(cx).is_focused(window))
+    };
+    let full = cx.debug_bounds("term-pane-0").unwrap();
+
+    // Ctrl+Shift+5 splits: two panes in one tab, the new one focused.
+    cx.simulate_keystrokes("ctrl-shift-5");
+    cx.run_until_parked();
+    let (tabs, active) = layout(cx);
+    assert_eq!((tabs.len(), tabs[0].len(), active), (1, 2, 1));
+    assert!(focused(cx));
+    let (a, b) = (cx.debug_bounds("term-pane-0").unwrap(), cx.debug_bounds("term-pane-1").unwrap());
+    assert!(b.left() >= a.right() - px(1.), "side by side: {a:?} {b:?}");
+    assert!((a.size.width - b.size.width).abs() < px(2.) && a.size.width < full.size.width - px(100.));
+
+    // Alt+Left / Alt+Right move between panes (wrapping).
+    cx.simulate_keystrokes("alt-left");
+    assert_eq!(layout(cx).1, 0);
+    assert!(focused(cx));
+    cx.simulate_keystrokes("alt-left");
+    assert_eq!(layout(cx).1, 1, "wraps around");
+    cx.simulate_keystrokes("alt-right");
+    assert_eq!(layout(cx).1, 0);
+
+    // The find bar searches the focused pane, and follows it to the other one.
+    cx.simulate_keystrokes("ctrl-f");
+    let bar = panel.read_with(cx, |p, _| p.find_bar_for_test()).expect("find bar shown");
+    let target = |cx: &mut VisualTestContext| bar.read_with(cx, |b, _| b.terminal_for_test());
+    let view = |ix: usize, cx: &mut VisualTestContext| panel.read_with(cx, |p, _| p.view_for_test(ix).entity_id());
+    assert_eq!(target(cx), Some(view(0, cx)));
+    cx.update(|window, cx| panel.update(cx, |p, cx| p.activate(1, window, cx)));
+    assert_eq!(target(cx), Some(view(1, cx)));
+    cx.simulate_keystrokes("escape");
+    cx.update(|window, cx| panel.update(cx, |p, cx| p.activate(0, window, cx)));
+
+    // A new terminal opens its own tab; the split tab keeps both panes.
+    cx.update(|window, cx| panel.update(cx, |p, cx| p.new_terminal(None, window, cx)));
+    cx.run_until_parked();
+    let (tabs, active) = layout(cx);
+    assert_eq!((tabs.iter().map(Vec::len).collect::<Vec<_>>(), active), (vec![2, 1], 2));
+    // Only the active tab's pane is shown, at full width.
+    assert!((cx.debug_bounds("term-pane-2").unwrap().size.width - full.size.width).abs() < px(2.));
+
+    // Back to the first tab, then closing a pane leaves the other one there.
+    cx.update(|window, cx| panel.update(cx, |p, cx| p.activate(1, window, cx)));
+    cx.update(|_, cx| panel.update(cx, |p, cx| p.kill_active(cx)));
+    cx.run_until_parked();
+    let (tabs, active) = layout(cx);
+    assert_eq!((tabs.iter().map(Vec::len).collect::<Vec<_>>(), active), (vec![1, 1], 0));
+    assert!((cx.debug_bounds("term-pane-0").unwrap().size.width - full.size.width).abs() < px(2.));
+    for _ in 0..2 {
+        cx.update(|_, cx| panel.update(cx, |p, cx| p.kill_active(cx)));
+    }
+}
+
 fn git(dir: &std::path::Path, args: &[&str]) -> String {
     let out = std::process::Command::new("git").current_dir(dir).args(args).output().expect("git is installed");
     assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));

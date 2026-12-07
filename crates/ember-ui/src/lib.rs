@@ -135,7 +135,7 @@ pub fn run(paths: Vec<PathBuf>) {
                 });
             })
             .ok();
-        // Debug builds only: `EMBER_DEV_OPEN=terminal,replace,diff,diff-side,split,split-down,settings,extensions,keys,debug` opens panels at startup, so
+        // Debug builds only: `EMBER_DEV_OPEN=terminal,replace,diff,diff-side,split,split-down,settings,extensions,keys,debug,term-split` opens panels at startup, so
         // the UI can be checked with screenshots without sending keystrokes.
         #[cfg(debug_assertions)]
         if let Ok(what) = std::env::var("EMBER_DEV_OPEN") {
@@ -144,6 +144,19 @@ pub fn run(paths: Vec<PathBuf>) {
                     for w in what.split(',').map(str::trim) {
                         match w {
                             "terminal" => window.dispatch_action(Box::new(actions::ToggleTerminal), cx),
+                            // Opens the terminal, then splits it once the shell is up.
+                            "term-split" => {
+                                window.dispatch_action(Box::new(actions::ToggleTerminal), cx);
+                                window
+                                    .spawn(cx, async move |cx| {
+                                        cx.background_executor().timer(std::time::Duration::from_secs(2)).await;
+                                        cx.update(|window, cx| {
+                                            window.dispatch_action(Box::new(crate::terminal::SplitTerminal), cx)
+                                        })
+                                        .ok();
+                                    })
+                                    .detach()
+                            }
                             "replace" => window.dispatch_action(Box::new(actions::ReplaceInFiles), cx),
                             "settings" => window.dispatch_action(Box::new(actions::OpenSettings), cx),
                             "extensions" => window.dispatch_action(Box::new(actions::ShowExtensions), cx),

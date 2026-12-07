@@ -146,6 +146,7 @@
 "palette.no_match" = "Keine passenden Ergebnisse"
 "palette.automatic" = "Automatisch (Systemsprache)"
 
+"terminal.split" = "Terminal teilen"
 "terminal.no_shell" = "Auf diesem System wurde keine Shell gefunden."
 "terminal.couldnt_start" = "{name} konnte nicht gestartet werden: {error}"
 "terminal.exited" = "Das Programm wurde beendet. Zum Schließen Eingabe drücken."

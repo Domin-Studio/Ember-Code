@@ -146,6 +146,7 @@
 "palette.no_match" = "Eşleşen sonuç yok"
 "palette.automatic" = "Otomatik (sistem dili)"
 
+"terminal.split" = "Terminali böl"
 "terminal.no_shell" = "Bu sistemde kabuk bulunamadı."
 "terminal.couldnt_start" = "{name} başlatılamadı: {error}"
 "terminal.exited" = "Program sona erdi. Kapatmak için Enter'a basın."
