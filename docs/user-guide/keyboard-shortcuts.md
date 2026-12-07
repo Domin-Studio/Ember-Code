@@ -47,6 +47,7 @@ The Command Palette always shows the shortcut that is currently in use.
 | Toggle Sidebar | `Ctrl+B` |
 | Explorer | `Ctrl+Shift+E` |
 | Toggle Word Wrap | `Alt+Z` |
+| Claude (chat panel on the right) | `Alt+Y` |
 | Settings | `Ctrl+,` |
 | Extensions (installed plugins, marketplace) | `Ctrl+Shift+X` |
 | Color Theme | `Ctrl+K Ctrl+T` |

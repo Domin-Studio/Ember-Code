@@ -4,6 +4,13 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 ### Added
+- **Claude panel** on the right (`Alt+Y`): a conversation with Claude Code about the open folder.
+  Replies and tool use stream in, and each tool can be expanded to see its result. Edits and commands
+  wait for **Allow** / **Allow edits this session** / **Deny**, with a −/+ preview of the change or the
+  command. Modes: Ask first, Accept edits, Plan. The open file is attached as context. Stop and new
+  conversation. The header shows the signed-in account, with **Switch account** and **Sign out** using
+  Claude Code's own `claude auth` commands. Ember Code never handles login tokens. Claude Code is found
+  on PATH, from its installer, or in the VS Code extension. See docs/user-guide/claude.md.
 - Snippets with tab stops (plugin API 0.5). Plugins can ship snippet files in VS Code's JSON format (`[[snippets]]` in
   `plugin.toml`), which are offered while typing a prefix and with `Ctrl+Space`. After inserting one,
   Tab and Shift+Tab move between placeholders, and repeated placeholders are edited together.

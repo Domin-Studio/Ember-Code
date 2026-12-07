@@ -123,6 +123,11 @@ pub struct Workspace {
     blame_task: Option<Task<()>>,
     debug: Entity<crate::debug::DebugModel>,
     debug_panel: Entity<crate::debug::DebugPanel>,
+    claude: Entity<crate::claude_panel::ClaudePanel>,
+    /// The AI chat panel on the right, its width, and whether it is being resized.
+    chat_visible: bool,
+    chat_width: f32,
+    resizing_chat: bool,
     /// Where execution is stopped (1-based line), while debugging.
     exec_location: Option<(PathBuf, usize)>,
     /// Tasks offered by the last "Run Task", and the last one run.
@@ -211,6 +216,16 @@ impl Workspace {
                 crate::debug::DebugEvent::Notice(m, e) => this.notify(m.clone(), *e, cx),
             });
         let debug_panel = cx.new(|cx| crate::debug::DebugPanel::new(debug.clone(), cx));
+        let claude = cx.new(crate::claude_panel::ClaudePanel::new);
+        let claude_sub = cx.subscribe_in(
+            &claude,
+            window,
+            |this, _, ev: &crate::claude_panel::ClaudePanelEvent, window, cx| match ev {
+                crate::claude_panel::ClaudePanelEvent::OpenInTerminal(exe, args) => {
+                    this.open_plugin_terminal("Claude Code", &exe.to_string_lossy(), &args.clone(), window, cx)
+                }
+            },
+        );
         let debug_panel_sub =
             cx.subscribe_in(&debug_panel, window, |this, _, ev: &crate::debug::DebugPanelEvent, window, cx| match ev {
                 crate::debug::DebugPanelEvent::Start(i) => this.start_debug_config(*i, window, cx),
@@ -320,6 +335,10 @@ impl Workspace {
             lsp,
             debug,
             debug_panel,
+            claude,
+            chat_visible: false,
+            chat_width: 380.,
+            resizing_chat: false,
             exec_location: None,
             plugins,
             pending_lsp_reveal: None,
@@ -364,6 +383,7 @@ impl Workspace {
                 git_notice,
                 git_changed,
                 scm_sub,
+                claude_sub,
                 lsp_sub,
                 lsp_changed,
                 plugins_sub,
@@ -419,6 +439,7 @@ impl Workspace {
         let folder = self.root.as_ref().map(|r| r.path.clone());
         self.git.update(cx, |g, cx| g.open(folder.clone(), cx));
         self.lsp.update(cx, |l, cx| l.set_root(folder.clone(), cx));
+        self.claude.update(cx, |c, cx| c.set_root(folder.clone(), cx));
         self.plugins.update(cx, |p, cx| p.set_workspace(folder, cx));
         if let Some((panel, _)) = &self.terminal {
             let cwd = self.root.as_ref().map(|r| r.path.clone());
@@ -890,6 +911,7 @@ impl Workspace {
                 let root = self.root.as_ref()?;
                 p.strip_prefix(&root.path).ok().map(|r| r.to_string_lossy().replace('\\', "/"))
             });
+            self.claude.update(cx, |c, cx| c.set_active_file(rel.clone(), cx));
             self.plugins.update(cx, |p, cx| p.set_active_file(rel, cx));
             if self.find_visible
                 && let Some((bar, _)) = &self.find
@@ -1476,6 +1498,7 @@ impl Workspace {
                     let root = self.root.as_ref()?;
                     p.strip_prefix(&root.path).ok().map(|r| r.to_string_lossy().replace('\\', "/"))
                 });
+                self.claude.update(cx, |c, cx| c.set_active_file(rel.clone(), cx));
                 self.plugins.update(cx, |p, cx| p.set_active_file(rel, cx));
                 if self.find_visible
                     && let Some((bar, _)) = &self.find
@@ -1637,6 +1660,35 @@ impl Workspace {
     fn on_go_to_symbol(&mut self, _: &GoToSymbol, _: &mut Window, cx: &mut Context<Self>) {
         let Some(editor) = self.active_editor().cloned() else { return };
         self.lsp.update(cx, |l, cx| l.document_symbols(editor, cx));
+    }
+
+    /// Shows the Claude panel and focuses its message box.
+    fn on_show_claude(&mut self, _: &ShowClaude, window: &mut Window, cx: &mut Context<Self>) {
+        self.chat_visible = true;
+        self.claude.update(cx, |c, cx| c.refresh_account(cx));
+        self.claude.read(cx).focus_input(window, cx);
+        cx.notify();
+    }
+
+    /// The activity-bar button: shows the chat panel, or hides it when shown.
+    fn toggle_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.chat_visible {
+            self.chat_visible = false;
+            self.focus_main(window, cx);
+            cx.notify();
+        } else {
+            self.on_show_claude(&ShowClaude, window, cx);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn chat_visible_for_test(&self) -> bool {
+        self.chat_visible
+    }
+
+    #[cfg(test)]
+    pub(crate) fn claude_for_test(&self) -> Entity<crate::claude_panel::ClaudePanel> {
+        self.claude.clone()
     }
 
     /// Opens (or shows) the Keyboard Shortcuts tab.
@@ -2435,6 +2487,10 @@ impl Workspace {
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.toggle_sidebar_view(SidebarView::SourceControl, window, cx)
                         })),
+                    )
+                    .child(
+                        button("act-claude", "icons/sparkle.svg", self.chat_visible, "tip.claude", "alt-y")
+                            .on_click(cx.listener(|this, _, window, cx| this.toggle_chat(window, cx))),
                     )
                     .child(
                         button(
@@ -3369,6 +3425,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_show_extensions))
             .on_action(cx.listener(Self::on_open_keyboard_shortcuts))
             .on_action(cx.listener(Self::on_go_to_symbol))
+            .on_action(cx.listener(Self::on_show_claude))
             .on_action(cx.listener(Self::on_open_keybindings_file))
             .on_action(cx.listener(Self::on_show_run_and_debug))
             .on_action(cx.listener(Self::on_start_debugging))
@@ -3417,6 +3474,16 @@ impl Render for Workspace {
                     this.drag_group_divider(g, f32::from(ev.position.x - b.left()), f32::from(b.size.width));
                     cx.notify();
                 }
+                if this.resizing_chat {
+                    if !ev.dragging() {
+                        this.resizing_chat = false;
+                        return;
+                    }
+                    // Between 280 px and half the window, measured from the right edge.
+                    let window_w = f32::from(window.viewport_size().width);
+                    this.chat_width = (window_w - f32::from(ev.position.x)).clamp(280., (window_w / 2.).max(280.));
+                    cx.notify();
+                }
                 if this.resizing_terminal {
                     if !ev.dragging() {
                         this.resizing_terminal = false;
@@ -3434,6 +3501,7 @@ impl Render for Workspace {
                 cx.listener(|this, _, _, _| {
                     this.resizing_terminal = false;
                     this.resizing_group = None;
+                    this.resizing_chat = false;
                 }),
             )
             .relative()
@@ -3482,7 +3550,35 @@ impl Render for Workspace {
                                     .child(div().h(px(self.terminal_height)).flex_none().child(panel))
                                 },
                             ),
-                    ),
+                    )
+                    // AI chats live on the right, beside the editors.
+                    .when(self.chat_visible, |d| {
+                        d.child(
+                            div()
+                                .id("chat-resize")
+                                .w(px(4.))
+                                .flex_none()
+                                .cursor(gpui::CursorStyle::ResizeLeftRight)
+                                .border_l_1()
+                                .border_color(c(ui.border))
+                                .hover(|s| s.bg(c(ui.accent)))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.resizing_chat = true;
+                                        cx.stop_propagation();
+                                    }),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .debug_selector(|| "chat-panel".into())
+                                .w(px(self.chat_width))
+                                .flex_none()
+                                .bg(c(ui.sidebar))
+                                .child(self.claude.clone()),
+                        )
+                    }),
             )
             .child(self.status_bar(cx))
             .when_some(self.palette.as_ref().map(|(p, _)| p.clone()), |d, palette| {

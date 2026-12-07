@@ -92,6 +92,7 @@ actions!(
         ShowExplorer,
         ShowExtensions,
         ShowRunAndDebug,
+        ShowClaude,
         StartDebugging,
         StopDebugging,
         RestartDebugging,
@@ -163,6 +164,7 @@ pub fn commands() -> Vec<Command> {
         cmd!("cmd.open_settings", Some("ctrl-,"), OpenSettings),
         cmd!("cmd.open_settings_file", None, OpenSettingsFile),
         cmd!("cmd.keyboard_shortcuts", Some("ctrl-k ctrl-s"), OpenKeyboardShortcuts),
+        cmd!("cmd.show_claude", Some("alt-y"), ShowClaude),
         cmd!("cmd.open_keybindings_file", None, OpenKeybindingsFile),
         cmd!("cmd.import_vscode_settings", None, ImportVsCodeSettings),
         cmd!("cmd.find", Some("ctrl-f"), Find),
@@ -247,6 +249,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-b", ToggleSidebar, None),
         KeyBinding::new("ctrl-k ctrl-t", SelectTheme, None),
         KeyBinding::new("ctrl-k ctrl-s", OpenKeyboardShortcuts, None),
+        KeyBinding::new("alt-y", ShowClaude, None),
         KeyBinding::new("ctrl-q", Quit, None),
         KeyBinding::new("ctrl-f", Find, None),
         KeyBinding::new("ctrl-h", FindReplace, None),
@@ -349,6 +352,7 @@ pub fn bind_keys(cx: &mut App) {
     crate::terminal::bind_keys(cx);
     crate::git::bind_keys(cx);
     crate::debug::bind_keys(cx);
+    crate::claude_panel::bind_keys(cx);
 }
 
 /// Formats a GPUI keystroke string for display: `ctrl-shift-p` → `Ctrl+Shift+P`.

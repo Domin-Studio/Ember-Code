@@ -3,6 +3,8 @@
 
 mod actions;
 mod assets;
+mod claude;
+mod claude_panel;
 mod debug;
 mod editor;
 mod explorer;
@@ -146,6 +148,7 @@ pub fn run(paths: Vec<PathBuf>) {
                             "settings" => window.dispatch_action(Box::new(actions::OpenSettings), cx),
                             "extensions" => window.dispatch_action(Box::new(actions::ShowExtensions), cx),
                             "keys" => window.dispatch_action(Box::new(actions::OpenKeyboardShortcuts), cx),
+                            "claude" => window.dispatch_action(Box::new(actions::ShowClaude), cx),
                             // Starts the folder's first debug configuration once it has loaded.
                             "debug" => window
                                 .spawn(cx, async move |cx| {
