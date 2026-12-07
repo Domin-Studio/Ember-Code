@@ -199,6 +199,7 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
   palette commands, show status-bar text, notify, and read files in the open folder. *Plugins:
   Install from Folder…*, *Show Running Plugins*, *Open Plugins Folder*. Example: `sdk/examples/word-count`.
 ### Fixed
+- Windows: programs that print and end at once (plugin programs, Code Runner, tasks) no longer lose their output. Terminals now start their program at the size they are shown at, instead of resizing it right after it started, which made the console drop that output.
 - Explorer rows highlight from side to side on hover and selection, not just behind the icon and name.
 - Opening a folder then a file could give plugins the file before the folder (they then looked in the
   previous folder). Plugins now see the new folder at once.
