@@ -9,7 +9,9 @@ use crate::{
     selection::{Selection, SelectionSet},
     transaction::{Assoc, Edit, Transaction},
 };
+use std::cell::RefCell;
 use std::ops::Range;
+use std::rc::Rc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Movement {
@@ -31,7 +33,8 @@ pub enum Movement {
 pub struct EditorState {
     pub buffer: Buffer,
     selections: SelectionSet,
-    history: History,
+    /// Undo history, shared by every view of the same document.
+    history: Rc<RefCell<History>>,
     pub tab_size: usize,
     pub insert_spaces: bool,
     /// Refuses every change to the text (diff views and other generated documents).
@@ -85,7 +88,7 @@ impl EditorState {
         Self {
             buffer,
             selections: SelectionSet::default(),
-            history: History::default(),
+            history: Rc::new(RefCell::new(History::default())),
             tab_size: 4,
             insert_spaces: true,
             read_only: false,
@@ -240,7 +243,7 @@ impl EditorState {
     pub fn set_selections(&mut self, selections: SelectionSet) {
         let len = self.buffer.len_chars();
         self.selections = selections.transform(|s| Selection::new(s.anchor.min(len), s.head.min(len)));
-        self.history.break_group();
+        self.history.borrow_mut().break_group();
     }
 
     /// If the primary cursor is next to a bracket, the positions of that
@@ -314,14 +317,61 @@ impl EditorState {
         if tx.is_empty() {
             return 0;
         }
-        self.history.break_group();
+        self.history.borrow_mut().break_group();
         let before = self.selections.clone();
         let inverse = self.buffer.apply(&tx);
         self.selections =
             before.transform(|s| Selection::new(tx.map_pos(s.anchor, Assoc::After), tx.map_pos(s.head, Assoc::After)));
-        self.history.record(tx, inverse, before, self.selections.clone(), EditKind::Other);
-        self.history.break_group();
+        self.history.borrow_mut().record(tx, inverse, before, self.selections.clone(), EditKind::Other);
+        self.history.borrow_mut().break_group();
         count
+    }
+
+    /// Another view of the same document (a split editor): the same text
+    /// and undo history, its own selections. Edits made in one view reach
+    /// the others through [`Buffer::take_changes`] and [`EditorState::apply_remote`].
+    pub fn new_view(&mut self) -> Self {
+        self.buffer.set_track_changes(true);
+        let mut view = self.clone();
+        view.buffer.take_changes();
+        view
+    }
+
+    /// Whether `other` is a view of the same document as this one.
+    pub fn shares_document(&self, other: &EditorState) -> bool {
+        Rc::ptr_eq(&self.history, &other.history)
+    }
+
+    /// Replays edits another view of this document made (`changes`), so the
+    /// text becomes `source`; this view's selections follow the edits. If the
+    /// replay does not end at the same text, the text is replaced by `source`.
+    pub fn apply_remote(&mut self, changes: &[Transaction], source: &ropey::Rope) {
+        let mut selections = self.selections.clone();
+        let mut ok = true;
+        for tx in changes {
+            let len = self.buffer.len_chars();
+            if tx.edits().iter().any(|e| e.range.end > len) {
+                ok = false;
+                break;
+            }
+            self.buffer.apply_remote(tx);
+            selections = selections
+                .transform(|s| Selection::new(tx.map_pos(s.anchor, Assoc::Before), tx.map_pos(s.head, Assoc::Before)));
+        }
+        // Comparing whole texts costs a pass over the document: lengths in
+        // release builds, everything in debug builds (and tests).
+        let differs =
+            self.buffer.len_chars() != source.len_chars() || (cfg!(debug_assertions) && self.buffer.rope() != source);
+        if !ok || differs {
+            let len = self.buffer.len_chars();
+            if let Ok(tx) = Transaction::new(vec![Edit::replace(0..len, source.to_string())]) {
+                self.buffer.apply_remote(&tx);
+            }
+            let end = self.buffer.len_chars();
+            selections = selections.transform(|s| Selection::new(s.anchor.min(end), s.head.min(end)));
+        }
+        self.selections = selections;
+        self.sync_wrap();
     }
 
     pub fn is_dirty(&self) -> bool {
@@ -330,14 +380,14 @@ impl EditorState {
 
     pub fn mark_saved(&mut self) {
         self.saved_version = self.buffer.version();
-        self.history.break_group();
+        self.history.borrow_mut().break_group();
     }
 
     pub fn can_undo(&self) -> bool {
-        self.history.can_undo()
+        self.history.borrow().can_undo()
     }
     pub fn can_redo(&self) -> bool {
-        self.history.can_redo()
+        self.history.borrow().can_redo()
     }
 
     fn indent_unit(&self) -> String {
@@ -382,7 +432,7 @@ impl EditorState {
             new_sels.push(Selection::cursor(pos));
         }
         self.selections = SelectionSet::new(new_sels, before.primary_index());
-        self.history.record(tx, inverse, before, self.selections.clone(), kind);
+        self.history.borrow_mut().record(tx, inverse, before, self.selections.clone(), kind);
     }
 
     // ---------------------------------------------------------------- typing
@@ -392,7 +442,7 @@ impl EditorState {
         let n = text.chars().count();
         let kind = if text.contains('\n') { EditKind::Other } else { EditKind::Insert };
         if kind == EditKind::Other {
-            self.history.break_group();
+            self.history.borrow_mut().break_group();
         }
         self.edit_each(kind, |_, sel| Some((sel.range(), text.to_string(), n)));
     }
@@ -400,7 +450,7 @@ impl EditorState {
     /// Inserts a newline, keeping the current indentation and indenting
     /// after an opening bracket.
     pub fn newline(&mut self) {
-        self.history.break_group();
+        self.history.borrow_mut().break_group();
         let unit = self.indent_unit();
         self.edit_each(EditKind::Other, |ed, sel| {
             let b = &ed.buffer;
@@ -422,7 +472,7 @@ impl EditorState {
             let caret = text.chars().count();
             Some((sel.range(), text, caret))
         });
-        self.history.break_group();
+        self.history.borrow_mut().break_group();
     }
 
     /// Tab: indent selected lines, or insert indentation at cursors.
@@ -469,7 +519,7 @@ impl EditorState {
     }
 
     fn indent_lines(&mut self, indent: bool) {
-        self.history.break_group();
+        self.history.borrow_mut().break_group();
         let unit = self.indent_unit();
         let tab = self.tab_size.max(1);
         let mut edits = Vec::new();
@@ -509,12 +559,12 @@ impl EditorState {
             let (a_assoc, h_assoc) = if s.is_empty() { (Assoc::After, Assoc::After) } else { (a_assoc, h_assoc) };
             Selection::new(tx.map_pos(s.anchor, a_assoc), tx.map_pos(s.head, h_assoc))
         });
-        self.history.record(tx, inverse, before, self.selections.clone(), EditKind::Other);
+        self.history.borrow_mut().record(tx, inverse, before, self.selections.clone(), EditKind::Other);
     }
 
     /// Toggles a line comment (`//`, `#`, `--`) on all selected lines.
     pub fn toggle_line_comment(&mut self, prefix: &str) {
-        self.history.break_group();
+        self.history.borrow_mut().break_group();
         let lines = self.selected_lines();
         let non_blank: Vec<usize> =
             lines.into_iter().filter(|l| !self.buffer.line(*l).to_string().trim().is_empty()).collect();
@@ -587,7 +637,7 @@ impl EditorState {
     }
 
     pub fn delete_word_left(&mut self) {
-        self.history.break_group();
+        self.history.borrow_mut().break_group();
         self.edit_each(EditKind::Other, |ed, sel| {
             if !sel.is_empty() {
                 return Some((sel.range(), String::new(), 0));
@@ -598,7 +648,7 @@ impl EditorState {
     }
 
     pub fn delete_word_right(&mut self) {
-        self.history.break_group();
+        self.history.borrow_mut().break_group();
         self.edit_each(EditKind::Other, |ed, sel| {
             if !sel.is_empty() {
                 return Some((sel.range(), String::new(), 0));
@@ -627,7 +677,7 @@ impl EditorState {
 
     pub fn cut(&mut self) -> Vec<String> {
         let copied = self.copy();
-        self.history.break_group();
+        self.history.borrow_mut().break_group();
         let len = self.buffer.len_chars();
         self.edit_each(EditKind::Other, |ed, sel| {
             if sel.is_empty() {
@@ -644,7 +694,7 @@ impl EditorState {
 
     /// Pastes; if the clipboard has one line per cursor, distributes them.
     pub fn paste(&mut self, text: &str) {
-        self.history.break_group();
+        self.history.borrow_mut().break_group();
         let parts: Vec<&str> = text.split('\n').collect();
         let distribute = self.selections.len() > 1 && parts.len() == self.selections.len();
         let mut i = 0;
@@ -654,7 +704,7 @@ impl EditorState {
             let n = t.chars().count();
             Some((sel.range(), t, n))
         });
-        self.history.break_group();
+        self.history.borrow_mut().break_group();
     }
 
     // ---------------------------------------------------------------- history
@@ -663,7 +713,7 @@ impl EditorState {
         if self.read_only {
             return false;
         }
-        match self.history.undo(&mut self.buffer) {
+        match self.history.borrow_mut().undo(&mut self.buffer) {
             Some(sel) => {
                 self.selections = sel;
                 true
@@ -676,7 +726,7 @@ impl EditorState {
         if self.read_only {
             return false;
         }
-        match self.history.redo(&mut self.buffer) {
+        match self.history.borrow_mut().redo(&mut self.buffer) {
             Some(sel) => {
                 self.selections = sel;
                 true
@@ -750,7 +800,7 @@ impl EditorState {
 
     /// Moves (or extends, with `extend`) every selection.
     pub fn move_cursors(&mut self, movement: Movement, extend: bool) {
-        self.history.break_group();
+        self.history.borrow_mut().break_group();
         self.sync_wrap();
         let len = self.buffer.len_chars();
         let new = self.selections.transform(|sel| {
@@ -812,7 +862,7 @@ impl EditorState {
         let (pos, goal) = self.vertical(&edge, if down { 1 } else { -1 });
         let sel = Selection { anchor: pos, head: pos, goal_column: goal };
         self.selections = self.selections.push(sel);
-        self.history.break_group();
+        self.history.borrow_mut().break_group();
     }
 
     pub fn select_all(&mut self) {
@@ -976,6 +1026,55 @@ mod tests {
         let mut e = ed("hello [world]!");
         e.insert_text("ember");
         assert_eq!(show(&e), "hello ember|!");
+    }
+
+    #[test]
+    fn views_share_text_and_history() {
+        let mut a = EditorState::from_text("hello world");
+        a.set_selections(SelectionSet::single(Selection::cursor(11)));
+        let mut b = a.new_view();
+        b.set_selections(SelectionSet::single(Selection::cursor(0)));
+        assert!(a.shares_document(&b));
+
+        a.insert_text("!");
+        let changes = a.buffer.take_changes();
+        b.apply_remote(&changes, a.buffer.rope());
+        assert_eq!(b.buffer.text(), "hello world!");
+        assert_eq!(b.selections().primary().head, 0, "the other view's cursor stays put");
+
+        // Moving to the other view (a click) starts a new undo step.
+        b.set_selections(SelectionSet::single(Selection::cursor(0)));
+        b.insert_text(">> ");
+        let changes = b.buffer.take_changes();
+        a.apply_remote(&changes, b.buffer.rope());
+        assert_eq!(a.buffer.text(), ">> hello world!");
+        assert_eq!(a.selections().primary().head, 15, "cursors after the edit move with the text");
+
+        // One history: undo in either view undoes the last edit, whichever view made it.
+        assert!(a.undo());
+        let changes = a.buffer.take_changes();
+        b.apply_remote(&changes, a.buffer.rope());
+        assert_eq!(b.buffer.text(), "hello world!");
+        assert!(b.undo());
+        let changes = b.buffer.take_changes();
+        a.apply_remote(&changes, b.buffer.rope());
+        assert_eq!(a.buffer.text(), "hello world");
+        assert!(a.redo());
+        assert_eq!(a.buffer.text(), "hello world!");
+    }
+
+    #[test]
+    fn view_out_of_step_adopts_the_source_text() {
+        let mut a = EditorState::from_text("abc");
+        let mut b = a.new_view();
+        b.set_selections(SelectionSet::single(Selection::cursor(3)));
+        a.select_all();
+        a.insert_text("a much longer text");
+        a.buffer.take_changes();
+        // The changes were lost: replaying nothing still ends at the source text.
+        b.apply_remote(&[], a.buffer.rope());
+        assert_eq!(b.buffer.text(), "a much longer text");
+        assert_eq!(b.selections().primary().head, 3);
     }
 
     #[test]

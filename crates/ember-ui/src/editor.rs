@@ -125,6 +125,8 @@ pub struct Editor {
     drag_minimap: bool,
     minimap_cache: Option<MinimapCache>,
     caret: CaretAnim,
+    /// Every view of this document, this one included (empty until split).
+    peers: std::rc::Rc<std::cell::RefCell<Vec<gpui::WeakEntity<Editor>>>>,
 }
 
 /// Half-period of the cursor blink.
@@ -433,6 +435,99 @@ impl Editor {
             drag_minimap: false,
             minimap_cache: None,
             caret: CaretAnim::default(),
+            peers: Default::default(),
+        }
+    }
+
+    /// Another view of this document for a split editor: same text and undo
+    /// history, its own cursor and scroll position. Edits in either view
+    /// reach the other at once.
+    pub fn new_view(&mut self, cx: &mut Context<Self>) -> Entity<Editor> {
+        self.push_to_peers(cx);
+        let state = self.state.new_view();
+        let (path, language, diff_base, triggers, sig) = (
+            self.path.clone(),
+            self.language,
+            self.diff_base.clone(),
+            self.completion_triggers.clone(),
+            self.signature_triggers.clone(),
+        );
+        let peers = self.peers.clone();
+        if peers.borrow().is_empty() {
+            peers.borrow_mut().push(cx.entity().downgrade());
+        }
+        let view = cx.new(|cx| {
+            let mut e = Editor::new(Buffer::new(), None, cx);
+            e.state = state;
+            e.path = path;
+            e.language = language;
+            e.syntax = init_syntax(&mut e.state, language);
+            e.last_version = e.state.buffer.version();
+            e.syntax_version = e.last_version;
+            e.diff_base = diff_base;
+            e.completion_triggers = triggers;
+            e.signature_triggers = sig;
+            e.peers = peers.clone();
+            e
+        });
+        peers.borrow_mut().push(view.downgrade());
+        view
+    }
+
+    /// Whether `other` shows the same document (a split of this editor).
+    pub fn is_view_of(&self, other: &Editor) -> bool {
+        self.state.shares_document(&other.state)
+    }
+
+    /// Sends this view's edits to the other views of the document.
+    fn push_to_peers(&mut self, cx: &mut Context<Self>) {
+        let changes = self.state.buffer.take_changes();
+        if changes.is_empty() {
+            return;
+        }
+        let me = cx.entity_id();
+        let rope = self.state.buffer.rope().clone();
+        let line_ending = self.state.buffer.line_ending();
+        let peers: Vec<Entity<Editor>> = {
+            let mut list = self.peers.borrow_mut();
+            list.retain(|p| p.upgrade().is_some());
+            list.iter().filter_map(|p| p.upgrade()).filter(|p| p.entity_id() != me).collect()
+        };
+        for peer in peers {
+            peer.update(cx, |p, cx| p.apply_remote(&changes, &rope, line_ending, cx));
+        }
+    }
+
+    /// Edits made in another view of this document.
+    fn apply_remote(
+        &mut self,
+        changes: &[ember_text::Transaction],
+        source: &ropey::Rope,
+        line_ending: ember_text::LineEnding,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.apply_remote(changes, source);
+        self.state.buffer.set_line_ending(line_ending);
+        // The source view reports the edit (language servers, plugins); this one only shows it.
+        self.state.buffer.take_changes();
+        self.last_version = self.state.buffer.version();
+        self.marked_range = None;
+        self.annotation = None;
+        self.hover = None;
+        self.completion = None;
+        cx.notify();
+    }
+
+    /// The other views of this document are saved too.
+    fn mark_peers_saved(&mut self, cx: &mut Context<Self>) {
+        let me = cx.entity_id();
+        let peers: Vec<Entity<Editor>> =
+            self.peers.borrow().iter().filter_map(|p| p.upgrade()).filter(|p| p.entity_id() != me).collect();
+        for peer in peers {
+            peer.update(cx, |p, cx| {
+                p.state.mark_saved();
+                cx.notify();
+            });
         }
     }
 
@@ -570,6 +665,7 @@ impl Editor {
     }
 
     fn emit_if_edited(&mut self, cx: &mut Context<Self>) {
+        self.push_to_peers(cx);
         let v = self.state.buffer.version();
         if v != self.last_version {
             self.last_version = v;
@@ -595,6 +691,8 @@ impl Editor {
         let len = self.state.buffer.len_chars();
         self.state.replace_ranges(vec![(0..len, normalized)]);
         self.state.mark_saved();
+        self.push_to_peers(cx);
+        self.mark_peers_saved(cx);
         self.last_version = self.state.buffer.version();
         self.marked_range = None;
         cx.notify();
@@ -991,6 +1089,7 @@ impl Editor {
                         // Only mark clean if nothing changed while writing.
                         if ed.state.buffer.version() == version {
                             ed.state.mark_saved();
+                            ed.mark_peers_saved(cx);
                         }
                         cx.emit(EditorEvent::Saved(path));
                     }

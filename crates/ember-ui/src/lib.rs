@@ -106,7 +106,7 @@ pub fn run(paths: Vec<PathBuf>) {
                 });
             })
             .ok();
-        // Debug builds only: `EMBER_DEV_OPEN=terminal,replace,diff,settings,extensions,debug` opens panels at startup, so
+        // Debug builds only: `EMBER_DEV_OPEN=terminal,replace,diff,split,settings,extensions,debug` opens panels at startup, so
         // the UI can be checked with screenshots without sending keystrokes.
         #[cfg(debug_assertions)]
         if let Ok(what) = std::env::var("EMBER_DEV_OPEN") {
@@ -124,6 +124,16 @@ pub fn run(paths: Vec<PathBuf>) {
                                     cx.background_executor().timer(std::time::Duration::from_secs(3)).await;
                                     cx.update(|window, cx| {
                                         window.dispatch_action(Box::new(actions::StartDebugging), cx)
+                                    })
+                                    .ok();
+                                })
+                                .detach(),
+                            // Splits the opened file once it has loaded.
+                            "split" => window
+                                .spawn(cx, async move |cx| {
+                                    cx.background_executor().timer(std::time::Duration::from_secs(3)).await;
+                                    cx.update(|window, cx| {
+                                        window.dispatch_action(Box::new(actions::SplitEditorRight), cx)
                                     })
                                     .ok();
                                 })

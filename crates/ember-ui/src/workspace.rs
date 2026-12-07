@@ -72,6 +72,15 @@ enum SidebarView {
     Debug,
 }
 
+/// Tabs shown side by side with other groups (split editors).
+#[derive(Default)]
+struct EditorGroup {
+    editors: Vec<Entity<Editor>>,
+    active: usize,
+    /// Horizontal scroll of the tab bar (keeps the active tab in view).
+    tab_scroll: gpui::ScrollHandle,
+}
+
 pub struct Workspace {
     root: Option<Arc<Root>>,
     explorer: Entity<Explorer>,
@@ -87,14 +96,13 @@ pub struct Workspace {
     sidebar_view: SidebarView,
     /// A position to select once a file being opened has loaded.
     pending_reveal: Option<(PathBuf, usize, std::ops::Range<usize>)>,
-    editors: Vec<Entity<Editor>>,
-    active: usize,
+    /// Editor groups side by side (at least one), and the focused one.
+    groups: Vec<EditorGroup>,
+    group: usize,
     sidebar_visible: bool,
     palette: Option<(Entity<Palette>, Subscription)>,
     /// Bumped each time the palette opens, so its entrance animation replays.
     palette_seq: usize,
-    /// Horizontal scroll of the tab bar (keeps the active tab in view).
-    tab_scroll: gpui::ScrollHandle,
     /// Recently opened folders, newest first.
     recent: Vec<PathBuf>,
     /// The symbol being renamed while the palette asks for its new name.
@@ -158,7 +166,7 @@ impl Workspace {
             let head = git.read(cx).status.as_ref().and_then(|s| s.head.clone());
             if head != this.diff_head {
                 this.diff_head = head;
-                for editor in this.editors.clone() {
+                for editor in this.all_editors() {
                     this.load_diff_base(&editor, cx);
                 }
             }
@@ -280,12 +288,11 @@ impl Workspace {
             diff_head: None,
             sidebar_view: SidebarView::Explorer,
             pending_reveal: None,
-            editors: Vec::new(),
-            active: 0,
+            groups: vec![EditorGroup::default()],
+            group: 0,
             sidebar_visible: cx.settings().workbench.sidebar_visible,
             palette: None,
             palette_seq: 0,
-            tab_scroll: gpui::ScrollHandle::new(),
             recent: load_recent(),
             rename_target: None,
             blame_task: None,
@@ -425,8 +432,14 @@ impl Workspace {
     }
 
     pub fn open_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(ix) = self.editors.iter().position(|e| e.read(cx).path() == Some(path.as_path())) {
+        if let Some(ix) = self.cur().editors.iter().position(|e| e.read(cx).path() == Some(path.as_path())) {
             self.activate(ix, window, cx);
+            return;
+        }
+        // Open in another group: show the same document here too.
+        if let Some(other) = self.all_editors().into_iter().find(|e| e.read(cx).path() == Some(path.as_path())) {
+            let view = other.update(cx, |e, cx| e.new_view(cx));
+            self.insert_editor(view, window, cx);
             return;
         }
         let read = cx.background_spawn({
@@ -460,7 +473,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(editor) = self.editors.iter().find(|e| e.read(cx).path() == Some(path.as_path())).cloned() {
+        if let Some(editor) = self.cur().editors.iter().find(|e| e.read(cx).path() == Some(path.as_path())).cloned() {
             Self::reveal_in(&editor, line, columns, cx);
             self.open_file(path, window, cx);
         } else {
@@ -478,7 +491,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match self.editors.iter().find(|e| e.read(cx).path() == Some(path.as_path())).cloned() {
+        match self.cur().editors.iter().find(|e| e.read(cx).path() == Some(path.as_path())).cloned() {
             Some(editor) => Self::reveal_lsp(&editor, range, encoding, cx),
             None => self.pending_lsp_reveal = Some((path.clone(), range, encoding)),
         }
@@ -517,7 +530,7 @@ impl Workspace {
                 let (mut changed, mut count) = (0, 0);
                 let mut on_disk = Vec::new();
                 for path in files {
-                    match this.editors.iter().find(|e| e.read(cx).path() == Some(path.as_path())).cloned() {
+                    match this.all_editors().into_iter().find(|e| e.read(cx).path() == Some(path.as_path())) {
                         Some(editor) => {
                             let n = editor.update(cx, |e, cx| {
                                 let edits = search.replacements(&e.state.buffer, &replacement);
@@ -573,14 +586,14 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let active = self.active;
+        let active = self.cur().active;
         for (path, text_edits) in edits.files {
-            let editor = match self.editors.iter().find(|e| e.read(cx).path() == Some(path.as_path())).cloned() {
+            let editor = match self.all_editors().into_iter().find(|e| e.read(cx).path() == Some(path.as_path())) {
                 Some(e) => e,
                 None => match std::fs::read(&path).map(String::from_utf8) {
                     Ok(Ok(text)) => {
                         self.add_editor(Buffer::from_text(&text), Some(path.clone()), window, cx);
-                        match self.editors.last() {
+                        match self.cur().editors.last() {
                             Some(e) => e.clone(),
                             None => continue,
                         }
@@ -608,7 +621,7 @@ impl Workspace {
                 e.apply_edits(edits, cx);
             });
         }
-        if active < self.editors.len() {
+        if active < self.cur().editors.len() {
             self.activate(active, window, cx);
         }
         if edits.skipped > 0 {
@@ -646,7 +659,7 @@ impl Workspace {
             return;
         };
         let unsaved = self
-            .editors
+            .all_editors()
             .iter()
             .find(|e| e.read(cx).path() == Some(path.as_path()))
             .map(|e| e.read(cx).state.buffer.text());
@@ -661,7 +674,7 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| {
             let rows = rows.await;
             this.update_in(cx, |this, window, cx| {
-                if let Some(ix) = this.editors.iter().position(|e| e.read(cx).diff_of() == Some(path.as_path())) {
+                if let Some(ix) = this.cur().editors.iter().position(|e| e.read(cx).diff_of() == Some(path.as_path())) {
                     this.close_tab_at(ix, window, cx);
                 }
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -813,16 +826,16 @@ impl Workspace {
                 self.pending_lsp_reveal = Some((p, range, enc));
             }
         }
-        self.editors.push(editor);
-        let ix = self.editors.len() - 1;
+        self.cur_mut().editors.push(editor);
+        let ix = self.cur().editors.len() - 1;
         self.activate(ix, window, cx);
     }
 
     fn activate(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(editor) = self.editors.get(ix).cloned() {
+        if let Some(editor) = self.cur().editors.get(ix).cloned() {
             self.active_page = None;
-            self.active = ix;
-            self.tab_scroll.scroll_to_item(ix);
+            self.cur_mut().active = ix;
+            self.cur().tab_scroll.scroll_to_item(ix);
             window.focus(&editor.focus_handle(cx));
             self.update_title(window, cx);
             let rel = editor.read(cx).path().and_then(|p| {
@@ -841,7 +854,7 @@ impl Workspace {
 
     /// Open editors for a renamed file (or files inside a renamed folder) follow it.
     fn follow_rename(&mut self, from: &Path, to: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        for editor in &self.editors {
+        for editor in &self.all_editors() {
             let new_path = editor
                 .read(cx)
                 .path()
@@ -910,8 +923,9 @@ impl Workspace {
             self.index_files(cx);
         }
         // Reload open files that changed on disk (read off the UI thread).
+        // One view per document: the others follow it.
         let open: Vec<(Entity<Editor>, PathBuf)> = self
-            .editors
+            .documents(cx)
             .iter()
             .filter_map(|e| {
                 let p = e.read(cx).path()?.to_path_buf();
@@ -1308,11 +1322,168 @@ impl Workspace {
         self.visible_find_bar()
     }
 
+    fn cur(&self) -> &EditorGroup {
+        &self.groups[self.group]
+    }
+
+    fn cur_mut(&mut self) -> &mut EditorGroup {
+        &mut self.groups[self.group]
+    }
+
+    /// Every open editor tab, in every group.
+    fn all_editors(&self) -> Vec<Entity<Editor>> {
+        self.groups.iter().flat_map(|g| g.editors.iter().cloned()).collect()
+    }
+
+    /// One editor per open document (split views of a file count once).
+    fn documents(&self, cx: &App) -> Vec<Entity<Editor>> {
+        let mut docs: Vec<Entity<Editor>> = Vec::new();
+        for e in self.all_editors() {
+            if !docs.iter().any(|d| d.read(cx).is_view_of(e.read(cx))) {
+                docs.push(e);
+            }
+        }
+        docs
+    }
+
+    /// The group and position of an editor tab.
+    fn locate(&self, editor: &Entity<Editor>) -> Option<(usize, usize)> {
+        self.groups
+            .iter()
+            .enumerate()
+            .find_map(|(g, group)| group.editors.iter().position(|e| e == editor).map(|i| (g, i)))
+    }
+
+    /// Makes group `g` the focused one, focusing its active editor.
+    fn focus_group(&mut self, g: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if g >= self.groups.len() {
+            return;
+        }
+        self.group = g;
+        if self.cur().editors.is_empty() {
+            window.focus(&self.focus_handle);
+            self.update_title(window, cx);
+            cx.notify();
+        } else {
+            let ix = self.cur().active.min(self.cur().editors.len() - 1);
+            self.activate(ix, window, cx);
+        }
+    }
+
+    /// A click inside group `g` makes it the focused one.
+    fn group_clicked(&mut self, g: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if g != self.group && g < self.groups.len() {
+            self.group = g;
+            if self.active_page.is_some() && g != 0 {
+                self.active_page = None;
+            }
+            self.update_title(window, cx);
+            let ix = self.cur().active;
+            if let Some(editor) = self.cur().editors.get(ix).cloned() {
+                let rel = editor.read(cx).path().and_then(|p| {
+                    let root = self.root.as_ref()?;
+                    p.strip_prefix(&root.path).ok().map(|r| r.to_string_lossy().replace('\\', "/"))
+                });
+                self.plugins.update(cx, |p, cx| p.set_active_file(rel, cx));
+                if self.find_visible
+                    && let Some((bar, _)) = &self.find
+                {
+                    bar.update(cx, |b, cx| b.set_editor(Some(editor), cx));
+                }
+            }
+            cx.notify();
+        }
+    }
+
+    /// Opens the active editor again in a new group to its right.
+    fn on_split_editor_right(&mut self, _: &SplitEditorRight, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.active_editor().cloned() else { return };
+        let view = editor.update(cx, |e, cx| e.new_view(cx));
+        self.groups.insert(self.group + 1, EditorGroup::default());
+        self.group += 1;
+        self.insert_editor(view, window, cx);
+    }
+
+    fn on_focus_next_group(&mut self, _: &FocusNextGroup, window: &mut Window, cx: &mut Context<Self>) {
+        let next = (self.group + 1) % self.groups.len();
+        self.active_page = None;
+        self.focus_group(next, window, cx);
+    }
+
+    fn on_focus_previous_group(&mut self, _: &FocusPreviousGroup, window: &mut Window, cx: &mut Context<Self>) {
+        let prev = (self.group + self.groups.len() - 1) % self.groups.len();
+        self.active_page = None;
+        self.focus_group(prev, window, cx);
+    }
+
+    /// Moves the active tab to the next group (a new one if this is the last).
+    fn on_move_editor_to_next_group(&mut self, _: &MoveEditorToNextGroup, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.active_editor().cloned() else { return };
+        if self.group + 1 == self.groups.len() {
+            if self.cur().editors.len() == 1 {
+                return; // already alone at the right edge
+            }
+            self.groups.push(EditorGroup::default());
+        }
+        self.move_editor(&editor, self.group + 1, window, cx);
+    }
+
+    fn on_move_editor_to_previous_group(
+        &mut self,
+        _: &MoveEditorToPreviousGroup,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(editor) = self.active_editor().cloned() else { return };
+        if self.group == 0 {
+            if self.cur().editors.len() == 1 {
+                return;
+            }
+            self.groups.insert(0, EditorGroup::default());
+            self.group += 1;
+        }
+        self.move_editor(&editor, self.group - 1, window, cx);
+    }
+
+    /// Moves a tab to group `to` (where a view of the same file is replaced by it).
+    fn move_editor(&mut self, editor: &Entity<Editor>, to: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((from, ix)) = self.locate(editor) else { return };
+        if from == to {
+            return;
+        }
+        self.groups[from].editors.remove(ix);
+        let from_active = self.groups[from].active;
+        if from_active > ix || from_active >= self.groups[from].editors.len() {
+            self.groups[from].active = from_active.saturating_sub(1);
+        }
+        let mut to = to;
+        if self.groups[from].editors.is_empty() && self.groups.len() > 1 {
+            self.groups.remove(from);
+            if to > from {
+                to -= 1;
+            }
+        }
+        // A group shows each document once: drop the view already there.
+        let twin = self.groups[to].editors.iter().position(|e| e.read(cx).is_view_of(editor.read(cx)));
+        if let Some(t) = twin {
+            self.groups[to].editors.remove(t);
+        }
+        self.groups[to].editors.push(editor.clone());
+        self.group = to;
+        let last = self.cur().editors.len() - 1;
+        self.activate(last, window, cx);
+    }
+
+    /// Whether another tab shows the same document as `editor`.
+    fn has_other_view(&self, editor: &Entity<Editor>, cx: &App) -> bool {
+        self.all_editors().iter().any(|e| e != editor && e.read(cx).is_view_of(editor.read(cx)))
+    }
+
     fn active_editor(&self) -> Option<&Entity<Editor>> {
         if self.active_page.is_some() {
             return None;
         }
-        self.editors.get(self.active)
+        self.cur().editors.get(self.cur().active)
     }
 
     /// Opens (or shows) the Settings tab and focuses its search box.
@@ -1338,6 +1509,7 @@ impl Workspace {
             self.settings_page = Some((page, sub));
         }
         self.active_page = Some(Page::Settings);
+        self.group = 0;
         if let Some((page, _)) = &self.settings_page {
             page.read(cx).focus_search(window, cx);
         }
@@ -1355,6 +1527,7 @@ impl Workspace {
         let store = self.plugins.clone();
         let page = self.extensions_page.get_or_insert_with(|| cx.new(|cx| ExtensionsPage::new(store, cx))).clone();
         self.active_page = Some(Page::Extensions);
+        self.group = 0;
         page.read(cx).focus_search(window, cx);
         self.update_title(window, cx);
         cx.notify();
@@ -1431,7 +1604,18 @@ impl Workspace {
 
     #[cfg(test)]
     pub(crate) fn editor_paths_for_test(&self, cx: &App) -> Vec<Option<PathBuf>> {
-        self.editors.iter().map(|e| e.read(cx).path().map(Path::to_path_buf)).collect()
+        self.all_editors().iter().map(|e| e.read(cx).path().map(Path::to_path_buf)).collect()
+    }
+
+    /// Each group's tabs (file paths), and which group has focus.
+    #[cfg(test)]
+    pub(crate) fn groups_for_test(&self, cx: &App) -> (Vec<Vec<Option<PathBuf>>>, usize) {
+        let groups = self
+            .groups
+            .iter()
+            .map(|g| g.editors.iter().map(|e| e.read(cx).path().map(Path::to_path_buf)).collect())
+            .collect();
+        (groups, self.group)
     }
 
     #[cfg(test)]
@@ -1459,8 +1643,18 @@ impl Workspace {
     }
 
     fn close_tab_at(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(editor) = self.editors.get(ix).cloned() else { return };
-        if editor.read(cx).state.is_dirty() {
+        let Some(editor) = self.cur().editors.get(ix).cloned() else { return };
+        self.close_editor_tab(editor, window, cx);
+    }
+
+    fn close_tab_in(&mut self, g: usize, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.groups.get(g).and_then(|grp| grp.editors.get(ix)).cloned() else { return };
+        self.close_editor_tab(editor, window, cx);
+    }
+
+    /// Closes a tab, asking first if it has unsaved changes no other tab shows.
+    fn close_editor_tab(&mut self, editor: Entity<Editor>, window: &mut Window, cx: &mut Context<Self>) {
+        if editor.read(cx).state.is_dirty() && !self.has_other_view(&editor, cx) {
             let name = editor.read(cx).title();
             let answer = window.prompt(
                 PromptLevel::Warning,
@@ -1476,18 +1670,14 @@ impl Workspace {
                         editor.update(cx, |e, cx| e.save_now(window, cx));
                         // Close once the save has landed and the buffer is clean.
                         let sub = cx.observe_in(&editor, window, move |this, ed, window, cx| {
-                            if !ed.read(cx).state.is_dirty()
-                                && let Some(ix) = this.editors.iter().position(|e| e == &ed)
-                            {
-                                this.remove_tab(ix, window, cx);
+                            if !ed.read(cx).state.is_dirty() {
+                                this.remove_editor(&ed, window, cx);
                             }
                         });
                         this._subscriptions.push(sub);
                     }
                     1 => {
-                        if let Some(ix) = this.editors.iter().position(|e| e == &editor) {
-                            this.remove_tab(ix, window, cx);
-                        }
+                        this.remove_editor(&editor, window, cx);
                     }
                     _ => {}
                 })
@@ -1495,39 +1685,59 @@ impl Workspace {
             })
             .detach();
         } else {
-            self.remove_tab(ix, window, cx);
+            self.remove_editor(&editor, window, cx);
         }
     }
 
-    fn remove_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if ix >= self.editors.len() {
-            return;
-        }
-        let removed = self.editors.remove(ix);
-        if let Some(path) = removed.read(cx).path().map(Path::to_path_buf) {
+    fn remove_editor(&mut self, editor: &Entity<Editor>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((g, ix)) = self.locate(editor) else { return };
+        let removed = self.groups[g].editors.remove(ix);
+        if !self.has_other_view(&removed, cx)
+            && let Some(path) = removed.read(cx).path().map(Path::to_path_buf)
+        {
             self.lsp.update(cx, |l, cx| l.close_editor(&path, cx));
         }
-        if self.editors.is_empty() {
-            self.active = 0;
+        // An emptied group goes away, unless it is the only one.
+        if self.groups[g].editors.is_empty() && self.groups.len() > 1 {
+            self.groups.remove(g);
+            if self.group > g || self.group >= self.groups.len() {
+                self.group = self.group.saturating_sub(1);
+            }
+            if g <= self.group || self.active_page.is_none() {
+                let focus = self.group;
+                self.focus_group(focus, window, cx);
+            }
+            cx.notify();
+            return;
+        }
+        let group = &mut self.groups[g];
+        let next = if group.active > ix || group.active >= group.editors.len() {
+            group.active.saturating_sub(1)
+        } else {
+            group.active
+        };
+        group.active = next.min(group.editors.len().saturating_sub(1));
+        if g != self.group {
+            cx.notify();
+            return;
+        }
+        if self.cur().editors.is_empty() {
+            self.cur_mut().active = 0;
             self.find_visible = false;
             if let Some((bar, _)) = &self.find {
                 bar.update(cx, |b, cx| b.set_editor(None, cx));
             }
             window.focus(&self.focus_handle);
             self.update_title(window, cx);
-        } else {
-            let next = if self.active > ix || self.active >= self.editors.len() {
-                self.active.saturating_sub(1)
-            } else {
-                self.active
-            };
-            self.activate(next.min(self.editors.len() - 1), window, cx);
+        } else if self.active_page.is_none() {
+            let next = self.cur().active;
+            self.activate(next, window, cx);
         }
         cx.notify();
     }
 
     pub fn dirty_count(&self, cx: &App) -> usize {
-        self.editors.iter().filter(|e| e.read(cx).state.is_dirty()).count()
+        self.documents(cx).iter().filter(|e| e.read(cx).state.is_dirty()).count()
     }
 
     // ------------------------------------------------------------ palette
@@ -1545,7 +1755,7 @@ impl Workspace {
                 cx.new(|cx| Palette::themes(&current, cx))
             }
             PaletteMode::Files => {
-                if self.root.is_none() && self.editors.is_empty() {
+                if self.root.is_none() && self.all_editors().is_empty() {
                     self.notify(t("notice.open_folder_first"), false, cx);
                     return;
                 }
@@ -1553,7 +1763,12 @@ impl Workspace {
                 let files = self.files.clone().or_else(|| {
                     // No folder open: offer the open editors instead.
                     self.root.is_none().then(|| {
-                        Arc::new(self.editors.iter().filter_map(|e| e.read(cx).path().map(Path::to_path_buf)).collect())
+                        Arc::new(
+                            self.documents(cx)
+                                .iter()
+                                .filter_map(|e| e.read(cx).path().map(Path::to_path_buf))
+                                .collect(),
+                        )
                     })
                 });
                 cx.new(|cx| Palette::files(root.as_deref(), files, cx))
@@ -1739,19 +1954,19 @@ impl Workspace {
         match self.active_page {
             Some(Page::Settings) => self.close_settings(window, cx),
             Some(Page::Extensions) => self.close_extensions(window, cx),
-            None => self.close_tab_at(self.active, window, cx),
+            None => self.close_tab_at(self.cur().active, window, cx),
         }
     }
 
     fn on_next_tab(&mut self, _: &NextTab, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.editors.is_empty() {
-            self.activate((self.active + 1) % self.editors.len(), window, cx);
+        if !self.cur().editors.is_empty() {
+            self.activate((self.cur().active + 1) % self.cur().editors.len(), window, cx);
         }
     }
 
     fn on_prev_tab(&mut self, _: &PrevTab, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.editors.is_empty() {
-            self.activate((self.active + self.editors.len() - 1) % self.editors.len(), window, cx);
+        if !self.cur().editors.is_empty() {
+            self.activate((self.cur().active + self.cur().editors.len() - 1) % self.cur().editors.len(), window, cx);
         }
     }
 
@@ -2076,7 +2291,7 @@ impl Workspace {
         let debug = self.debug.read(cx);
         type Marks = Vec<(usize, crate::editor::BreakpointMark)>;
         let marks: Vec<(Entity<Editor>, Marks, Option<usize>)> = self
-            .editors
+            .all_editors()
             .iter()
             .filter_map(|e| {
                 let path = e.read(cx).path()?.to_path_buf();
@@ -2112,7 +2327,7 @@ impl Workspace {
         };
         let Some(config) = self.debug_panel.read(cx).configs.get(ix).cloned() else { return };
         // Debug what's on disk: save edited files first.
-        for e in self.editors.clone() {
+        for e in self.documents(cx) {
             if e.read(cx).state.is_dirty() && e.read(cx).path().is_some() {
                 e.update(cx, |e, cx| e.save_now(window, cx));
             }
@@ -2240,10 +2455,12 @@ impl Workspace {
         })
     }
 
-    fn tabs(&self, cx: &Context<Self>) -> impl IntoElement {
+    fn tabs(&self, g: usize, cx: &Context<Self>) -> impl IntoElement {
+        let group = &self.groups[g];
+        let focused = g == self.group;
         let ui = cx.theme().ui.clone();
         div()
-            .id("tabs")
+            .id(("tabs", g))
             .flex()
             .h(px(36.))
             .flex_none()
@@ -2251,17 +2468,18 @@ impl Workspace {
             .border_b_1()
             .border_color(c(ui.border))
             .overflow_x_scroll()
-            .track_scroll(&self.tab_scroll)
-            .children(self.editors.iter().enumerate().map(|(ix, editor)| {
+            .track_scroll(&group.tab_scroll)
+            .children(group.editors.iter().enumerate().map(|(ix, editor)| {
                 let e = editor.read(cx);
-                let active = ix == self.active;
+                let active = ix == group.active && (g != 0 || self.active_page.is_none());
                 let dirty = e.state.is_dirty();
                 let title = e.title();
-                let group: SharedString = format!("tab-{ix}").into();
+                let name = if g == 0 { format!("tab-{ix}") } else { format!("tab-{g}-{ix}") };
+                let hover_group: SharedString = name.clone().into();
                 div()
-                    .id(("tab", ix))
-                    .debug_selector(|| format!("tab-{ix}"))
-                    .group(group.clone())
+                    .id(("tab", g * 100_000 + ix))
+                    .debug_selector(move || name.clone())
+                    .group(hover_group.clone())
                     .relative()
                     .flex()
                     .items_center()
@@ -2277,15 +2495,21 @@ impl Workspace {
                     .when(active, |d| d.bg(c(ui.tab_active)))
                     .when(!active, |d| d.hover(|s| s.bg(c(ui.hover))))
                     .text_color(c(if active { ui.text } else { ui.text_muted }))
-                    // Accent bar on the active tab.
-                    .when(active, |d| d.child(div().absolute().top_0().left_0().right_0().h(px(2.)).bg(c(ui.accent))))
+                    // Accent bar on the active tab (muted in groups without focus).
+                    .when(active, |d| {
+                        d.child(div().absolute().top_0().left_0().right_0().h(px(2.)).bg(c(if focused {
+                            ui.accent
+                        } else {
+                            ui.border
+                        })))
+                    })
                     .child(crate::ui_kit::file_icon(&title, 14.))
                     .child(div().when(dirty, |d| d.italic()).child(title))
                     .child(
                         // Close button: always on the active tab, on hover elsewhere.
                         // Unsaved tabs show a dot that turns into the close button on hover.
                         div()
-                            .id(("tab-close", ix))
+                            .id(("tab-close", g * 100_000 + ix))
                             .tooltip(crate::ui_kit::tooltip(t("tip.close"), Some("ctrl-w")))
                             .relative()
                             .flex()
@@ -2300,7 +2524,7 @@ impl Workspace {
                                     .size(px(14.))
                                     .text_color(c(ui.text_muted))
                                     .when(dirty || !active, |s| {
-                                        s.invisible().group_hover(group.clone(), |s| s.visible())
+                                        s.invisible().group_hover(hover_group.clone(), |s| s.visible())
                                     }),
                             )
                             .when(dirty, |d| {
@@ -2311,22 +2535,25 @@ impl Workspace {
                                         .flex()
                                         .items_center()
                                         .justify_center()
-                                        .group_hover(group.clone(), |s| s.invisible())
+                                        .group_hover(hover_group.clone(), |s| s.invisible())
                                         .child(svg().path("icons/dot.svg").size(px(14.)).text_color(c(ui.accent))),
                                 )
                             })
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
-                                this.close_tab_at(ix, window, cx)
+                                this.close_tab_in(g, ix, window, cx)
                             })),
                     )
                     .on_mouse_down(
                         MouseButton::Middle,
-                        cx.listener(move |this, _, window, cx| this.close_tab_at(ix, window, cx)),
+                        cx.listener(move |this, _, window, cx| this.close_tab_in(g, ix, window, cx)),
                     )
-                    .on_click(cx.listener(move |this, _, window, cx| this.activate(ix, window, cx)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.group = g;
+                        this.activate(ix, window, cx)
+                    }))
             }))
-            .when(self.settings_page.is_some(), |d| {
+            .when(g == 0 && self.settings_page.is_some(), |d| {
                 let active = self.active_page == Some(Page::Settings);
                 d.child(
                     div()
@@ -2376,7 +2603,7 @@ impl Workspace {
                         .on_click(cx.listener(|this, _, window, cx| this.on_open_settings(&OpenSettings, window, cx))),
                 )
             })
-            .when(self.extensions_page.is_some(), |d| {
+            .when(g == 0 && self.extensions_page.is_some(), |d| {
                 let active = self.active_page == Some(Page::Extensions);
                 d.child(
                     div()
@@ -2432,10 +2659,53 @@ impl Workspace {
             })
     }
 
-    /// "folder › sub › file" for the active editor.
-    fn breadcrumbs(&self, cx: &Context<Self>) -> Option<AnyElement> {
+    /// One editor group: its tabs, then the page (Settings, Extensions) or
+    /// the active editor with its breadcrumbs.
+    fn editor_group(&self, g: usize, page: Option<AnyElement>, cx: &Context<Self>) -> AnyElement {
         let ui = cx.theme().ui.clone();
-        let path = self.active_editor()?.read(cx).path()?.to_path_buf();
+        let group = &self.groups[g];
+        let focused = g == self.group;
+        let body: Option<AnyElement> = match page {
+            Some(page) => Some(div().flex_1().min_h_0().child(page).into_any_element()),
+            None => group.editors.get(group.active).map(|editor| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .children(self.breadcrumbs(editor, cx))
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_h_0()
+                            .child(editor.clone())
+                            .when_some(self.visible_find_bar().filter(|_| focused), |d, bar| {
+                                d.child(div().absolute().top(px(6.)).right(px(18.)).child(bar))
+                            }),
+                    )
+                    .into_any_element()
+            }),
+        };
+        div()
+            .id(("editor-group", g))
+            .debug_selector(move || format!("editor-group-{g}"))
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .when(g > 0, |d| d.border_l_1().border_color(c(ui.border)))
+            .capture_any_mouse_down(cx.listener(move |this, _, window, cx| this.group_clicked(g, window, cx)))
+            .child(self.tabs(g, cx))
+            .children(body)
+            .into_any_element()
+    }
+
+    /// "folder › sub › file" for an editor.
+    fn breadcrumbs(&self, editor: &Entity<Editor>, cx: &Context<Self>) -> Option<AnyElement> {
+        let ui = cx.theme().ui.clone();
+        let path = editor.read(cx).path()?.to_path_buf();
         let rel: Vec<String> = match &self.root {
             Some(r) if path.starts_with(&r.path) => std::iter::once(r.name())
                 .chain(
@@ -2811,37 +3081,17 @@ impl Render for Workspace {
             Some(Page::Extensions) => self.extensions_page.clone().map(|p| p.into_any_element()),
             None => None,
         };
-        let main: AnyElement = match (page, self.active_editor()) {
-            (Some(page), _) => div()
-                .flex()
-                .flex_col()
-                .size_full()
-                .child(self.tabs(cx))
-                .child(div().flex_1().min_h_0().child(page))
-                .into_any_element(),
-            (None, Some(editor)) => div()
-                .flex()
-                .flex_col()
-                .size_full()
-                .child(self.tabs(cx))
-                .children(self.breadcrumbs(cx))
-                .child(
-                    div()
-                        .relative()
-                        .flex_1()
-                        .min_h_0()
-                        .child(editor.clone())
-                        .when_some(self.visible_find_bar(), |d, bar| {
-                            d.child(div().absolute().top(px(6.)).right(px(18.)).child(bar))
-                        }),
-                )
-                .into_any_element(),
-            (None, None)
-                if (self.settings_page.is_some() || self.extensions_page.is_some()) && self.editors.is_empty() =>
-            {
-                div().flex().flex_col().size_full().child(self.tabs(cx)).into_any_element()
-            }
-            (None, None) => self.welcome(cx).into_any_element(),
+        let has_tabs = self.groups.iter().any(|g| !g.editors.is_empty())
+            || self.settings_page.is_some()
+            || self.extensions_page.is_some();
+        let main: AnyElement = if has_tabs {
+            let mut page = page;
+            let groups: Vec<AnyElement> = (0..self.groups.len())
+                .map(|g| self.editor_group(g, if g == 0 { page.take() } else { None }, cx))
+                .collect();
+            div().flex().size_full().children(groups).into_any_element()
+        } else {
+            self.welcome(cx).into_any_element()
         };
         div()
             .id("workspace")
@@ -2863,6 +3113,11 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_close_tab))
             .on_action(cx.listener(Self::on_next_tab))
             .on_action(cx.listener(Self::on_prev_tab))
+            .on_action(cx.listener(Self::on_split_editor_right))
+            .on_action(cx.listener(Self::on_focus_next_group))
+            .on_action(cx.listener(Self::on_focus_previous_group))
+            .on_action(cx.listener(Self::on_move_editor_to_next_group))
+            .on_action(cx.listener(Self::on_move_editor_to_previous_group))
             .on_action(cx.listener(Self::on_toggle_sidebar))
             .on_action(cx.listener(Self::on_toggle_minimap))
             .on_action(cx.listener(Self::on_open_settings))

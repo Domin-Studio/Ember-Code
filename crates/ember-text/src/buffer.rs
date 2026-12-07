@@ -49,6 +49,9 @@ pub struct Buffer {
     /// Lines untouched at the start and at the end of the text since the last
     /// [`Buffer::take_line_changes`] (None: no edits since then).
     line_changes: Option<(usize, usize)>,
+    /// Transactions applied since the last [`Buffer::take_changes`], when
+    /// tracking is on (other views of the same document replay them).
+    changes: Option<Vec<Transaction>>,
 }
 
 impl Buffer {
@@ -67,12 +70,34 @@ impl Buffer {
         } else {
             Rope::from_str(text)
         };
-        Self { rope, line_ending, version: 0, edit_log: None, line_changes: None }
+        Self { rope, line_ending, version: 0, edit_log: None, line_changes: None, changes: None }
     }
 
     /// Starts (or stops) recording [`ByteEdit`]s for an incremental parser.
     pub fn set_track_edits(&mut self, on: bool) {
         self.edit_log = on.then(Vec::new);
+    }
+
+    /// Starts recording applied transactions (kept on if already on).
+    pub fn set_track_changes(&mut self, on: bool) {
+        match (on, self.changes.is_some()) {
+            (true, false) => self.changes = Some(Vec::new()),
+            (false, _) => self.changes = None,
+            _ => {}
+        }
+    }
+
+    /// Transactions applied since the last call, in application order.
+    pub fn take_changes(&mut self) -> Vec<Transaction> {
+        self.changes.as_mut().map(std::mem::take).unwrap_or_default()
+    }
+
+    /// Applies a transaction made by another view of the same document:
+    /// like [`Buffer::apply`], but it is not recorded in [`Buffer::take_changes`].
+    pub fn apply_remote(&mut self, tx: &Transaction) {
+        let changes = self.changes.take();
+        self.apply(tx);
+        self.changes = changes;
     }
 
     /// How many lines at the start and at the end of the text are unchanged
@@ -215,6 +240,9 @@ impl Buffer {
         let inverse = tx.apply(&mut self.rope);
         if !tx.is_empty() {
             self.version += 1;
+            if let Some(changes) = &mut self.changes {
+                changes.push(tx.clone());
+            }
         }
         inverse
     }

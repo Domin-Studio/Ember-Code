@@ -13,6 +13,9 @@ Default shortcuts (Windows and Linux). A keybinding editor is planned; see the r
 | Save | `Ctrl+S` |
 | Close Editor | `Ctrl+W` (or middle-click the tab) |
 | Next / Previous Editor | `Ctrl+Tab` / `Ctrl+Shift+Tab` |
+| Split Editor Right | `Ctrl+\` |
+| Focus Next / Previous Editor Group | `Ctrl+K Ctrl+Right` / `Ctrl+K Ctrl+Left` |
+| Move Editor into Next / Previous Group | `Ctrl+Alt+Right` / `Ctrl+Alt+Left` |
 | Toggle Sidebar | `Ctrl+B` |
 | Explorer | `Ctrl+Shift+E` |
 | Toggle Word Wrap | `Alt+Z` |
@@ -20,6 +23,10 @@ Default shortcuts (Windows and Linux). A keybinding editor is planned; see the r
 | Extensions (installed plugins, marketplace) | `Ctrl+Shift+X` |
 | Color Theme | `Ctrl+K Ctrl+T` |
 | Quit | `Ctrl+Q` |
+
+Split editors show the same file in two groups side by side: each view keeps its own cursor and
+scroll position, and edits, undo and saving apply to the one document. Closing a group's last tab
+closes the group.
 
 ## Editing
 | Action | Keys |
