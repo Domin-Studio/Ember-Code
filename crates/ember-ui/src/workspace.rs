@@ -74,6 +74,8 @@ enum SidebarView {
     Search,
     SourceControl,
     Debug,
+    /// Panels shown by plugins.
+    Plugins,
 }
 
 /// Tabs shown side by side with other groups (split editors).
@@ -2912,6 +2914,7 @@ impl Workspace {
     fn activity_bar(&self, cx: &Context<Self>) -> impl IntoElement {
         let ui = cx.theme().ui.clone();
         let sidebar = self.sidebar_visible;
+        let has_plugin_panels = !self.plugins.read(cx).panels().is_empty();
         let button = |id: &'static str, icon: &'static str, active: bool, tip: &'static str, keys: &'static str| {
             div()
                 .id(id)
@@ -2994,6 +2997,20 @@ impl Workspace {
                             cx.listener(|this, _, window, cx| this.toggle_sidebar_view(SidebarView::Debug, window, cx)),
                         ),
                     )
+                    .when(has_plugin_panels, |d| {
+                        d.child(
+                            button(
+                                "act-plugins",
+                                "icons/plug.svg",
+                                sidebar && self.sidebar_view == SidebarView::Plugins,
+                                "tip.plugin_panels",
+                                "",
+                            )
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_sidebar_view(SidebarView::Plugins, window, cx)
+                            })),
+                        )
+                    })
                     .child(
                         button(
                             "act-extensions",
@@ -3213,6 +3230,8 @@ impl Workspace {
                 d.child(self.scm.clone())
             } else if self.sidebar_view == SidebarView::Debug {
                 d.child(self.debug_panel.clone())
+            } else if self.sidebar_view == SidebarView::Plugins {
+                d.child(self.plugin_panels_view(cx))
             } else if self.root.is_some() {
                 d.flex()
                     .flex_col()
@@ -3231,6 +3250,100 @@ impl Workspace {
                     )
             }
         })
+    }
+
+    /// The Plugins view: each plugin's panel, a title and its rows. Clicking a
+    /// row with a command runs it in the plugin.
+    fn plugin_panels_view(&self, cx: &Context<Self>) -> impl IntoElement {
+        let ui = cx.theme().ui.clone();
+        let panels = self.plugins.read(cx).panels();
+        let mut body = div().flex().flex_col().pb_4();
+        if panels.is_empty() {
+            body = body.child(div().p_4().text_sm().text_color(c(ui.text_muted)).child(t("plugin_panels.empty")));
+        }
+        for (p, panel) in panels.into_iter().enumerate() {
+            body = body.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_3()
+                    .pt_3()
+                    .pb_1()
+                    .text_xs()
+                    .child(
+                        div()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(c(ui.text_muted))
+                            .child(panel.title.to_uppercase()),
+                    )
+                    .child(div().text_color(c(ui.text_muted)).opacity(0.7).child(panel.plugin_name.clone())),
+            );
+            for (i, item) in panel.items.into_iter().enumerate() {
+                let clickable = !item.command.is_empty();
+                let (plugin_id, command) = (panel.plugin_id.clone(), item.command.clone());
+                body = body.child(
+                    div()
+                        .id(("plugin-panel-row", p * 10_000 + i))
+                        .debug_selector(move || format!("plugin-panel-row-{p}-{i}"))
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .h(px(22.))
+                        .pl(px(12. + 12. * item.depth as f32))
+                        .pr_3()
+                        .text_sm()
+                        .when(clickable, |d| d.cursor_pointer().hover(|s| s.bg(c(ui.hover))))
+                        .child(div().flex_none().max_w_full().truncate().child(item.label))
+                        .when(!item.description.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_xs()
+                                    .text_color(c(ui.text_muted))
+                                    .child(item.description),
+                            )
+                        })
+                        .when(clickable, |d| {
+                            d.on_click(cx.listener(move |this, _, _, cx| {
+                                this.run_plugin_panel_command(plugin_id.clone(), command.clone(), cx)
+                            }))
+                        }),
+                );
+            }
+        }
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .h(px(30.))
+                    .px_3()
+                    .text_xs()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(c(ui.text_muted))
+                    .child(t("plugin_panels.title")),
+            )
+            .child(div().id("plugin-panels-scroll").flex_1().min_h_0().overflow_y_scroll().child(body))
+    }
+
+    pub(crate) fn run_plugin_panel_command(&mut self, plugin_id: String, command: String, cx: &mut Context<Self>) {
+        self.plugins.update(cx, |s, cx| s.run_command(plugin_id, command, cx));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn sidebar_shows_plugin_panels_for_test(&self) -> bool {
+        self.sidebar_visible && self.sidebar_view == SidebarView::Plugins
+    }
+
+    #[cfg(test)]
+    pub(crate) fn show_plugin_panels_for_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_sidebar_view(SidebarView::Plugins, window, cx);
     }
 
     fn tabs(&self, g: usize, cx: &Context<Self>) -> impl IntoElement {

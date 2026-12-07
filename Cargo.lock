@@ -1845,8 +1845,10 @@ dependencies = [
  "ed25519-dalek",
  "ember-plugin-host",
  "getrandom 0.3.4",
+ "serde",
  "serde_json",
  "tempfile",
+ "toml 1.2.3+spec-1.1.0",
 ]
 
 [[package]]

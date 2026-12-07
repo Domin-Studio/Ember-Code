@@ -39,6 +39,15 @@ struct Approval {
     allowed: bool,
 }
 
+/// A panel a plugin shows in the Plugins view.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PluginPanel {
+    pub plugin_id: String,
+    pub plugin_name: String,
+    pub title: String,
+    pub items: Vec<ember_plugin_host::PanelItem>,
+}
+
 #[derive(Clone)]
 pub struct PluginCommand {
     pub plugin_id: String,
@@ -55,6 +64,7 @@ struct Snapshot {
     commands: Vec<PluginCommand>,
     languages: HashSet<String>,
     summary: Vec<String>,
+    panels: Vec<PluginPanel>,
 }
 
 impl Snapshot {
@@ -73,6 +83,18 @@ impl Snapshot {
                 .collect(),
             languages: plugins.iter().flat_map(|p| p.languages.iter().cloned()).collect(),
             summary: plugins.iter().map(|p| format!("{} {}", p.manifest.name, p.manifest.version)).collect(),
+            panels: plugins
+                .iter()
+                .filter_map(|p| {
+                    let (title, items) = p.panel()?;
+                    Some(PluginPanel {
+                        plugin_id: p.manifest.id.clone(),
+                        plugin_name: p.manifest.name.clone(),
+                        title: title.clone(),
+                        items: items.clone(),
+                    })
+                })
+                .collect(),
         }
     }
 }
@@ -279,6 +301,8 @@ impl PluginStore {
                     cx.emit(PluginEvent::OpenTerminal { title, program, args })
                 }
                 Effect::Discord { plugin, client_id, activity } => self.set_presence(plugin, client_id, activity),
+                // Read through `panels`; the notify below redraws it.
+                Effect::Panel => {}
             }
         }
         cx.notify();
@@ -396,6 +420,11 @@ impl PluginStore {
 
     pub fn run_command(&mut self, plugin_id: String, command: String, cx: &mut Context<Self>) {
         self.each(move |p| if p.manifest.id == plugin_id { p.run_command(&command) } else { Ok(Vec::new()) }, cx);
+    }
+
+    /// The panels plugins show, in plugin order.
+    pub fn panels(&self) -> Vec<PluginPanel> {
+        self.snapshot().panels.clone()
     }
 
     /// Non-empty status texts, in plugin order.

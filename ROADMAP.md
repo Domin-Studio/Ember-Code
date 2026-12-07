@@ -70,7 +70,7 @@ Each milestone ships as reviewed pull requests. Nothing is called "supported" un
 - ✅ Sideloading: file, folder, Git URL, direct URL (https only)
 - ✅ `ember-plugin` CLI (new / build / package / keygen / sign / verify) + example plugin
 - ✅ Plugin API 0.6: settings, HTTP (`net:`), secrets
-- ⏳ Plugin API: panels
+- ✅ Plugin API: panels (0.7: a list of rows per plugin in the sidebar's Plugins view; rows run plugin commands)
 
 ## Phase 5 — Official plugins
 - ✅ Discord Rich Presence: the `ember.discord-presence` plugin (Ember-Code-Plugins), through the host's `ipc:discord` integration; file/folder names opt-in; needs the owner's Discord application ID; publishing needs the owner's signing key
@@ -88,6 +88,6 @@ Each milestone ships as reviewed pull requests. Nothing is called "supported" un
 - ✅ VS Code extension compatibility study (Open VSX top 100; `docs/research/VSCODE_EXTENSION_COMPAT.md`): no extension host; language servers, debug adapters and converters instead
 
 ## Phase 7 — Release preparation
-- 🔨 Installers: Windows per-user MSI ✅, Debian package ✅ (both installed and removed in CI); macOS bundle ⏳ (no macOS build yet); code signing needs an owner certificate
-- ⏳ Release CI that builds signed update packages as **draft** releases (publishing stays manual)
+- 🔨 Installers: Windows per-user MSI ✅, Debian package ✅ (both installed and removed in CI); macOS bundle ⏳; not code-signed for now (owner's choice; first-launch warnings documented)
+- ✅ Release CI that builds signed update packages as **draft** releases (publishing stays manual); the signing secret is set
 - ⏳ Release process (publishing requires owner approval)
