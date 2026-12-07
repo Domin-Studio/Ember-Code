@@ -124,6 +124,7 @@ Terminal search starts at the newest match and highlights every match on screen;
 |---|---|
 | Source Control panel | `Ctrl+Shift+G` |
 | Commit (from the message box) | `Ctrl+Enter`; with nothing staged, all changes are committed |
+| Resolve a merge conflict | click *Accept Current Change*, *Accept Incoming Change* or *Accept Both Changes* after the `<<<<<<<` line, or the *Merge Conflict: …* commands for the conflict at the cursor; *Merge Conflict: Next/Previous Conflict* move between them |
 | New line in the commit message | `Enter` (the box grows up to 10 lines and wraps long lines; `Up`/`Down` move between rows) |
 | Switch branch | click the branch in the status bar, or *Git: Switch Branch…* in the palette |
 | Fetch / Pull / Push | *Git: Fetch*, *Git: Pull*, *Git: Push* in the palette |

@@ -4,6 +4,11 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 ### Added
+- **Merge conflicts in the editor**: conflict blocks are tinted, with the current change in green and the incoming
+  change in blue. **Accept Current Change | Accept Incoming Change | Accept Both Changes** appear after each `<<<<<<<`
+  line; clicking one keeps that side and removes the markers, as one undo step. The diff3 style (`|||||||` base section)
+  works too. The same actions are commands for the conflict at the cursor, along with *Next/Previous Conflict*. VS Code's
+  `merge-conflict.*` key bindings are imported.
 - **Git: View File History** lists the commits that changed the current file, newest first, with their short
   hash, author and date. Renames are followed. Picking a commit opens what it changed in the file as a read-only diff.
 - **Git: Open Changes Side by Side** shows the file at HEAD on the left and the working tree on the right,
