@@ -2457,3 +2457,35 @@ fn explorer_rows_span_the_full_width(cx: &mut TestAppContext) {
     assert_eq!(short.size.width, long.size.width, "rows are as wide as the explorer");
     assert!(short.size.width > gpui::px(150.), "{:?}", short.size.width);
 }
+
+#[gpui::test]
+fn plugin_locations_open_where_they_point(cx: &mut TestAppContext) {
+    init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("src")).unwrap();
+    std::fs::write(dir.path().join("src/a.rs"), "fn a() {}\n\n// TODO: tidy\n").unwrap();
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    let root = dir.path().to_path_buf();
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_folder(root, window, cx)));
+    cx.run_until_parked();
+    let found =
+        |path: &str, line| ember_plugin_host::Found { path: path.into(), line, column: 3, text: "TODO: tidy".into() };
+    cx.update(|window, cx| {
+        ws.update(cx, |ws, cx| {
+            ws.show_plugin_locations("TODOs", &[found("src/a.rs", 2), found("../outside.rs", 0)], window, cx)
+        })
+    });
+    let palette = ws.read_with(cx, |ws, _| ws.palette_for_test()).expect("the list is shown");
+    assert_eq!(palette.read_with(cx, |p, _| p.item_count_for_test()), 1, "paths leaving the folder are dropped");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let editor = ws.read_with(cx, |ws, _| ws.active_editor_for_test()).expect("file opened");
+    assert!(editor.read_with(cx, |e, _| e.path().unwrap().ends_with("src/a.rs")));
+    let cursor = editor.read_with(cx, |e, _| e.state.buffer.line_col(e.state.selections().primary().head));
+    assert_eq!(cursor, (2, 3));
+
+    // Nothing found: a notice instead of an empty list.
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.show_plugin_locations("TODOs", &[], window, cx)));
+    let notices = ws.read_with(cx, |ws, _| ws.notices_for_test());
+    assert!(notices.iter().any(|n| n.contains("TODOs: nothing found")), "{notices:?}");
+}

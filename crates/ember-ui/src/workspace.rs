@@ -247,6 +247,7 @@ impl Workspace {
             PluginEvent::OpenTerminal { title, program, args } => {
                 this.open_plugin_terminal(&title.clone(), &program.clone(), &args.clone(), window, cx)
             }
+            PluginEvent::ShowLocations { title, items } => this.show_plugin_locations(title, items, window, cx),
             PluginEvent::NeedsApproval { id, name, permissions } => {
                 let detail = if permissions.is_empty() {
                     t("prompt.plugin_no_permissions").to_string()
@@ -1148,6 +1149,34 @@ impl Workspace {
 
     /// A plugin with `terminal.run` asked for a program in a terminal tab
     /// (e.g. the Claude Code plugin starting Anthropic's `claude`).
+    /// A plugin's list of places, in the palette; choosing one opens it.
+    pub(crate) fn show_plugin_locations(
+        &mut self,
+        title: &str,
+        items: &[ember_plugin_host::Found],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.root.as_ref().map(|r| r.path.clone()) else { return };
+        if items.is_empty() {
+            self.notify(tf("plugins.no_locations", &[("title", &title)]), false, cx);
+            return;
+        }
+        let items = items
+            .iter()
+            .filter(|f| !f.path.split('/').any(|part| part == ".."))
+            .map(|f| {
+                let path = f.path.split('/').fold(root.clone(), |p, part| p.join(part));
+                let pos = ember_lsp::lsp_types::Position { line: f.line, character: f.column };
+                let label = format!("{}:{}  {}", f.path, f.line + 1, f.text.trim());
+                (label, None, path, ember_lsp::lsp_types::Range { start: pos, end: pos }, ember_lsp::Encoding::Utf32)
+            })
+            .collect();
+        let title: SharedString = title.to_string().into();
+        let palette = cx.new(|cx| Palette::locations(items, cx).with_placeholder(title));
+        self.attach_palette(palette, window, cx);
+    }
+
     fn open_plugin_terminal(
         &mut self,
         title: &str,

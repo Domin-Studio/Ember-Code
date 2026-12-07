@@ -377,6 +377,7 @@
 "plugins.uninstalled" = "已卸载 {name}。"
 "plugins.installed_official" = "已安装 {name}（官方，签名已验证）。"
 "plugins.program_missing" = "{program} 未安装或不在 PATH 中。请安装后重新运行该命令。"
+"plugins.no_locations" = "{title}: 未找到任何内容。"
 
 "debug.title" = "运行和调试"
 "debug.configurations" = "配置"

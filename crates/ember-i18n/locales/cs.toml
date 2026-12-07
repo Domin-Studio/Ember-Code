@@ -377,6 +377,7 @@
 "plugins.uninstalled" = "{name} odinstalován."
 "plugins.installed_official" = "{name} nainstalován (oficiální, podpis ověřen)."
 "plugins.program_missing" = "{program} není nainstalován nebo není v PATH. Nainstalujte ho a spusťte příkaz znovu."
+"plugins.no_locations" = "{title}: nic nenalezeno."
 
 "debug.title" = "SPUSTIT A LADIT"
 "debug.configurations" = "KONFIGURACE"

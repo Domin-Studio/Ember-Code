@@ -75,6 +75,8 @@ pub struct Palette {
     focus_handle: FocusHandle,
     scroll: UniformListScrollHandle,
     loading: bool,
+    /// Replaces the mode's placeholder (a plugin's list title).
+    custom_placeholder: Option<SharedString>,
 }
 
 const MAX_RESULTS: usize = 200;
@@ -239,6 +241,7 @@ impl Palette {
             focus_handle: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
             loading: false,
+            custom_placeholder: None,
         };
         p.refilter();
         p
@@ -348,8 +351,22 @@ impl Palette {
         }
     }
 
-    fn placeholder(&self) -> &'static str {
-        match self.mode {
+    #[cfg(test)]
+    pub(crate) fn item_count_for_test(&self) -> usize {
+        self.items.len()
+    }
+
+    /// Shows `text` in the empty query box instead of the mode's placeholder.
+    pub fn with_placeholder(mut self, text: SharedString) -> Self {
+        self.custom_placeholder = Some(text);
+        self
+    }
+
+    fn placeholder(&self) -> SharedString {
+        if let Some(p) = &self.custom_placeholder {
+            return p.clone();
+        }
+        SharedString::new_static(match self.mode {
             PaletteMode::Commands => t("palette.commands"),
             PaletteMode::Files => t("palette.files"),
             PaletteMode::Themes => t("palette.themes"),
@@ -361,7 +378,7 @@ impl Palette {
             PaletteMode::Tasks => t("palette.tasks"),
             PaletteMode::InstallUrl => t("palette.install_url"),
             PaletteMode::DebugConfigs => t("palette.debug_configs"),
-        }
+        })
     }
 }
 

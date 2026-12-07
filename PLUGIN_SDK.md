@@ -1,6 +1,6 @@
 # Plugin SDK
 
-> **Status: plugin API 0.3, the `ember-plugin` tool and `.ember-plugin` packages work.** Plugins load, ask for permission, add palette commands and status-bar text, read files in the open folder and their own settings, show a Discord presence and start programs in a terminal tab. Panels, HTTP and secrets come next (see the roadmap). Plugins built for API 0.1 still load.
+> **Status: plugin API 0.4, the `ember-plugin` tool and `.ember-plugin` packages work.** Plugins load, ask for permission, add palette commands and status-bar text, read files in the open folder and their own settings, show a Discord presence and start programs in a terminal tab. Panels, HTTP and secrets come next (see the roadmap). Plugins built for API 0.1 still load.
 
 Plugins are **WebAssembly components** implementing the `ember:plugin` WIT world in [`sdk/wit/ember-plugin.wit`](sdk/wit/ember-plugin.wit) ([ADR-0002](docs/adr/0002-plugin-runtime-wasm.md)).
 
@@ -49,6 +49,16 @@ New in 0.2, the `integrations` interface:
 
 Positions are 0-based lines and columns counted in characters. Paths are relative to the open folder.
 Plugins that don't export `language` keep working unchanged.
+
+## API 0.4: platform and lists of places
+- `platform() -> string` (in `integrations`, always allowed): `"windows"`, `"macos"` or `"linux"`, so a
+  plugin can choose between, for example, PowerShell and `sh`.
+- `show-locations(title, list<found>)` (needs `workspace.read`): shows places in the open folder in a
+  list titled `title`. A `found` has a relative `path`, a 0-based `line` and character `column`, and the
+  `text` shown for it. Choosing one opens the file there, like Find All References. At most 5000 items;
+  paths that leave the folder are dropped. Used by Todo Tree.
+
+Plugins built for API 0.1–0.3 keep working; set `plugin_api = "0.4"` in `[engines]` to use these.
 
 ## Settings
 A plugin declares its settings in `plugin.toml`. They appear in **Settings → Plugins → <plugin name>**

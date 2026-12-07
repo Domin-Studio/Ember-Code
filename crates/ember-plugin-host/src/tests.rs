@@ -185,13 +185,28 @@ fn integrations_follow_permissions_and_config() {
         program: "tool".into(),
         args: vec!["--flag".into()]
     }));
+    let os = if cfg!(windows) {
+        "windows"
+    } else if cfg!(target_os = "macos") {
+        "macos"
+    } else {
+        "linux"
+    };
+    assert!(effects.contains(&Effect::Log(format!("platform={os}"))), "{effects:?}");
+    let found = |line| Found { path: "src/a.rs".into(), line, column: 3, text: "TODO: tidy".into() };
+    assert!(effects.contains(&Effect::ShowLocations { title: "TODOs".into(), items: vec![found(4), found(9)] }));
 
     // Without the permissions nothing reaches Discord or a terminal.
     let few = ["ui.commands"];
     let mut p = host.load(m, integrations(), grant(&few), Some(ws), config).unwrap();
     p.activate().unwrap();
     let effects = p.run_command("all").unwrap();
-    assert!(!effects.iter().any(|e| matches!(e, Effect::Discord { .. } | Effect::OpenTerminal { .. })), "{effects:?}");
+    assert!(
+        !effects
+            .iter()
+            .any(|e| matches!(e, Effect::Discord { .. } | Effect::OpenTerminal { .. } | Effect::ShowLocations { .. })),
+        "{effects:?}"
+    );
     assert!(effects.contains(&Effect::Log("config=1234 workspace=-".into())), "no workspace.read: no name");
     assert!(notices(&effects).iter().any(|n| n.contains("ipc:discord")), "the refusal reaches the plugin as an error");
 }
