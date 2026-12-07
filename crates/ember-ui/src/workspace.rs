@@ -75,13 +75,23 @@ enum SidebarView {
 }
 
 /// Tabs shown side by side with other groups (split editors).
-#[derive(Default)]
 struct EditorGroup {
     editors: Vec<Entity<Editor>>,
     active: usize,
     /// Horizontal scroll of the tab bar (keeps the active tab in view).
     tab_scroll: gpui::ScrollHandle,
+    /// Share of the editor area's width, relative to the other groups.
+    weight: f32,
 }
+
+impl Default for EditorGroup {
+    fn default() -> Self {
+        Self { editors: Vec::new(), active: 0, tab_scroll: gpui::ScrollHandle::new(), weight: 1.0 }
+    }
+}
+
+/// Narrowest an editor group can be dragged to.
+const MIN_GROUP_WIDTH: f32 = 120.;
 
 pub struct Workspace {
     root: Option<Arc<Root>>,
@@ -136,6 +146,10 @@ pub struct Workspace {
     terminal_visible: bool,
     terminal_height: f32,
     resizing_terminal: bool,
+    /// The divider being dragged: the group to its right.
+    resizing_group: Option<usize>,
+    /// Where the editor groups were last drawn (for dragging dividers).
+    groups_bounds: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
     /// Watches the open folder; dropping it stops watching.
     watcher: Option<(ember_project::watch::Watcher, Task<()>)>,
     focus_handle: FocusHandle,
@@ -224,6 +238,21 @@ impl Workspace {
                     })
                     .collect();
                 let palette = cx.new(|cx| Palette::locations(items, cx));
+                this.attach_palette(palette, window, cx);
+            }
+            LspEvent::Symbols { path, symbols, encoding } => {
+                if symbols.is_empty() {
+                    this.notify(t("lsp.no_symbols_found"), false, cx);
+                    return;
+                }
+                let items = symbols
+                    .iter()
+                    .map(|s| {
+                        let label = format!("{}{}", "    ".repeat(s.depth.min(6)), s.name);
+                        (label, Some(s.kind.to_string()), path.clone(), s.range, *encoding)
+                    })
+                    .collect();
+                let palette = cx.new(|cx| Palette::locations(items, cx).with_placeholder(t("palette.symbols").into()));
                 this.attach_palette(palette, window, cx);
             }
             LspEvent::CodeActions(titles) => {
@@ -324,6 +353,8 @@ impl Workspace {
             terminal_visible: false,
             terminal_height: 260.,
             resizing_terminal: false,
+            resizing_group: None,
+            groups_bounds: Default::default(),
             focus_handle: cx.focus_handle(),
             _subscriptions: vec![
                 sub,
@@ -1399,6 +1430,22 @@ impl Workspace {
             .find_map(|(g, group)| group.editors.iter().position(|e| e == editor).map(|i| (g, i)))
     }
 
+    /// Moves the divider left of group `g` to `x` (pixels from the left of
+    /// the editor area, `width` wide), between its two neighbours only.
+    fn drag_group_divider(&mut self, g: usize, x: f32, width: f32) {
+        if g == 0 || g >= self.groups.len() || width <= 0. {
+            return;
+        }
+        let total: f32 = self.groups.iter().map(|grp| grp.weight).sum();
+        let px_per_weight = width / total;
+        let start: f32 = self.groups[..g - 1].iter().map(|grp| grp.weight).sum::<f32>() * px_per_weight;
+        let end = start + (self.groups[g - 1].weight + self.groups[g].weight) * px_per_weight;
+        let min = MIN_GROUP_WIDTH.min((end - start) / 2.);
+        let x = x.clamp(start + min, end - min);
+        self.groups[g - 1].weight = (x - start) / px_per_weight;
+        self.groups[g].weight = (end - x) / px_per_weight;
+    }
+
     /// Makes group `g` the focused one, focusing its active editor.
     fn focus_group(&mut self, g: usize, window: &mut Window, cx: &mut Context<Self>) {
         if g >= self.groups.len() {
@@ -1444,7 +1491,10 @@ impl Workspace {
     fn on_split_editor_right(&mut self, _: &SplitEditorRight, window: &mut Window, cx: &mut Context<Self>) {
         let Some(editor) = self.active_editor().cloned() else { return };
         let view = editor.update(cx, |e, cx| e.new_view(cx));
-        self.groups.insert(self.group + 1, EditorGroup::default());
+        // The new group takes half of this one's space; the others keep theirs.
+        let half = self.cur().weight / 2.;
+        self.cur_mut().weight = half;
+        self.groups.insert(self.group + 1, EditorGroup { weight: half, ..Default::default() });
         self.group += 1;
         self.insert_editor(view, window, cx);
     }
@@ -1581,6 +1631,12 @@ impl Workspace {
     fn close_extensions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.extensions_page = None;
         self.close_page(Page::Extensions, window, cx);
+    }
+
+    /// Lists the active file's symbols (functions, types…) to jump to.
+    fn on_go_to_symbol(&mut self, _: &GoToSymbol, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.active_editor().cloned() else { return };
+        self.lsp.update(cx, |l, cx| l.document_symbols(editor, cx));
     }
 
     /// Opens (or shows) the Keyboard Shortcuts tab.
@@ -2831,7 +2887,42 @@ impl Workspace {
             .flex_1()
             .min_w_0()
             .h_full()
-            .when(g > 0, |d| d.border_l_1().border_color(c(ui.border)))
+            .relative()
+            .flex_basis(gpui::relative(0.))
+            .flex_grow()
+            .map(|mut d| {
+                d.style().flex_grow = Some(group.weight);
+                d
+            })
+            .when(g > 0, |d| {
+                d.border_l_1().border_color(c(ui.border)).child(
+                    // Drag to resize the groups on both sides; double-click to even them out.
+                    div()
+                        .id(("group-divider", g))
+                        .debug_selector(move || format!("group-divider-{g}"))
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left(px(-3.))
+                        .w(px(6.))
+                        .cursor(gpui::CursorStyle::ResizeLeftRight)
+                        .hover(|s| s.bg(c(ui.accent.with_alpha(0x66))))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                if ev.click_count >= 2 {
+                                    for grp in &mut this.groups {
+                                        grp.weight = 1.0;
+                                    }
+                                } else {
+                                    this.resizing_group = Some(g);
+                                }
+                                cx.notify();
+                            }),
+                        ),
+                )
+            })
             .capture_any_mouse_down(cx.listener(move |this, _, window, cx| this.group_clicked(g, window, cx)))
             .child(self.tabs(g, cx))
             .children(body)
@@ -3227,7 +3318,15 @@ impl Render for Workspace {
             let groups: Vec<AnyElement> = (0..self.groups.len())
                 .map(|g| self.editor_group(g, if g == 0 { page.take() } else { None }, cx))
                 .collect();
-            div().flex().size_full().children(groups).into_any_element()
+            let bounds = self.groups_bounds.clone();
+            div()
+                .relative()
+                .flex()
+                .size_full()
+                .children(groups)
+                // Remembers where the groups are, for dragging the dividers.
+                .child(gpui::canvas(move |b, _, _| bounds.set(b), |_, _, _, _| {}).absolute().size_full())
+                .into_any_element()
         } else {
             self.welcome(cx).into_any_element()
         };
@@ -3269,6 +3368,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_show_explorer))
             .on_action(cx.listener(Self::on_show_extensions))
             .on_action(cx.listener(Self::on_open_keyboard_shortcuts))
+            .on_action(cx.listener(Self::on_go_to_symbol))
             .on_action(cx.listener(Self::on_open_keybindings_file))
             .on_action(cx.listener(Self::on_show_run_and_debug))
             .on_action(cx.listener(Self::on_start_debugging))
@@ -3308,6 +3408,15 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_restart_to_update))
             .on_action(cx.listener(Self::on_show_release_notes))
             .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, window, cx| {
+                if let Some(g) = this.resizing_group {
+                    if !ev.dragging() {
+                        this.resizing_group = None;
+                        return;
+                    }
+                    let b = this.groups_bounds.get();
+                    this.drag_group_divider(g, f32::from(ev.position.x - b.left()), f32::from(b.size.width));
+                    cx.notify();
+                }
                 if this.resizing_terminal {
                     if !ev.dragging() {
                         this.resizing_terminal = false;
@@ -3320,7 +3429,13 @@ impl Render for Workspace {
                     cx.notify();
                 }
             }))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.resizing_terminal = false))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| {
+                    this.resizing_terminal = false;
+                    this.resizing_group = None;
+                }),
+            )
             .relative()
             .flex()
             .flex_col()

@@ -864,6 +864,7 @@ fn fake_language_server_with(
                             "signatureHelpProvider": {"triggerCharacters": ["("], "retriggerCharacters": [","]},
                             "executeCommandProvider": {"commands": ["fake.applyEdit"]},
                             "documentFormattingProvider": true,
+                            "documentSymbolProvider": true,
                             "completionProvider": {"triggerCharacters": ["."]}
                         }})),
                     ),
@@ -926,6 +927,14 @@ fn fake_language_server_with(
                         reply(json!([
                             {"label": "println!", "insertText": "println!(\"$1\")", "insertTextFormat": 2},
                             {"label": "print", "detail": "fn print()"}
+                        ])),
+                    ),
+                    "textDocument/documentSymbol" => send(
+                        &mut out,
+                        reply(json!([
+                            {"name": "main", "kind": 12, "range": range(0, 0, 0, 12), "selectionRange": range(0, 3, 0, 7),
+                             "children": [{"name": "inner", "kind": 13, "range": range(0, 10, 0, 11), "selectionRange": range(0, 10, 0, 11)}]},
+                            {"name": "helper", "kind": 12, "range": range(1, 0, 1, 14), "selectionRange": range(1, 3, 1, 9)}
                         ])),
                     ),
                     "textDocument/formatting" => send(
@@ -1448,6 +1457,15 @@ fn language_server_features(cx: &mut TestAppContext) {
     // Format applies the server's edits.
     cx.simulate_keystrokes("shift-alt-f");
     wait_until(cx, |cx| text(&editor, cx).starts_with("// formatted\n"));
+
+    // Go to Symbol lists the file's symbols, nested, and jumps to the chosen one.
+    cx.simulate_keystrokes("ctrl-shift-o");
+    wait_until(cx, |cx| ws.read_with(cx, |ws, _| ws.palette_for_test()).is_some());
+    let palette = ws.read_with(cx, |ws, _| ws.palette_for_test()).unwrap();
+    assert_eq!(palette.read_with(cx, |p, _| p.labels_for_test()), ["main", "    inner", "helper"]);
+    cx.simulate_input("helper");
+    cx.simulate_keystrokes("enter");
+    wait_until(cx, |cx| selection(&editor, cx).start == 16);
 }
 
 #[gpui::test]
@@ -2830,4 +2848,89 @@ fn real_nodejs_plugin_hover_and_definition(cx: &mut TestAppContext) {
     let labels = editor.read_with(cx, |e, _| e.completion_labels_for_test());
     std::fs::remove_file(&js).ok();
     assert_eq!(labels, ["express"]);
+}
+
+/// Go to Symbol with the real rust-analyzer. Needs EMBER_TEST_RS_DEMO (a small Cargo project whose
+/// src/main.rs has `struct Job`, `impl Job { fn run }` and `fn main`) and rust-analyzer on PATH.
+#[gpui::test]
+#[ignore]
+fn real_rust_analyzer_symbols(cx: &mut TestAppContext) {
+    let demo = std::path::PathBuf::from(std::env::var("EMBER_TEST_RS_DEMO").expect("set EMBER_TEST_RS_DEMO"));
+    init(cx);
+    crate::lsp::TEST_LAUNCHER.with(|t| *t.borrow_mut() = Some(crate::lsp::real_launcher()));
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_folder(demo.clone(), window, cx)));
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(demo.join("src").join("main.rs"), window, cx)));
+    cx.run_until_parked();
+    let editor = ws.read_with(cx, |ws, _| ws.active_editor_for_test().unwrap());
+    cx.update(|window, cx| window.focus(&editor.focus_handle(cx)));
+    // Ask until the server has started and answers.
+    let mut labels = Vec::new();
+    for _ in 0..120 {
+        cx.simulate_keystrokes("ctrl-shift-o");
+        for _ in 0..20 {
+            cx.run_until_parked();
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        if let Some(p) = ws.read_with(cx, |ws, _| ws.palette_for_test()) {
+            labels = p.read_with(cx, |p, _| p.labels_for_test());
+            if labels.iter().any(|l| l.trim() == "run") {
+                break;
+            }
+            cx.simulate_keystrokes("escape");
+        }
+    }
+    eprintln!("symbols: {labels:?}");
+    assert!(labels.iter().any(|l| l == "Job"), "{labels:?}");
+    assert!(
+        labels.iter().any(|l| l.trim() == "run" && l.starts_with("    ")),
+        "methods nest under their impl: {labels:?}"
+    );
+    assert!(labels.iter().any(|l| l == "main"), "{labels:?}");
+}
+
+#[gpui::test]
+fn dragging_the_divider_resizes_editor_groups(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton, point, px};
+    let (_ws, _left, _dir, cx) = workspace_with_file("one\n", cx);
+    cx.simulate_keystrokes("ctrl-\\");
+    cx.run_until_parked();
+    let width = |cx: &mut VisualTestContext, g: usize| {
+        cx.debug_bounds(if g == 0 { "editor-group-0" } else { "editor-group-1" }).unwrap().size.width
+    };
+    let (w0, w1) = (width(cx, 0), width(cx, 1));
+    assert!((w0 - w1).abs() < px(2.), "equal at first: {w0:?} {w1:?}");
+
+    // Drag the divider 150 px to the left.
+    let divider = cx.debug_bounds("group-divider-1").expect("a divider between the groups");
+    let start = divider.center();
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(point(start.x - px(150.), start.y), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(point(start.x - px(150.), start.y), MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    let (n0, n1) = (width(cx, 0), width(cx, 1));
+    assert!((n0 - (w0 - px(150.))).abs() < px(3.), "left group shrank: {n0:?}");
+    assert!((n1 - (w1 + px(150.))).abs() < px(3.), "right group grew: {n1:?}");
+
+    // Groups keep a minimum width however far it is dragged.
+    let divider = cx.debug_bounds("group-divider-1").unwrap();
+    cx.simulate_mouse_down(divider.center(), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(point(px(0.), divider.center().y), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(point(px(0.), divider.center().y), MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    assert!(width(cx, 0) >= px(119.), "{:?}", width(cx, 0));
+
+    // A double-click evens them out again.
+    let divider = cx.debug_bounds("group-divider-1").unwrap();
+    cx.simulate_click(divider.center(), Modifiers::none());
+    cx.simulate_event(gpui::MouseDownEvent {
+        position: divider.center(),
+        button: MouseButton::Left,
+        modifiers: Modifiers::none(),
+        click_count: 2,
+        first_mouse: false,
+    });
+    cx.simulate_mouse_up(divider.center(), MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    assert!((width(cx, 0) - width(cx, 1)).abs() < px(2.));
 }

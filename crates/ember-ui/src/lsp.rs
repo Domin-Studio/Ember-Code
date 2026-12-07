@@ -25,6 +25,12 @@ pub enum LspEvent {
         encoding: Encoding,
     },
     References(Vec<Reference>),
+    /// The symbols of a file, in document order (Go to Symbol in File).
+    Symbols {
+        path: PathBuf,
+        symbols: Vec<Symbol>,
+        encoding: Encoding,
+    },
     /// Titles of the available code actions (choose with `choose_code_action`).
     CodeActions(Vec<String>),
     /// Edits to apply across files (rename, code actions, server requests).
@@ -32,6 +38,62 @@ pub enum LspEvent {
         edits: ember_lsp::FileEdits,
         encoding: Encoding,
     },
+}
+
+/// A symbol in a file: name, kind, nesting depth and where its name is.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Symbol {
+    pub name: String,
+    pub kind: &'static str,
+    pub depth: usize,
+    pub range: lsp::Range,
+}
+
+/// Flattens a `documentSymbol` answer into document order.
+pub fn flatten_symbols(response: lsp::DocumentSymbolResponse) -> Vec<Symbol> {
+    fn walk(out: &mut Vec<Symbol>, symbols: Vec<lsp::DocumentSymbol>, depth: usize) {
+        for s in symbols {
+            out.push(Symbol { name: s.name, kind: symbol_kind(s.kind), depth, range: s.selection_range });
+            walk(out, s.children.unwrap_or_default(), depth + 1);
+        }
+    }
+    let mut out = Vec::new();
+    match response {
+        lsp::DocumentSymbolResponse::Nested(symbols) => walk(&mut out, symbols, 0),
+        lsp::DocumentSymbolResponse::Flat(symbols) => {
+            let mut flat: Vec<_> = symbols.into_iter().collect();
+            flat.sort_by_key(|s| (s.location.range.start.line, s.location.range.start.character));
+            for s in flat {
+                let depth = usize::from(s.container_name.as_deref().is_some_and(|c| !c.is_empty()));
+                out.push(Symbol { name: s.name, kind: symbol_kind(s.kind), depth, range: s.location.range });
+            }
+        }
+    }
+    out
+}
+
+/// A short word for a symbol kind.
+fn symbol_kind(kind: lsp::SymbolKind) -> &'static str {
+    use lsp::SymbolKind as K;
+    match kind {
+        K::FILE => "file",
+        K::MODULE | K::NAMESPACE | K::PACKAGE => "module",
+        K::CLASS => "class",
+        K::METHOD => "method",
+        K::PROPERTY | K::FIELD => "field",
+        K::CONSTRUCTOR => "constructor",
+        K::ENUM => "enum",
+        K::INTERFACE => "interface",
+        K::FUNCTION => "function",
+        K::VARIABLE => "variable",
+        K::CONSTANT => "constant",
+        K::STRUCT => "struct",
+        K::ENUM_MEMBER => "variant",
+        K::EVENT => "event",
+        K::OPERATOR => "operator",
+        K::TYPE_PARAMETER => "type parameter",
+        _ => "symbol",
+    }
 }
 
 /// One place a symbol is used, with its line's text.
@@ -926,6 +988,36 @@ impl LspStore {
         .detach();
     }
 
+    /// Asks the server for the symbols of `editor`'s file (Go to Symbol in File).
+    pub fn document_symbols(&mut self, editor: Entity<Editor>, cx: &mut Context<Self>) {
+        let Some(path) = editor.read(cx).path().map(Path::to_path_buf) else { return };
+        self.sync(&path, cx);
+        let client =
+            self.clients(&path).into_iter().map(|(_, c)| c).find(|c| c.capabilities.document_symbol_provider.is_some());
+        let Some(client) = client else {
+            cx.emit(LspEvent::Notice(t("lsp.no_symbols").into(), false));
+            return;
+        };
+        let encoding = client.encoding;
+        let request = client.request::<req::DocumentSymbolRequest>(lsp::DocumentSymbolParams {
+            text_document: lsp::TextDocumentIdentifier { uri: path_to_uri(&path) },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        });
+        cx.spawn(async move |this, cx| {
+            let symbols = match request.await {
+                Ok(Some(response)) => flatten_symbols(response),
+                Ok(None) => Vec::new(),
+                Err(e) => {
+                    this.update(cx, |_, cx| cx.emit(LspEvent::Notice(e.to_string(), true))).ok();
+                    return;
+                }
+            };
+            this.update(cx, |_, cx| cx.emit(LspEvent::Symbols { path, symbols, encoding })).ok();
+        })
+        .detach();
+    }
+
     /// Renames the symbol at `offset` in every file the server reports.
     pub fn rename(&mut self, editor: Entity<Editor>, offset: usize, new_name: String, cx: &mut Context<Self>) {
         let Some(path) = editor.read(cx).path().map(Path::to_path_buf) else { return };
@@ -1409,6 +1501,33 @@ fn completion_entry(item: lsp::CompletionItem) -> CompletionEntry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[allow(deprecated)] // SymbolInformation::deprecated is required by the type
+    fn flat_symbols_sort_and_nest_by_container() {
+        let at = |line| lsp::Location {
+            uri: "file:///a.py".parse().unwrap(),
+            range: lsp::Range {
+                start: lsp::Position { line, character: 4 },
+                end: lsp::Position { line, character: 8 },
+            },
+        };
+        let info = |name: &str, kind, line, container: Option<&str>| lsp::SymbolInformation {
+            name: name.into(),
+            kind,
+            tags: None,
+            deprecated: None,
+            location: at(line),
+            container_name: container.map(str::to_string),
+        };
+        let symbols = flatten_symbols(lsp::DocumentSymbolResponse::Flat(vec![
+            info("run", lsp::SymbolKind::METHOD, 5, Some("Job")),
+            info("Job", lsp::SymbolKind::CLASS, 2, None),
+        ]));
+        let got: Vec<(&str, &str, usize, u32)> =
+            symbols.iter().map(|s| (s.name.as_str(), s.kind, s.depth, s.range.start.line)).collect();
+        assert_eq!(got, [("Job", "class", 0, 2), ("run", "method", 1, 5)]);
+    }
 
     #[test]
     fn signature_highlights_the_active_parameter() {
