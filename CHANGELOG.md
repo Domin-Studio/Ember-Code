@@ -7,6 +7,12 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 - **`ember-plugin import-icons`** converts a VS Code file icon theme (such as vscode-icons or Material Icon
   Theme) into an Ember Code plugin: icons, file extensions, file names and folder names. Font icons,
   `languageIds` and light variants are left out and counted. Themes may now have up to 20 000 mappings.
+- **Problems from task output**: tasks with a problem matcher have the errors and warnings they print put in
+  the Problems list and underlined in their files, replaced on each run. Built in: `$rustc` (Clippy too),
+  `$tsc`, `$tsc-watch`, `$gcc` (Clang too), `$go`, `$eslint-stylish`, `$eslint-compact`, or your own regular
+  expression in `.ember/tasks.toml`. Cargo tasks and `package.json` scripts running `tsc` or `eslint` get one
+  automatically. **Background tasks** (watchers) take their problems from the last finished run, between a
+  `begins` and an `ends` line.
 - **Problems** (`Ctrl+Shift+M`, or click the error/warning counts in the status bar): every problem the language
   servers report, grouped by file with a count per file, errors first. Click a file to fold it and a problem to
   go there. The list shares the bottom panel with the terminal. The status bar now always shows the counts when a
