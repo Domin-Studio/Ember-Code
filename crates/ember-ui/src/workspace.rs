@@ -53,6 +53,8 @@ program = "${file}"
 
 /// The cursor must rest on a line this long before it is blamed.
 const BLAME_DELAY: Duration = Duration::from_millis(400);
+/// How long typing must pause before workspace symbols are searched.
+const SYMBOL_SEARCH_DELAY: Duration = Duration::from_millis(120);
 
 struct Notice {
     id: usize,
@@ -145,6 +147,8 @@ pub struct Workspace {
     group: usize,
     sidebar_visible: bool,
     palette: Option<(Entity<Palette>, Subscription)>,
+    /// Waits for typing to pause before searching workspace symbols.
+    symbol_search: Option<Task<()>>,
     /// The Outline section under the Explorer.
     outline: Entity<crate::outline::OutlinePanel>,
     _outline_events: Subscription,
@@ -171,6 +175,8 @@ pub struct Workspace {
     exec_location: Option<(PathBuf, usize)>,
     /// Tasks offered by the last "Run Task", and the last one run.
     task_choices: Vec<crate::tasks::Task>,
+    /// The file and commits listed by Git: View File History.
+    history_choices: Option<(PathBuf, Arc<Vec<ember_git::FileCommit>>)>,
     last_task: Option<crate::tasks::Task>,
     /// The Settings page tab, and whether it is the one shown.
     settings_page: Option<(Entity<SettingsPage>, Subscription)>,
@@ -311,6 +317,30 @@ impl Workspace {
                 let palette = cx.new(|cx| Palette::locations(items, cx).with_placeholder(t("palette.symbols").into()));
                 this.attach_palette(palette, window, cx);
             }
+            LspEvent::WorkspaceSymbols { query, symbols } => {
+                let Some((palette, _)) = &this.palette else { return };
+                if palette.read(cx).mode() != PaletteMode::WorkspaceSymbols {
+                    return;
+                }
+                let root = this.root.as_ref().map(|r| r.path.clone());
+                let items = symbols
+                    .iter()
+                    .map(|s| {
+                        let rel = root.as_deref().and_then(|root| s.path.strip_prefix(root).ok()).unwrap_or(&s.path);
+                        let place = rel.to_string_lossy().replace('\\', "/");
+                        let detail = match &s.container {
+                            Some(c) => format!("{}  {c} · {place}", s.kind),
+                            None => format!("{}  {place}", s.kind),
+                        };
+                        (s.name.clone(), Some(detail), s.path.clone(), s.range, s.encoding)
+                    })
+                    .collect();
+                palette.update(cx, |p, cx| {
+                    if p.set_locations(query, items) {
+                        cx.notify();
+                    }
+                });
+            }
             LspEvent::CodeActions(titles) => {
                 let palette = cx.new(|cx| Palette::code_actions(titles.clone(), cx));
                 this.attach_palette(palette, window, cx);
@@ -318,6 +348,12 @@ impl Workspace {
             LspEvent::ApplyEdit { edits, encoding } => this.apply_file_edits(edits.clone(), *encoding, window, cx),
         });
         let lsp_changed = cx.observe(&lsp, |_, _, cx| cx.notify());
+        // `[lsp.<name>]` settings: applied now and whenever settings change.
+        lsp.update(cx, |l, cx| l.set_user_settings(cx.settings().lsp.clone(), cx));
+        let lsp_settings = cx.observe_global::<crate::theme::SettingsState>(|this, cx| {
+            let user = cx.settings().lsp.clone();
+            this.lsp.update(cx, |l, cx| l.set_user_settings(user, cx));
+        });
         let outline = cx.new(|cx| crate::outline::OutlinePanel::new(lsp.clone(), cx));
         let outline_events =
             cx.subscribe_in(&outline, window, |this, _, ev: &crate::outline::OutlineEvent, window, cx| match ev {
@@ -409,6 +445,7 @@ impl Workspace {
             group: 0,
             sidebar_visible: cx.settings().workbench.sidebar_visible,
             palette: None,
+            symbol_search: None,
             outline,
             _outline_events: outline_events,
             problems,
@@ -423,6 +460,7 @@ impl Workspace {
             keybindings_page: None,
             active_page: None,
             task_choices: Vec::new(),
+            history_choices: None,
             last_task: None,
             theme_before_preview: None,
             files: None,
@@ -452,6 +490,7 @@ impl Workspace {
                 claude_sub,
                 lsp_sub,
                 lsp_changed,
+                lsp_settings,
                 plugins_sub,
                 plugins_changed,
                 updates_notice,
@@ -816,6 +855,71 @@ impl Workspace {
         .detach();
     }
 
+    /// Shows the changes in `path` against the last commit side by side: the
+    /// committed text in this group, the current text in a new column to its
+    /// right, scrolling together. Earlier diffs of the file are closed.
+    pub fn open_diff_side_by_side(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(repo) = self.git.read(cx).repo.clone() else {
+            self.notify(t("git.not_repo"), false, cx);
+            return;
+        };
+        let unsaved = self
+            .all_editors()
+            .iter()
+            .find(|e| e.read(cx).path() == Some(path.as_path()))
+            .map(|e| e.read(cx).state.buffer.text());
+        let p = path.clone();
+        let sides = cx.background_spawn(async move {
+            let base = repo.head_text(&p).unwrap_or_default();
+            let current = unsaved
+                .or_else(|| std::fs::read(&p).ok().map(|b| String::from_utf8_lossy(&b).replace("\r\n", "\n")))
+                .unwrap_or_default();
+            ember_git::side_by_side(&base, &current)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let (old, new) = sides.await;
+            this.update_in(cx, |this, window, cx| {
+                while let Some(e) =
+                    this.all_editors().into_iter().find(|e| e.read(cx).diff_of() == Some(path.as_path()))
+                {
+                    this.remove_editor(&e, window, cx);
+                }
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let link: crate::editor::ScrollLink = Default::default();
+                let left = cx.new(|cx| {
+                    let title = tf("git.diff_old", &[("name", &name)]);
+                    let mut e = Editor::new_diff_side(path.clone(), title, old, true, cx);
+                    e.link_scroll(link.clone(), cx);
+                    e
+                });
+                let right = cx.new(|cx| {
+                    let title = tf("git.diff_new", &[("name", &name)]);
+                    let mut e = Editor::new_diff_side(path.clone(), title, new, false, cx);
+                    e.link_scroll(link, cx);
+                    e
+                });
+                this.insert_editor(left, window, cx);
+                this.insert_in_new_column(right, window, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Adds `editor` in a new column right of the focused group's column,
+    /// which gives it half of its width.
+    fn insert_in_new_column(&mut self, editor: Entity<Editor>, window: &mut Window, cx: &mut Context<Self>) {
+        let col = self.column_of(self.group);
+        let half = self.cur().weight / 2.;
+        for grp in &mut self.groups[col.clone()] {
+            grp.weight = half;
+        }
+        let column = self.new_column_id();
+        self.groups.insert(col.end, EditorGroup { weight: half, column, ..Default::default() });
+        self.group = col.end;
+        self.insert_editor(editor, window, cx);
+    }
+
     /// Looks up who last changed `line` (after a pause) and shows it inline.
     fn request_blame(&mut self, editor: Entity<Editor>, line: usize, cx: &mut Context<Self>) {
         self.blame_task = None;
@@ -847,11 +951,77 @@ impl Workspace {
         }));
     }
 
+    fn on_git_open_changes_side(&mut self, _: &GitOpenChangesSideBySide, window: &mut Window, cx: &mut Context<Self>) {
+        match self.active_editor().and_then(|e| e.read(cx).path().map(Path::to_path_buf)) {
+            Some(path) => self.open_diff_side_by_side(path, window, cx),
+            None => self.notify(t("git.no_file"), false, cx),
+        }
+    }
+
     fn on_git_open_changes(&mut self, _: &GitOpenChanges, window: &mut Window, cx: &mut Context<Self>) {
         match self.active_editor().and_then(|e| e.read(cx).path().map(Path::to_path_buf)) {
             Some(path) => self.open_diff(path, window, cx),
             None => self.notify(t("git.no_file"), false, cx),
         }
+    }
+
+    /// Lists the commits that changed the active file.
+    fn on_git_file_history(&mut self, _: &GitFileHistory, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(repo) = self.git.read(cx).repo.clone() else {
+            self.notify(t("git.not_repo"), false, cx);
+            return;
+        };
+        let path = self.active_editor().and_then(|e| {
+            let e = e.read(cx);
+            e.path().or(e.diff_of()).map(Path::to_path_buf)
+        });
+        let Some(path) = path else {
+            self.notify(t("git.no_file"), false, cx);
+            return;
+        };
+        let p = path.clone();
+        let history = cx.background_spawn(async move { repo.file_history(&p, 1000) });
+        cx.spawn_in(window, async move |this, cx| {
+            let history = history.await;
+            this.update_in(cx, |this, window, cx| match history {
+                Ok(commits) if commits.is_empty() => this.notify(t("git.no_history"), false, cx),
+                Ok(commits) => {
+                    let items = commits
+                        .iter()
+                        .map(|c| (c.subject.clone(), format!("{} · {} · {}", c.short, c.author, c.date)))
+                        .collect();
+                    this.history_choices = Some((path, Arc::new(commits)));
+                    let palette = cx.new(|cx| Palette::file_history(items, cx));
+                    this.attach_palette(palette, window, cx);
+                }
+                Err(e) => this.notify(e.to_string(), true, cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Opens what commit `ix` of the listed file history changed in the file.
+    fn open_commit_diff(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(repo), Some((path, history))) = (self.git.read(cx).repo.clone(), self.history_choices.clone()) else {
+            return;
+        };
+        let Some(commit) = history.get(ix).cloned() else { return };
+        let rows = cx.background_spawn(async move {
+            let (before, after) = repo.file_change(&history, ix).unwrap_or_default();
+            ember_git::diff_rows(&before, &after)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let rows = rows.await;
+            this.update_in(cx, |this, window, cx| {
+                let name = commit.path.rsplit('/').next().unwrap_or(&commit.path).to_string();
+                let title = tf("git.diff_commit", &[("name", &name), ("commit", &commit.short)]);
+                let editor = cx.new(|cx| Editor::new_diff(path, title, rows, cx));
+                this.insert_editor(editor, window, cx);
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn on_git_stash(&mut self, _: &GitStash, _: &mut Window, cx: &mut Context<Self>) {
@@ -1689,15 +1859,7 @@ impl Workspace {
         let Some(editor) = self.active_editor().cloned() else { return };
         let view = editor.update(cx, |e, cx| e.new_view(cx));
         // A new column right of this one takes half of its width; the others keep theirs.
-        let col = self.column_of(self.group);
-        let half = self.cur().weight / 2.;
-        for grp in &mut self.groups[col.clone()] {
-            grp.weight = half;
-        }
-        let column = self.new_column_id();
-        self.groups.insert(col.end, EditorGroup { weight: half, column, ..Default::default() });
-        self.group = col.end;
-        self.insert_editor(view, window, cx);
+        self.insert_in_new_column(view, window, cx);
     }
 
     /// Opens the active editor again in a new group below it.
@@ -1853,6 +2015,22 @@ impl Workspace {
     fn on_go_to_symbol(&mut self, _: &GoToSymbol, _: &mut Window, cx: &mut Context<Self>) {
         let Some(editor) = self.active_editor().cloned() else { return };
         self.lsp.update(cx, |l, cx| l.document_symbols(editor, cx));
+    }
+
+    /// Go to Symbol in Workspace (Ctrl+T): a palette that asks the language
+    /// servers for matching symbols as the query changes.
+    fn on_go_to_workspace_symbol(&mut self, _: &GoToWorkspaceSymbol, window: &mut Window, cx: &mut Context<Self>) {
+        let palette = cx.new(Palette::workspace_symbols);
+        self.attach_palette(palette, window, cx);
+        self.lsp.update(cx, |l, cx| l.workspace_symbols(String::new(), cx));
+    }
+
+    /// Searches workspace symbols for `query` once typing pauses.
+    fn search_workspace_symbols(&mut self, query: String, cx: &mut Context<Self>) {
+        self.symbol_search = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SYMBOL_SEARCH_DELAY).await;
+            this.update(cx, |this, cx| this.lsp.update(cx, |l, cx| l.workspace_symbols(query, cx))).ok();
+        }));
     }
 
     /// Shows the Claude panel and focuses its message box.
@@ -2176,6 +2354,13 @@ impl Workspace {
         self.explorer.clone()
     }
 
+    /// The active tab of group `g` (tests only).
+    #[cfg(test)]
+    pub(crate) fn group_editor_for_test(&self, g: usize) -> Option<Entity<Editor>> {
+        let group = self.groups.get(g)?;
+        group.editors.get(group.active).cloned()
+    }
+
     #[cfg(test)]
     pub(crate) fn editor_paths_for_test(&self, cx: &App) -> Vec<Option<PathBuf>> {
         self.all_editors().iter().map(|e| e.read(cx).path().map(Path::to_path_buf)).collect()
@@ -2349,13 +2534,17 @@ impl Workspace {
             }
             PaletteMode::Branches => return self.on_git_switch_branch(&GitSwitchBranch, window, cx),
             PaletteMode::Languages => cx.new(Palette::languages),
+            PaletteMode::WorkspaceSymbols => {
+                return self.on_go_to_workspace_symbol(&GoToWorkspaceSymbol, window, cx);
+            }
             // These need data from a language server; see the LSP events.
             PaletteMode::References
             | PaletteMode::CodeActions
             | PaletteMode::Rename
             | PaletteMode::Tasks
             | PaletteMode::InstallUrl
-            | PaletteMode::DebugConfigs => return,
+            | PaletteMode::DebugConfigs
+            | PaletteMode::FileHistory => return,
         };
         self.attach_palette(palette, window, cx);
     }
@@ -2410,6 +2599,8 @@ impl Workspace {
                 this.close_palette(window, cx);
                 if mode == PaletteMode::DebugConfigs {
                     this.start_debug_config(ix, window, cx);
+                } else if mode == PaletteMode::FileHistory {
+                    this.open_commit_diff(ix, window, cx);
                 } else if tasks {
                     if let Some(task) = this.task_choices.get(ix).cloned() {
                         this.run_task(task, window, cx);
@@ -2418,6 +2609,7 @@ impl Workspace {
                     this.lsp.update(cx, |l, cx| l.choose_code_action(ix, cx));
                 }
             }
+            PaletteEvent::QueryChanged(query) => this.search_workspace_symbols(query.clone(), cx),
             PaletteEvent::InstallUrl(url) => {
                 let url = url.clone();
                 this.close_palette(window, cx);
@@ -2449,6 +2641,7 @@ impl Workspace {
 
     fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.palette = None;
+        self.symbol_search = None;
         self.focus_main(window, cx);
         cx.notify();
     }
@@ -3798,6 +3991,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_show_extensions))
             .on_action(cx.listener(Self::on_open_keyboard_shortcuts))
             .on_action(cx.listener(Self::on_go_to_symbol))
+            .on_action(cx.listener(Self::on_go_to_workspace_symbol))
             .on_action(cx.listener(Self::on_show_claude))
             .on_action(cx.listener(Self::on_open_keybindings_file))
             .on_action(cx.listener(Self::on_show_run_and_debug))
@@ -3828,6 +4022,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_git_push))
             .on_action(cx.listener(Self::on_git_fetch))
             .on_action(cx.listener(Self::on_git_open_changes))
+            .on_action(cx.listener(Self::on_git_file_history))
+            .on_action(cx.listener(Self::on_git_open_changes_side))
             .on_action(cx.listener(Self::on_git_stash))
             .on_action(cx.listener(Self::on_git_stash_pop))
             .on_action(cx.listener(Self::on_git_refresh))

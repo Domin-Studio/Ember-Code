@@ -39,5 +39,7 @@ regex = "1"
 workspace = true
 
 [dev-dependencies]
+# Tests that switch the UI language don't change it for tests on other threads.
+ember-i18n = { workspace = true, features = ["per-thread"] }
 gpui = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true

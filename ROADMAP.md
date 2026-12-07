@@ -47,12 +47,15 @@ Each milestone ships as reviewed pull requests. Nothing is called "supported" un
 - ✅ Project-wide replace (confirmed; open files in-editor, others atomically on disk), include/exclude globs
 - ✅ tree-sitter highlighting with incremental parsing: Rust, Python, JS/JSX, TS/TSX, JSON, TOML, C, C++, C#, Java, Go, Shell, HTML, CSS, YAML
 - ✅ More grammars: Markdown (block level), PHP, Lua, Ruby, SQL, XML, Swift
-- ⏳ Language injections (CSS/JS inside HTML, Markdown inline + fenced code), Kotlin, PowerShell, Dockerfile
+- ✅ Language injections (CSS/JS inside HTML, HTML around PHP, Markdown inline + fenced code), Kotlin, PowerShell, Dockerfile
 - ✅ LSP client: diagnostics (underlines + status-bar counts), hover, go to definition (F12 / Ctrl+Click), completion (Ctrl+Space + trigger characters), format document; servers found on PATH (rust-analyzer, typescript-language-server, pyright, gopls, clangd, vscode-*-language-server)
 - ✅ LSP: references, rename, code actions (with server `workspace/applyEdit`), signature help, incremental sync
 - ✅ LSP: document symbols (Go to Symbol in File, Ctrl+Shift+O)
+- ✅ LSP: per-server settings (`[lsp.<name>]`: enable, command, args, settings, initialization options, new servers)
 - ✅ LSP: outline (symbols of the active file under the Explorer)
-- ⏳ LSP: per-language server settings, workspace symbols, inlay hints, semantic tokens
+- ✅ LSP: inlay hints (types, parameter names; `editor.inlay_hints`)
+- ✅ LSP: workspace symbols (Go to Symbol in Workspace, Ctrl+T)
+- ✅ LSP: semantic highlighting (semantic tokens over the grammar's colours; `editor.semantic_highlighting`)
 - ✅ DAP debugger: breakpoints, stepping, variables, watch, call stack, debug console (debugpy, lldb-dap, CodeLLDB, gdb, custom)
 - ✅ Debugger: conditional breakpoints, hit counts and logpoints
 - ⏳ Debugger: exception breakpoints, multi-thread UI, breakpoints following edits, run-in-terminal

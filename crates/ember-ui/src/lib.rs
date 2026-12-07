@@ -138,7 +138,7 @@ pub fn run(paths: Vec<PathBuf>) {
                 });
             })
             .ok();
-        // Debug builds only: `EMBER_DEV_OPEN=terminal,term-split,replace,diff,commit,split,split-down,settings,extensions,keys,debug,problems,task=NAME` opens panels at startup, so
+        // Debug builds only: `EMBER_DEV_OPEN=terminal,replace,diff,history,split,split-down,settings,extensions,keys,debug,term-split,commit,problems,diff-side,task=NAME` opens panels at startup, so
         // the UI can be checked with screenshots without sending keystrokes.
         #[cfg(debug_assertions)]
         if let Ok(what) = std::env::var("EMBER_DEV_OPEN") {
@@ -147,7 +147,7 @@ pub fn run(paths: Vec<PathBuf>) {
                     for w in what.split(',').map(str::trim) {
                         match w {
                             "terminal" => window.dispatch_action(Box::new(actions::ToggleTerminal), cx),
-                            "problems" => ws.on_toggle_problems(&actions::ToggleProblems, window, cx),
+                            "problems" => window.dispatch_action(Box::new(actions::ToggleProblems), cx),
                             // Opens the terminal, then splits it once the shell is up.
                             "term-split" => {
                                 window.dispatch_action(Box::new(actions::ToggleTerminal), cx);
@@ -193,11 +193,29 @@ pub fn run(paths: Vec<PathBuf>) {
                                     .detach()
                             }
                             // After the folder and file have loaded.
+                            "history" => window
+                                .spawn(cx, async move |cx| {
+                                    cx.background_executor().timer(std::time::Duration::from_secs(3)).await;
+                                    cx.update(|window, cx| {
+                                        window.dispatch_action(Box::new(actions::GitFileHistory), cx)
+                                    })
+                                    .ok();
+                                })
+                                .detach(),
                             "diff" => window
                                 .spawn(cx, async move |cx| {
                                     cx.background_executor().timer(std::time::Duration::from_secs(3)).await;
                                     cx.update(|window, cx| {
                                         window.dispatch_action(Box::new(actions::GitOpenChanges), cx)
+                                    })
+                                    .ok();
+                                })
+                                .detach(),
+                            "diff-side" => window
+                                .spawn(cx, async move |cx| {
+                                    cx.background_executor().timer(std::time::Duration::from_secs(3)).await;
+                                    cx.update(|window, cx| {
+                                        window.dispatch_action(Box::new(actions::GitOpenChangesSideBySide), cx)
                                     })
                                     .ok();
                                 })

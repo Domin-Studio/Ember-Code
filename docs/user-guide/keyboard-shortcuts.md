@@ -44,6 +44,7 @@ The Command Palette always shows the shortcut that is currently in use.
 | Go to File | `Ctrl+P` |
 | Go to Symbol in File (from the language server; nested symbols indented) | `Ctrl+Shift+O` |
 | Problems list (all files' errors and warnings; click one to go there) | `Ctrl+Shift+M`, or click the counts in the status bar |
+| Go to Symbol in Workspace (searches every running language server as you type; in a terminal, `Ctrl+T` goes to the shell) | `Ctrl+T` |
 | Open Folder | `Ctrl+K Ctrl+O` |
 | Open File | `Ctrl+O` |
 | New Untitled File | `Ctrl+N` |
@@ -125,10 +126,13 @@ Terminal search starts at the newest match and highlights every match on screen;
 |---|---|
 | Source Control panel | `Ctrl+Shift+G` |
 | Commit (from the message box) | `Ctrl+Enter`; with nothing staged, all changes are committed |
+| Resolve a merge conflict | click *Accept Current Change*, *Accept Incoming Change* or *Accept Both Changes* after the `<<<<<<<` line, or the *Merge Conflict: …* commands for the conflict at the cursor; *Merge Conflict: Next/Previous Conflict* move between them |
 | New line in the commit message | `Enter` (the box grows up to 10 lines and wraps long lines; `Up`/`Down` move between rows) |
 | Switch branch | click the branch in the status bar, or *Git: Switch Branch…* in the palette |
 | Fetch / Pull / Push | *Git: Fetch*, *Git: Pull*, *Git: Push* in the palette |
 | See a file's changes | click it in Source Control, or *Git: Open Changes* for the current file (the row's file icon opens the file itself) |
+| See a file's history | *Git: View File History* lists the commits that changed the current file (following renames); pick one to see what it changed |
+| Compare a file's changes in two columns | *Git: Open Changes Side by Side* (HEAD on the left, working tree on the right; both sides scroll together) |
 | Stash / pop | *Git: Stash (Include Untracked)*, *Git: Pop Latest Stash* |
 
 ## Language features (needs a language server)

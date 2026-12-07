@@ -18,12 +18,14 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+mod conflicts;
 mod lsp;
 pub mod snippet;
+pub use conflicts::{AcceptBothChanges, AcceptCurrentChange, AcceptIncomingChange, NextConflict, PreviousConflict};
 pub use lsp::{
     CompletionAccept, CompletionDismiss, CompletionEntry, CompletionNext, CompletionPrev, DiagnosticMark,
-    FindReferences, FormatDocument, GoToDefinition, QuickFix, RenameSymbol, Severity, SignatureDismiss,
-    TriggerCompletion, TriggerParameterHints, strip_snippet,
+    FindReferences, FormatDocument, GoToDefinition, InlayHint, QuickFix, RenameSymbol, SemanticSpan, Severity,
+    SignatureDismiss, TriggerCompletion, TriggerParameterHints, strip_snippet,
 };
 
 /// How a breakpoint is drawn in the gutter.
@@ -62,6 +64,19 @@ pub enum EditorEvent {
     EditBreakpoint(usize),
 }
 
+/// Scroll position shared by editors that scroll together (the two sides of
+/// a side-by-side diff); see [`Editor::link_scroll`].
+pub type ScrollLink = std::rc::Rc<std::cell::RefCell<SharedScroll>>;
+
+#[derive(Default)]
+pub struct SharedScroll {
+    scroll: Point<f32>,
+    /// Goes up on every change.
+    seq: u64,
+    /// The linked editors, redrawn when one of them scrolls.
+    members: Vec<gpui::EntityId>,
+}
+
 /// A generated inline diff shown in a read-only editor.
 struct DiffDecor {
     /// The file it compares, and the tab title.
@@ -80,6 +95,10 @@ pub struct Editor {
     language: Language,
     focus_handle: FocusHandle,
     scroll: Point<f32>,
+    /// Shared with another editor that scrolls along (the counter last seen),
+    /// and the scroll position after the last layout.
+    scroll_link: Option<(ScrollLink, u64)>,
+    laid_out_scroll: Point<f32>,
     marked_range: Option<Range<usize>>,
     layout: Option<LayoutSnapshot>,
     selecting: bool,
@@ -104,6 +123,11 @@ pub struct Editor {
     diff_base: Option<std::sync::Arc<String>>,
     hunks: Option<(u64, Vec<ember_git::Hunk>)>,
     diagnostics: Vec<DiagnosticMark>,
+    /// Highlighting from the language server, sorted by position.
+    semantic: Vec<SemanticSpan>,
+    /// Hints drawn inside the text, sorted by position; they follow edits
+    /// until the server sends new ones.
+    inlay_hints: Vec<InlayHint>,
     hover: Option<lsp::Hover>,
     hover_pos: Option<usize>,
     hover_task: Option<Task<()>>,
@@ -115,6 +139,8 @@ pub struct Editor {
     diff: Option<DiffDecor>,
     /// Faded text after the end of a line (inline blame): line, text.
     annotation: Option<(usize, String)>,
+    /// Merge conflicts in the text and the buffer version they were found in.
+    conflicts: Option<(u64, std::rc::Rc<Vec<ember_git::Conflict>>)>,
     /// Cursor line and buffer version last reported with `CursorMoved`.
     cursor_reported: (usize, u64),
     /// Breakpoint lines and the line execution is stopped on (0-based).
@@ -300,6 +326,8 @@ struct LayoutSnapshot {
     text_x: Pixels,
     line_height: Pixels,
     lines: Vec<DisplayLine>,
+    /// The merge conflict actions: where, which conflict, what they keep.
+    lenses: Vec<(Bounds<Pixels>, usize, ember_git::Resolution)>,
 }
 
 /// Expands tabs to spaces for display, keeping a char → byte map.
@@ -375,6 +403,80 @@ struct RowSource {
     indent: Pixels,
 }
 
+/// `base` with `top` laid over it: both sorted and non-overlapping; where
+/// they overlap, `top` wins and `base` spans are cut around it.
+fn overlay_spans(base: Vec<ember_syntax::Span>, top: &[ember_syntax::Span]) -> Vec<ember_syntax::Span> {
+    if top.is_empty() {
+        return base;
+    }
+    let mut out: Vec<ember_syntax::Span> = Vec::with_capacity(base.len() + top.len());
+    // The first top span that may still overlap a base span (both are sorted).
+    let mut first = 0;
+    for b in base {
+        while first < top.len() && top[first].range.end <= b.range.start {
+            first += 1;
+        }
+        let mut cur = b.range.start;
+        for t in top[first..].iter().take_while(|t| t.range.start < b.range.end) {
+            if t.range.start > cur {
+                out.push(ember_syntax::Span { range: cur..t.range.start, name: b.name });
+            }
+            cur = cur.max(t.range.end);
+        }
+        if cur < b.range.end {
+            out.push(ember_syntax::Span { range: cur..b.range.end, name: b.name });
+        }
+    }
+    out.extend(top.iter().cloned());
+    out.sort_by_key(|s| s.range.start);
+    out
+}
+
+/// Inserts inlay hints into a line's display text. `hints` are (char
+/// column, text), sorted by column; each is drawn with `style`. Columns at
+/// and after a hint move past it, so the cursor and selections skip it.
+fn insert_hints(
+    txt: &mut String,
+    map: &mut [usize],
+    runs: &mut Vec<TextRun>,
+    hints: &[(usize, &str)],
+    style: &TextRun,
+) {
+    for &(col, text) in hints.iter().rev() {
+        let col = col.min(map.len() - 1);
+        let at = map[col];
+        txt.insert_str(at, text);
+        for b in &mut map[col..] {
+            *b += text.len();
+        }
+        let mut run = style.clone();
+        run.len = text.len();
+        insert_run(runs, at, run);
+    }
+}
+
+/// Puts `run` at byte `at` of a line's runs, splitting the run there.
+fn insert_run(runs: &mut Vec<TextRun>, at: usize, run: TextRun) {
+    let mut pos = 0;
+    for i in 0..runs.len() {
+        let len = runs[i].len;
+        if at == pos {
+            runs.insert(i, run);
+            return;
+        }
+        if at < pos + len {
+            let mut tail = runs[i].clone();
+            tail.len = pos + len - at;
+            runs[i].len = at - pos;
+            runs.insert(i + 1, run);
+            runs.insert(i + 2, tail);
+            return;
+        }
+        pos += len;
+    }
+    runs.push(run);
+}
+
 /// Text runs for the display bytes `start..end` of a line.
 fn slice_runs(runs: &[TextRun], start: usize, end: usize) -> Vec<TextRun> {
     let mut out = Vec::new();
@@ -427,6 +529,8 @@ impl Editor {
             language,
             focus_handle: cx.focus_handle(),
             scroll: point(0., 0.),
+            scroll_link: None,
+            laid_out_scroll: point(0., 0.),
             marked_range: None,
             layout: None,
             selecting: false,
@@ -444,6 +548,8 @@ impl Editor {
             diff_base: None,
             hunks: None,
             diagnostics: Vec::new(),
+            semantic: Vec::new(),
+            inlay_hints: Vec::new(),
             hover: None,
             hover_pos: None,
             hover_task: None,
@@ -453,6 +559,7 @@ impl Editor {
             signature_triggers: Vec::new(),
             diff: None,
             annotation: None,
+            conflicts: None,
             cursor_reported: (usize::MAX, 0),
             breakpoints: Vec::new(),
             exec_line: None,
@@ -640,6 +747,8 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         self.state.apply_remote(changes, source);
+        self.map_semantic_spans(changes);
+        self.map_inlay_hints(changes);
         self.state.buffer.set_line_ending(line_ending);
         // The source view reports the edit (language servers, plugins); this one only shows it.
         self.state.buffer.take_changes();
@@ -693,6 +802,12 @@ impl Editor {
     #[cfg(test)]
     pub(crate) fn rows_for_test(&self) -> Vec<(usize, usize, usize)> {
         self.layout.as_ref().map(|l| l.lines.iter().map(|d| (d.line, d.start, d.end)).collect()).unwrap_or_default()
+    }
+
+    /// The text drawn on each visual row in the last frame (inlay hints included).
+    #[cfg(test)]
+    pub(crate) fn row_texts_for_test(&self) -> Vec<String> {
+        self.layout.as_ref().map(|l| l.lines.iter().map(|d| d.shaped.text.to_string()).collect()).unwrap_or_default()
     }
 
     /// Screen point of the char at `pos` in the last frame (its row's middle).
@@ -799,6 +914,8 @@ impl Editor {
 
     fn emit_if_edited(&mut self, cx: &mut Context<Self>) {
         let changes = self.state.buffer.take_changes();
+        self.map_semantic_spans(&changes);
+        self.map_inlay_hints(&changes);
         if let Some(session) = &mut self.snippet {
             for tx in &changes {
                 session.map(|pos, after| {
@@ -858,6 +975,45 @@ impl Editor {
         self.language
     }
 
+    /// One side of a side-by-side diff of `of`: the old text (`old_side`)
+    /// or the new one, with filler rows facing lines of the other side.
+    pub fn new_diff_side(
+        of: PathBuf,
+        title: String,
+        rows: Vec<ember_git::DiffRow>,
+        old_side: bool,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut editor = Self::new_diff(of, title, rows.clone(), cx);
+        let width = rows.iter().filter_map(|r| if old_side { r.old } else { r.new }).max().unwrap_or(1);
+        let width = width.to_string().len();
+        if let Some(diff) = editor.diff.as_mut() {
+            diff.gutter = rows
+                .iter()
+                .map(|r| {
+                    let n = if old_side { r.old } else { r.new };
+                    let sign = match r.kind {
+                        ember_git::RowKind::Added => "+",
+                        ember_git::RowKind::Removed => "−",
+                        _ => " ",
+                    };
+                    format!("{:>width$} {sign}", n.map_or(String::new(), |n| n.to_string()))
+                })
+                .collect();
+        }
+        editor
+    }
+
+    /// Scrolls together with every other editor given the same `link`.
+    pub fn link_scroll(&mut self, link: ScrollLink, cx: &mut Context<Self>) {
+        let seen = {
+            let mut shared = link.borrow_mut();
+            shared.members.push(cx.entity_id());
+            shared.seq
+        };
+        self.scroll_link = Some((link, seen));
+    }
+
     /// A read-only inline diff of `of` (removed and added lines interleaved).
     pub fn new_diff(of: PathBuf, title: String, rows: Vec<ember_git::DiffRow>, cx: &mut Context<Self>) -> Self {
         let text = rows.iter().map(|r| r.text.as_str()).collect::<Vec<_>>().join("\n");
@@ -873,7 +1029,7 @@ impl Editor {
                 let sign = match r.kind {
                     ember_git::RowKind::Added => "+",
                     ember_git::RowKind::Removed => "−",
-                    ember_git::RowKind::Same => " ",
+                    ember_git::RowKind::Same | ember_git::RowKind::Filler => " ",
                 };
                 format!("{:>width$} {:>width$} {sign}", num(r.old), num(r.new))
             })
@@ -938,6 +1094,12 @@ impl Editor {
     #[cfg(test)]
     pub(crate) fn diff_kinds_for_test(&self) -> Option<Vec<ember_git::RowKind>> {
         self.diff.as_ref().map(|d| d.kinds.clone())
+    }
+
+    /// The merge conflict actions as last drawn: where, which conflict, what they keep.
+    #[cfg(test)]
+    pub(crate) fn lenses_for_test(&self) -> Vec<(Bounds<Pixels>, usize, ember_git::Resolution)> {
+        self.layout.as_ref().map(|l| l.lenses.clone()).unwrap_or_default()
     }
 
     #[cfg(test)]
@@ -1057,6 +1219,13 @@ impl Editor {
             };
             self.scrollbar_grab = Some(grab);
             self.drag_scrollbar(ev.position.y, cx);
+            return;
+        }
+        // A merge conflict action: keep that side.
+        if let Some((_, ix, resolution)) =
+            self.layout.as_ref().and_then(|l| l.lenses.iter().find(|(b, ..)| b.contains(&ev.position)).copied())
+        {
+            self.resolve_conflict(ix, resolution, cx);
             return;
         }
         // A click in the gutter toggles a breakpoint on that line.
@@ -1397,6 +1566,11 @@ impl Render for Editor {
             .key_context(key_context)
             .on_action(cx.listener(Self::go_to_definition))
             .on_action(cx.listener(Self::format_document))
+            .on_action(cx.listener(Self::accept_current))
+            .on_action(cx.listener(Self::accept_incoming))
+            .on_action(cx.listener(Self::accept_both))
+            .on_action(cx.listener(Self::next_conflict))
+            .on_action(cx.listener(Self::previous_conflict))
             .on_action(cx.listener(Self::trigger_completion))
             .on_action(cx.listener(Self::completion_next))
             .on_action(cx.listener(Self::completion_prev))
@@ -1669,6 +1843,8 @@ pub struct Prepaint {
     background: PaintQuad,
     diff_bg: Vec<PaintQuad>,
     annotation: Option<(ShapedLine, Point<Pixels>)>,
+    /// Merge conflict actions after each `<<<<<<<` line.
+    lenses: Vec<(ShapedLine, Point<Pixels>)>,
     /// Problem messages after the end of their lines (`editor.inline_diagnostics`).
     inline_diagnostics: Vec<(ShapedLine, Point<Pixels>)>,
     current_line: Option<PaintQuad>,
@@ -1776,7 +1952,7 @@ impl Element for EditorElement {
 
         let (added, modified, deleted) = (theme.ui.success, theme.ui.warning, theme.ui.error);
         let (diag_error, diag_warning, diag_info) = (theme.ui.error, theme.ui.warning, theme.ui.info);
-        self.editor.update(cx, |ed, _| {
+        self.editor.update(cx, |ed, ecx| {
             ed.sync_syntax();
             ed.sync_hunks();
             let line_count = ed.state.buffer.len_lines();
@@ -1810,6 +1986,8 @@ impl Element for EditorElement {
             if wrapping {
                 ed.scroll.x = 0.;
             }
+            // Found first: it needs `ed` mutably (it caches).
+            let conflicts = ed.conflicts();
             let state = &ed.state;
             let buffer = &state.buffer;
             let rows_total = state.visual_rows();
@@ -1837,7 +2015,38 @@ impl Element for EditorElement {
                 }
                 ed.autoscroll = false;
             }
+            // Linked editors: take a scroll the other one made since the last
+            // frame, unless this one scrolled itself.
+            let mut adopted = false;
+            if let Some((link, seen)) = ed.scroll_link.as_mut() {
+                let shared = link.borrow();
+                if shared.seq != *seen && ed.scroll == ed.laid_out_scroll {
+                    ed.scroll = shared.scroll;
+                    *seen = shared.seq;
+                    adopted = true;
+                }
+            }
             ed.scroll.y = ed.scroll.y.clamp(0., (rows_total.saturating_sub(1)) as f32 * lh);
+            if ed.scroll != ed.laid_out_scroll
+                && !adopted
+                && let Some((link, seen)) = ed.scroll_link.as_mut()
+            {
+                // Tell the others; they follow when they are next drawn.
+                let mut shared = link.borrow_mut();
+                shared.seq += 1;
+                shared.scroll = ed.scroll;
+                *seen = shared.seq;
+                let me = ecx.entity_id();
+                let others: Vec<gpui::EntityId> = shared.members.iter().copied().filter(|m| *m != me).collect();
+                drop(shared);
+                // After this frame: a redraw asked for while drawing is dropped.
+                ecx.defer(move |cx| {
+                    for other in others {
+                        cx.notify(other);
+                    }
+                });
+            }
+            ed.laid_out_scroll = ed.scroll;
 
             let first = (ed.scroll.y / lh).floor() as usize;
             let y0 = bounds.top() + px(first as f32 * lh - ed.scroll.y);
@@ -1854,7 +2063,22 @@ impl Element for EditorElement {
                 _ => Vec::new(),
             };
             let mut bracket_ix = 0;
-            let spans = ed.syntax.as_ref().map(|s| s.highlights(rope, view_bytes)).unwrap_or_default();
+            let mut spans = ed.syntax.as_ref().map(|s| s.highlights(rope, view_bytes.clone())).unwrap_or_default();
+            if es.semantic_highlighting && !ed.semantic.is_empty() {
+                // The server's classification wins over the grammar's where it has one.
+                let (first_char, end_char) = (rope.byte_to_char(view_bytes.start), rope.byte_to_char(view_bytes.end));
+                let from = ed.semantic.partition_point(|s| s.range.end <= first_char);
+                let top: Vec<ember_syntax::Span> = ed.semantic[from..]
+                    .iter()
+                    .take_while(|s| s.range.start < end_char)
+                    .filter(|s| s.range.end <= rope.len_chars())
+                    .map(|s| ember_syntax::Span {
+                        range: rope.char_to_byte(s.range.start)..rope.char_to_byte(s.range.end),
+                        name: s.name,
+                    })
+                    .collect();
+                spans = overlay_spans(spans, &top);
+            }
             let mut span_ix = 0;
             let mut style_cache = HashMap::new();
             let mut lines: Vec<DisplayLine> = Vec::with_capacity(visible);
@@ -1868,7 +2092,7 @@ impl Element for EditorElement {
                 let y = y0 + px(i as f32 * lh);
                 if current.as_ref().is_none_or(|c| c.line != line) {
                     let src = buffer.line(line).to_string();
-                    let (txt, map) = display_text(&src, state.tab_size);
+                    let (mut txt, mut map) = display_text(&src, state.tab_size);
                     let mut highlight = Highlight {
                         spans: &spans,
                         next: &mut span_ix,
@@ -1878,7 +2102,24 @@ impl Element for EditorElement {
                         brackets: &brackets,
                         next_bracket: &mut bracket_ix,
                     };
-                    let runs = highlight.runs(&src, &map, rope.line_to_byte(line), colors.text);
+                    let mut runs = highlight.runs(&src, &map, rope.line_to_byte(line), colors.text);
+                    if es.inlay_hints && !ed.inlay_hints.is_empty() {
+                        let line_start = buffer.line_to_char(line);
+                        let line_end = line_start + map.len() - 1;
+                        let from = ed.inlay_hints.partition_point(|h| h.pos < line_start);
+                        let hints: Vec<(usize, &str)> = ed.inlay_hints[from..]
+                            .iter()
+                            .take_while(|h| h.pos <= line_end)
+                            .map(|h| (h.pos - line_start, h.label.as_str()))
+                            .collect();
+                        if !hints.is_empty() {
+                            let style = TextRun {
+                                background_color: Some(c(colors.line_number.with_alpha(0x22)).into()),
+                                ..run(0, colors.line_number)
+                            };
+                            insert_hints(&mut txt, &mut map, &mut runs, &hints, &style);
+                        }
+                    }
                     let indent = match wrap_cols {
                         Some(cols) => {
                             let n = ember_text::wrap::continuation_indent(src.chars(), cols, state.tab_size);
@@ -1935,14 +2176,16 @@ impl Element for EditorElement {
             if let Some(diff) = &ed.diff {
                 for d in &lines {
                     let tint = match diff.kinds.get(d.line) {
-                        Some(ember_git::RowKind::Added) => Some(added),
-                        Some(ember_git::RowKind::Removed) => Some(deleted),
+                        Some(ember_git::RowKind::Added) => Some(added.with_alpha(0x26)),
+                        Some(ember_git::RowKind::Removed) => Some(deleted.with_alpha(0x26)),
+                        // Rows with nothing on this side are shaded.
+                        Some(ember_git::RowKind::Filler) => Some(theme.ui.text_muted.with_alpha(0x14)),
                         _ => None,
                     };
                     if let Some(tint) = tint {
                         diff_bg.push(fill(
                             Bounds::new(point(bounds.left(), d.y), size(bounds.size.width, line_height)),
-                            c(tint.with_alpha(0x26)),
+                            c(tint),
                         ));
                     }
                 }
@@ -1999,6 +2242,48 @@ impl Element for EditorElement {
                     let shaped = text_system.shape_line(SharedString::from(text.clone()), font_size, &[run], None);
                     Some((shaped, point(text_x + d.indent + d.shaped.width + char_w * 4., d.y)))
                 });
+            // Merge conflicts: the current change tinted like added lines, the
+            // incoming one like information, and the actions after each start.
+            let mut lenses = Vec::new();
+            let mut lens_hits = Vec::new();
+            for (ix, conflict) in conflicts.iter().enumerate() {
+                let ours_end = conflict.base.unwrap_or(conflict.separator);
+                for d in lines.iter().filter(|d| conflict.contains(d.line)) {
+                    let (color, alpha) = match d.line {
+                        l if l == conflict.start => (added, 0x40),
+                        l if l < ours_end => (added, 0x1c),
+                        l if l < conflict.separator => (colors.line_number, 0x18),
+                        l if l == conflict.separator => continue,
+                        l if l == conflict.end => (diag_info, 0x40),
+                        _ => (diag_info, 0x1c),
+                    };
+                    diff_bg.push(fill(
+                        Bounds::new(point(bounds.left(), d.y), size(bounds.size.width, line_height)),
+                        c(color.with_alpha(alpha)),
+                    ));
+                }
+                let Some(d) = lines.iter().rfind(|d| d.line == conflict.start && d.last) else { continue };
+                let mut x = text_x + d.indent + d.shaped.width + char_w * 3.;
+                let actions = [
+                    (t("conflict.accept_current"), ember_git::Resolution::Current),
+                    (t("conflict.accept_incoming"), ember_git::Resolution::Incoming),
+                    (t("conflict.accept_both"), ember_git::Resolution::Both),
+                ];
+                for (i, (label, resolution)) in actions.into_iter().enumerate() {
+                    if i > 0 {
+                        let bar = shape(" | ".to_string(), colors.line_number);
+                        let w = bar.width;
+                        lenses.push((bar, point(x, d.y)));
+                        x += w;
+                    }
+                    let shaped = shape(label.to_string(), theme.ui.accent);
+                    let w = shaped.width;
+                    lens_hits.push((Bounds::new(point(x, d.y), size(w, line_height)), ix, resolution));
+                    lenses.push((shaped, point(x, d.y)));
+                    x += w;
+                }
+            }
+
             let find = |line: usize, col: usize| lines.iter().filter(|d| d.line == line).find(|d| d.contains(col));
             let rows_in = |sl: usize, el: usize| lines.iter().filter(move |d| d.line >= sl && d.line <= el);
             let band = |d: &DisplayLine, x1: Pixels, x2: Pixels| {
@@ -2379,6 +2664,7 @@ impl Element for EditorElement {
                 text_x,
                 line_height,
                 lines,
+                lenses: lens_hits,
             });
             ed.painted_focused = focused;
 
@@ -2386,6 +2672,7 @@ impl Element for EditorElement {
                 background: fill(bounds, c(colors.background)),
                 diff_bg,
                 annotation,
+                lenses,
                 inline_diagnostics,
                 current_line,
                 markers,
@@ -2442,6 +2729,9 @@ impl Element for EditorElement {
                 line.paint(*origin, lh, window, cx).ok();
             }
             if let Some((text, origin)) = &p.annotation {
+                text.paint(*origin, lh, window, cx).ok();
+            }
+            for (text, origin) in &p.lenses {
                 text.paint(*origin, lh, window, cx).ok();
             }
             for (text, origin) in &p.inline_diagnostics {
@@ -2501,9 +2791,71 @@ impl Element for EditorElement {
 
 #[cfg(test)]
 mod tests {
-    use super::{CARET_GLIDE, CaretAnim, display_text};
+    use super::{CARET_GLIDE, CaretAnim, display_text, insert_hints, overlay_spans};
+
+    #[test]
+    fn semantic_spans_win_over_grammar_spans() {
+        let span = |a: usize, b: usize, name: &'static str| ember_syntax::Span { range: a..b, name };
+        let show = |v: Vec<ember_syntax::Span>| {
+            v.into_iter().map(|s| (s.range.start, s.range.end, s.name)).collect::<Vec<_>>()
+        };
+        // Grammar: `variable` 0..10, `keyword` 12..15, `string` 20..30.
+        let base = vec![span(0, 10, "variable"), span(12, 15, "keyword"), span(20, 30, "string")];
+        // Server: a parameter inside the first, one across the gap into the keyword,
+        // one in plain text, and one inside the string.
+        let top = [span(2, 4, "parameter"), span(9, 13, "function"), span(16, 18, "type"), span(22, 24, "escape")];
+        assert_eq!(
+            show(overlay_spans(base, &top)),
+            [
+                (0, 2, "variable"),
+                (2, 4, "parameter"),
+                (4, 9, "variable"),
+                (9, 13, "function"),
+                (13, 15, "keyword"),
+                (16, 18, "type"),
+                (20, 22, "string"),
+                (22, 24, "escape"),
+                (24, 30, "string"),
+            ]
+        );
+        // A top span covering several base spans replaces them all.
+        let base = vec![span(0, 2, "a"), span(3, 5, "b"), span(6, 8, "c")];
+        assert_eq!(show(overlay_spans(base, &[span(1, 7, "t")])), [(0, 1, "a"), (1, 7, "t"), (7, 8, "c")]);
+        // Nothing on top: unchanged.
+        assert_eq!(show(overlay_spans(vec![span(0, 1, "a")], &[])), [(0, 1, "a")]);
+    }
+
     use gpui::point;
     use std::time::Instant;
+
+    #[test]
+    fn inlay_hints_are_spliced_into_the_display_text() {
+        let run = |len: usize, color: u32| gpui::TextRun {
+            len,
+            font: gpui::font("Consolas"),
+            color: gpui::rgb(color).into(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        // "let x = f(1)" with a type hint after `x` and a parameter hint before `1`.
+        let (mut txt, mut map) = display_text("let x = f(1)", 4);
+        let mut runs = vec![run(4, 1), run(8, 2)];
+        insert_hints(&mut txt, &mut map, &mut runs, &[(5, ": i32"), (10, "n: ")], &run(0, 9));
+        assert_eq!(txt, "let x: i32 = f(n: 1)");
+        // Columns before a hint keep their bytes; the hinted column and later ones move past it.
+        assert_eq!(map, [0, 1, 2, 3, 4, 10, 11, 12, 13, 14, 18, 19, 20]);
+        let lens: Vec<(usize, u32)> =
+            runs.iter().map(|r| (r.len, if r.color == gpui::rgb(9).into() { 9 } else { 0 })).collect();
+        assert_eq!(lens, [(4, 0), (1, 0), (5, 9), (5, 0), (3, 9), (2, 0)]);
+        assert_eq!(runs.iter().map(|r| r.len).sum::<usize>(), txt.len());
+        // A hint at the end of the line.
+        let (mut txt, mut map) = display_text("x", 4);
+        let mut runs = vec![run(1, 1)];
+        insert_hints(&mut txt, &mut map, &mut runs, &[(1, " // end")], &run(0, 9));
+        assert_eq!((txt.as_str(), map), ("x // end", vec![0, 8]));
+        assert_eq!(runs.iter().map(|r| r.len).collect::<Vec<_>>(), [1, 7]);
+    }
 
     #[test]
     fn minimap_blocks_follow_words() {
