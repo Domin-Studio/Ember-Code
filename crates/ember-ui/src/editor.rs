@@ -22,7 +22,7 @@ mod lsp;
 pub mod snippet;
 pub use lsp::{
     CompletionAccept, CompletionDismiss, CompletionEntry, CompletionNext, CompletionPrev, DiagnosticMark,
-    FindReferences, FormatDocument, GoToDefinition, QuickFix, RenameSymbol, Severity, SignatureDismiss,
+    FindReferences, FormatDocument, GoToDefinition, InlayHint, QuickFix, RenameSymbol, Severity, SignatureDismiss,
     TriggerCompletion, TriggerParameterHints, strip_snippet,
 };
 
@@ -104,6 +104,9 @@ pub struct Editor {
     diff_base: Option<std::sync::Arc<String>>,
     hunks: Option<(u64, Vec<ember_git::Hunk>)>,
     diagnostics: Vec<DiagnosticMark>,
+    /// Hints drawn inside the text, sorted by position; they follow edits
+    /// until the server sends new ones.
+    inlay_hints: Vec<InlayHint>,
     hover: Option<lsp::Hover>,
     hover_pos: Option<usize>,
     hover_task: Option<Task<()>>,
@@ -375,6 +378,51 @@ struct RowSource {
     indent: Pixels,
 }
 
+/// Inserts inlay hints into a line's display text. `hints` are (char
+/// column, text), sorted by column; each is drawn with `style`. Columns at
+/// and after a hint move past it, so the cursor and selections skip it.
+fn insert_hints(
+    txt: &mut String,
+    map: &mut [usize],
+    runs: &mut Vec<TextRun>,
+    hints: &[(usize, &str)],
+    style: &TextRun,
+) {
+    for &(col, text) in hints.iter().rev() {
+        let col = col.min(map.len() - 1);
+        let at = map[col];
+        txt.insert_str(at, text);
+        for b in &mut map[col..] {
+            *b += text.len();
+        }
+        let mut run = style.clone();
+        run.len = text.len();
+        insert_run(runs, at, run);
+    }
+}
+
+/// Puts `run` at byte `at` of a line's runs, splitting the run there.
+fn insert_run(runs: &mut Vec<TextRun>, at: usize, run: TextRun) {
+    let mut pos = 0;
+    for i in 0..runs.len() {
+        let len = runs[i].len;
+        if at == pos {
+            runs.insert(i, run);
+            return;
+        }
+        if at < pos + len {
+            let mut tail = runs[i].clone();
+            tail.len = pos + len - at;
+            runs[i].len = at - pos;
+            runs.insert(i + 1, run);
+            runs.insert(i + 2, tail);
+            return;
+        }
+        pos += len;
+    }
+    runs.push(run);
+}
+
 /// Text runs for the display bytes `start..end` of a line.
 fn slice_runs(runs: &[TextRun], start: usize, end: usize) -> Vec<TextRun> {
     let mut out = Vec::new();
@@ -444,6 +492,7 @@ impl Editor {
             diff_base: None,
             hunks: None,
             diagnostics: Vec::new(),
+            inlay_hints: Vec::new(),
             hover: None,
             hover_pos: None,
             hover_task: None,
@@ -640,6 +689,7 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         self.state.apply_remote(changes, source);
+        self.map_inlay_hints(changes);
         self.state.buffer.set_line_ending(line_ending);
         // The source view reports the edit (language servers, plugins); this one only shows it.
         self.state.buffer.take_changes();
@@ -693,6 +743,12 @@ impl Editor {
     #[cfg(test)]
     pub(crate) fn rows_for_test(&self) -> Vec<(usize, usize, usize)> {
         self.layout.as_ref().map(|l| l.lines.iter().map(|d| (d.line, d.start, d.end)).collect()).unwrap_or_default()
+    }
+
+    /// The text drawn on each visual row in the last frame (inlay hints included).
+    #[cfg(test)]
+    pub(crate) fn row_texts_for_test(&self) -> Vec<String> {
+        self.layout.as_ref().map(|l| l.lines.iter().map(|d| d.shaped.text.to_string()).collect()).unwrap_or_default()
     }
 
     /// Screen point of the char at `pos` in the last frame (its row's middle).
@@ -799,6 +855,7 @@ impl Editor {
 
     fn emit_if_edited(&mut self, cx: &mut Context<Self>) {
         let changes = self.state.buffer.take_changes();
+        self.map_inlay_hints(&changes);
         if let Some(session) = &mut self.snippet {
             for tx in &changes {
                 session.map(|pos, after| {
@@ -1868,7 +1925,7 @@ impl Element for EditorElement {
                 let y = y0 + px(i as f32 * lh);
                 if current.as_ref().is_none_or(|c| c.line != line) {
                     let src = buffer.line(line).to_string();
-                    let (txt, map) = display_text(&src, state.tab_size);
+                    let (mut txt, mut map) = display_text(&src, state.tab_size);
                     let mut highlight = Highlight {
                         spans: &spans,
                         next: &mut span_ix,
@@ -1878,7 +1935,24 @@ impl Element for EditorElement {
                         brackets: &brackets,
                         next_bracket: &mut bracket_ix,
                     };
-                    let runs = highlight.runs(&src, &map, rope.line_to_byte(line), colors.text);
+                    let mut runs = highlight.runs(&src, &map, rope.line_to_byte(line), colors.text);
+                    if es.inlay_hints && !ed.inlay_hints.is_empty() {
+                        let line_start = buffer.line_to_char(line);
+                        let line_end = line_start + map.len() - 1;
+                        let from = ed.inlay_hints.partition_point(|h| h.pos < line_start);
+                        let hints: Vec<(usize, &str)> = ed.inlay_hints[from..]
+                            .iter()
+                            .take_while(|h| h.pos <= line_end)
+                            .map(|h| (h.pos - line_start, h.label.as_str()))
+                            .collect();
+                        if !hints.is_empty() {
+                            let style = TextRun {
+                                background_color: Some(c(colors.line_number.with_alpha(0x22)).into()),
+                                ..run(0, colors.line_number)
+                            };
+                            insert_hints(&mut txt, &mut map, &mut runs, &hints, &style);
+                        }
+                    }
                     let indent = match wrap_cols {
                         Some(cols) => {
                             let n = ember_text::wrap::continuation_indent(src.chars(), cols, state.tab_size);
@@ -2501,9 +2575,38 @@ impl Element for EditorElement {
 
 #[cfg(test)]
 mod tests {
-    use super::{CARET_GLIDE, CaretAnim, display_text};
+    use super::{CARET_GLIDE, CaretAnim, display_text, insert_hints};
     use gpui::point;
     use std::time::Instant;
+
+    #[test]
+    fn inlay_hints_are_spliced_into_the_display_text() {
+        let run = |len: usize, color: u32| gpui::TextRun {
+            len,
+            font: gpui::font("Consolas"),
+            color: gpui::rgb(color).into(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        // "let x = f(1)" with a type hint after `x` and a parameter hint before `1`.
+        let (mut txt, mut map) = display_text("let x = f(1)", 4);
+        let mut runs = vec![run(4, 1), run(8, 2)];
+        insert_hints(&mut txt, &mut map, &mut runs, &[(5, ": i32"), (10, "n: ")], &run(0, 9));
+        assert_eq!(txt, "let x: i32 = f(n: 1)");
+        // Columns before a hint keep their bytes; the hinted column and later ones move past it.
+        assert_eq!(map, [0, 1, 2, 3, 4, 10, 11, 12, 13, 14, 18, 19, 20]);
+        let lens: Vec<(usize, u32)> =
+            runs.iter().map(|r| (r.len, if r.color == gpui::rgb(9).into() { 9 } else { 0 })).collect();
+        assert_eq!(lens, [(4, 0), (1, 0), (5, 9), (5, 0), (3, 9), (2, 0)]);
+        assert_eq!(runs.iter().map(|r| r.len).sum::<usize>(), txt.len());
+        // A hint at the end of the line.
+        let (mut txt, mut map) = display_text("x", 4);
+        let mut runs = vec![run(1, 1)];
+        insert_hints(&mut txt, &mut map, &mut runs, &[(1, " // end")], &run(0, 9));
+        assert_eq!((txt.as_str(), map), ("x // end", vec![0, 8]));
+        assert_eq!(runs.iter().map(|r| r.len).collect::<Vec<_>>(), [1, 7]);
+    }
 
     #[test]
     fn minimap_blocks_follow_words() {

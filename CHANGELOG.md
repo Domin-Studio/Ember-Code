@@ -4,6 +4,11 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 ### Added
+- **Inlay hints** from the language server (inferred types, parameter names, return types) are drawn
+  inside the code in a faded style. The cursor and selections skip over them, and they move with the text
+  as you type until the server sends fresh ones. Servers that are still loading the project (rust-analyzer
+  answers "content modified") are asked again a few times. Turn them off with `editor.inlay_hints`; an
+  imported VS Code `editor.inlayHints.enabled` is honoured.
 - **Split terminals**: `Ctrl+Shift+5` (or the split button) opens a new shell beside the current one, in the same
   tab. `Alt+Left` / `Alt+Right` move between panes. A tab with several panes shows their count, and closing a
   pane keeps focus in its tab.

@@ -341,6 +341,8 @@
 "settings.editor.bracket_colors.desc" = "(), [], {}를 중첩 깊이에 따라 색칠해 짝이 되는 괄호가 같은 색이 되게 합니다."
 "settings.editor.inline_diagnostics" = "줄 안의 문제"
 "settings.editor.inline_diagnostics.desc" = "각 줄에서 가장 심각한 오류나 경고를 줄 끝에 표시하고 줄에 색을 입힙니다."
+"settings.editor.inlay_hints" = "인레이 힌트"
+"settings.editor.inlay_hints.desc" = "매개변수 이름, 유추된 형식 등 언어 서버의 힌트를 코드 안에 표시합니다."
 "settings.workbench.theme" = "색 테마"
 "settings.workbench.theme.desc" = "인터페이스와 편집기의 색입니다."
 "settings.workbench.language" = "표시 언어"
