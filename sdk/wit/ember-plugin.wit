@@ -1,11 +1,11 @@
-// The Ember Code plugin API, version 0.5 (0.5 added manifest snippets only). Plugins are WebAssembly components
+// The Ember Code plugin API, version 0.6 (0.5 added manifest snippets only). Plugins are WebAssembly components
 // that import `host` (and, since 0.2, `integrations`) and export `plugin`;
 // since 0.3 they may also export `language` (the `language-extension` world).
 // They get no WASI: no files, network, clock or environment except what the
 // host provides, and the host checks the permissions the user granted.
 // The package version stays 0.1.0 so plugins built for API 0.1 keep linking;
 // 0.2 added the `integrations` interface, 0.3 `find-files` and `language`,
-// 0.4 `platform` and `show-locations`.
+// 0.4 `platform` and `show-locations`, 0.6 `fetch` and secrets.
 package ember:plugin@0.1.0;
 
 interface host {
@@ -89,6 +89,39 @@ interface integrations {
     /// (like Find All References). At most 5000 items. Needs `workspace.read`.
     /// Added in 0.4.
     show-locations: func(title: string, items: list<found>);
+
+    /// An HTTP request for `fetch`.
+    record http-request {
+        /// GET, POST, PUT, PATCH, DELETE or HEAD.
+        method: string,
+        url: string,
+        headers: list<tuple<string, string>>,
+        body: option<list<u8>>,
+    }
+
+    record http-response {
+        status: u16,
+        headers: list<tuple<string, string>>,
+        body: list<u8>,
+    }
+
+    /// Makes an HTTP request on the plugin's behalf. Needs `net:<host>` for
+    /// the URL's host (`net:api.example.com`; `net:*.example.com` for its
+    /// subdomains). https only (http just for localhost); redirects are
+    /// returned, not followed; 20 s timeout; responses up to 8 MB; at most
+    /// 20 requests per call into the plugin. An HTTP error status is a
+    /// response, not an error. Added in 0.6.
+    fetch: func(request: http-request) -> result<http-response, string>;
+
+    /// This plugin's secret `key` (1–64 letters, digits, `.`, `_`, `-`) from
+    /// the system's credential store. Needs `secrets`. Added in 0.6.
+    secret-get: func(key: string) -> result<option<string>, string>;
+
+    /// Stores a secret (at most 2048 bytes). Needs `secrets`. Added in 0.6.
+    secret-set: func(key: string, value: string) -> result<_, string>;
+
+    /// Removes a secret (nothing if there isn't one). Needs `secrets`. Added in 0.6.
+    secret-delete: func(key: string) -> result<_, string>;
 }
 
 /// Added in plugin API 0.3: answers for the editor's language features.

@@ -39,10 +39,10 @@ Each milestone ships as reviewed pull requests. Nothing is called "supported" un
 - ✅ Integrated terminal: ConPTY / pty via `alacritty_terminal`, 256 colours + true colour, profiles for PowerShell 7, Windows PowerShell, Command Prompt, Git Bash, WSL, `$SHELL`; tabs, selection, copy/paste (bracketed), scrollback
 - ✅ Terminal links: Ctrl+click addresses and file paths (with :line:col / (line,col))
 - ✅ Terminal: programs start at their shown size (no lost output from instant programs on Windows)
-- ⏳ Terminal: split panes, mouse reporting for full-screen apps, search in output
+- ✅ Terminal: split panes, mouse reporting for full-screen apps, search in output
 - ✅ Git: status (explorer badges, status-bar branch ↑↓), Source Control panel (stage, unstage, discard with confirmation, commit / commit all), gutter change markers vs HEAD, switch branch, fetch / pull (fast-forward only) / push
 - ✅ Git: inline diff view (HEAD vs working tree), inline blame for the cursor line, stash / pop
-- ⏳ Git: side-by-side diff, file history, merge-conflict UI, multi-line commit messages
+- ✅ Git: side-by-side diff, file history, merge-conflict UI, multi-line commit messages
 - ✅ Project search (Ctrl+Shift+F): parallel, gitignore-aware, regex / case / whole word, streamed results
 - ✅ Project-wide replace (confirmed; open files in-editor, others atomically on disk), include/exclude globs
 - ✅ tree-sitter highlighting with incremental parsing: Rust, Python, JS/JSX, TS/TSX, JSON, TOML, C, C++, C#, Java, Go, Shell, HTML, CSS, YAML
@@ -66,7 +66,8 @@ Each milestone ships as reviewed pull requests. Nothing is called "supported" un
 - ⛔ Publishing official plugins: needs the owner's signing key and GitHub releases
 - ✅ Sideloading: file, folder, Git URL, direct URL (https only)
 - ✅ `ember-plugin` CLI (new / build / package / keygen / sign / verify) + example plugin
-- ⏳ Plugin API 0.2: panels, settings, HTTP (`net:`), secrets
+- ✅ Plugin API 0.6: settings, HTTP (`net:`), secrets
+- ⏳ Plugin API: panels
 
 ## Phase 5 — Official plugins
 - ✅ Discord Rich Presence: the `ember.discord-presence` plugin (Ember-Code-Plugins), through the host's `ipc:discord` integration; file/folder names opt-in; needs the owner's Discord application ID; publishing needs the owner's signing key

@@ -4,6 +4,10 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 ### Added
+- **Plugin API 0.6**: plugins can make HTTPS requests to the hosts their `net:` permissions name (`fetch`) and
+  keep secrets such as API tokens in the system's credential store (`secret-get`, `secret-set`, `secret-delete`;
+  permission `secrets`). Windows uses the Credential Manager, macOS the Keychain, and Linux a file only you can read.
+  Requests are logged, and redirects aren't followed. A manifest asking for `net:` with a URL, port or path is refused.
 - **Embedded languages are highlighted**: `<script>` and `<style>` in HTML, the HTML around PHP code, Markdown code blocks
   in their tagged language (` ```rust `, ` ```js `, ` ```sql ` …), and Markdown's emphasis, links and code spans. Also
   covered: JavaScript tagged templates (``css`…` `` and ``html`…` ``) and shell in Dockerfile `RUN` lines. Embedded code

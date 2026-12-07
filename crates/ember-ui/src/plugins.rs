@@ -163,7 +163,18 @@ impl PluginStore {
 
     fn host(&mut self) -> Option<Arc<Host>> {
         if self.host.is_none() {
-            self.host = Host::new().ok().map(Arc::new);
+            let host = Host::new().ok();
+            // Plugins' secrets go to the system's credential store (on Linux,
+            // a file only the user can read). Tests keep the host's in-memory store.
+            #[cfg(not(test))]
+            let host = host.map(|mut host| {
+                if let Some(dir) = ember_settings::config_dir() {
+                    let file = dir.join("plugin-secrets.toml");
+                    host.set_secrets(Arc::new(ember_plugin_host::secrets::SystemSecrets::new(file)));
+                }
+                host
+            });
+            self.host = host.map(Arc::new);
         }
         self.host.clone()
     }
