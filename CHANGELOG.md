@@ -205,6 +205,8 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
   palette commands, show status-bar text, notify, and read files in the open folder. *Plugins:
   Install from Folder…*, *Show Running Plugins*, *Open Plugins Folder*. Example: `sdk/examples/word-count`.
 ### Fixed
+- Security: serde_json updated to 1.0.157 for RUSTSEC-2026-0649 (unvalidated `RawValue` from a map) and
+  RUSTSEC-2026-0650 (stack overflow parsing deeply nested untrusted JSON).
 - Closing one side of a split left the remaining editor group at half the width with an empty area beside it. Groups now always fill the editor area.
 - Windows: programs that print and end at once (plugin programs, Code Runner, tasks) no longer lose their output. Terminals now start their program at the size they are shown at, instead of resizing it right after it started, which made the console drop that output.
 - Explorer rows highlight from side to side on hover and selection, not just behind the icon and name.
