@@ -7,10 +7,12 @@
 //! Windows without flashing a console window.
 
 mod blame;
+mod conflict;
 mod diff;
 mod status;
 
 pub use blame::{BlameLine, date_of, parse_porcelain};
+pub use conflict::{Conflict, Resolution, find_conflicts, may_have_conflicts};
 pub use diff::{DiffRow, Hunk, HunkKind, RowKind, diff_rows, line_diff, side_by_side};
 pub use status::{Change, Entry, Status, parse_status};
 
@@ -119,6 +121,41 @@ pub struct Branch {
     pub is_remote: bool,
 }
 
+/// A commit that changed a file (see [`Repo::file_history`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileCommit {
+    pub hash: String,
+    pub short: String,
+    pub author: String,
+    /// `YYYY-MM-DD`.
+    pub date: String,
+    pub subject: String,
+    /// The file's path at that commit (relative, `/`-separated); differs
+    /// from today's before a rename.
+    pub path: String,
+}
+
+/// Parses `git log --format=%x1e%H%x1f%h%x1f%an%x1f%ad%x1f%s --name-only`.
+fn parse_file_history(text: &str) -> Vec<FileCommit> {
+    text.split('\x1e')
+        .filter_map(|record| {
+            let mut lines = record.lines();
+            let mut fields = lines.next()?.split('\x1f');
+            let (hash, short, author, date) = (fields.next()?, fields.next()?, fields.next()?, fields.next()?);
+            let subject = fields.next().unwrap_or_default();
+            let path = lines.map(str::trim).find(|l| !l.is_empty())?;
+            Some(FileCommit {
+                hash: hash.into(),
+                short: short.into(),
+                author: author.into(),
+                date: date.into(),
+                subject: subject.into(),
+                path: path.into(),
+            })
+        })
+        .collect()
+}
+
 /// A Git working tree.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Repo {
@@ -151,9 +188,48 @@ impl Repo {
     /// `None` if it isn't in HEAD.
     pub fn head_text(&self, path: &Path) -> Option<String> {
         let rel = self.rel(path).to_string_lossy().replace('\\', "/");
-        let out = run(&self.root, ["show".to_string(), format!("HEAD:{rel}")]).ok()?;
+        self.text_at("HEAD", &rel)
+    }
+
+    /// The contents of `rel` (relative, `/`-separated) at revision `rev`,
+    /// with `\n` line endings, or `None` if it doesn't exist there.
+    pub fn text_at(&self, rev: &str, rel: &str) -> Option<String> {
+        let out = run(&self.root, ["show".to_string(), format!("{rev}:{rel}")]).ok()?;
         // Compared with editor text, which always uses `\n`.
         String::from_utf8(out.stdout).ok().map(|t| t.replace("\r\n", "\n"))
+    }
+
+    /// The commits that changed `path`, newest first and following renames;
+    /// at most `limit`.
+    pub fn file_history(&self, path: &Path, limit: usize) -> Result<Vec<FileCommit>> {
+        let rel = self.rel(path).to_string_lossy().replace('\\', "/");
+        let out = run(
+            &self.root,
+            [
+                "-c".to_string(),
+                "core.quotepath=off".into(),
+                "log".into(),
+                "--follow".into(),
+                format!("-n{limit}"),
+                "--date=short".into(),
+                "--format=%x1e%H%x1f%h%x1f%an%x1f%ad%x1f%s".into(),
+                "--name-only".into(),
+                "--".into(),
+                rel,
+            ],
+        )?;
+        Ok(parse_file_history(&String::from_utf8_lossy(&out.stdout)))
+    }
+
+    /// The file before and after `history[ix]` changed it (`history` as from
+    /// [`Repo::file_history`]). Before is empty where the commit added it.
+    pub fn file_change(&self, history: &[FileCommit], ix: usize) -> Option<(String, String)> {
+        let commit = history.get(ix)?;
+        // Its path in the parent: where the next older change left it.
+        let old_path = history.get(ix + 1).map_or(commit.path.as_str(), |c| c.path.as_str());
+        let before = self.text_at(&format!("{}^", commit.hash), old_path).unwrap_or_default();
+        let after = self.text_at(&commit.hash, &commit.path).unwrap_or_default();
+        Some((before, after))
     }
 
     fn with_paths(&self, base: &[&str], paths: &[PathBuf]) -> Result<()> {
@@ -329,6 +405,44 @@ mod tests {
         let feature = branches.iter().find(|b| b.name == "feature").unwrap().clone();
         repo.checkout(&feature).unwrap();
         assert_eq!(repo.status().unwrap().branch.as_deref(), Some("feature"));
+    }
+
+    #[test]
+    fn file_history_follows_renames_and_shows_each_change() {
+        let (_d, repo) = repo();
+        let commit = |msg: &str| {
+            run(&repo.root, ["add", "-A"]).unwrap();
+            run(&repo.root, ["commit", "-q", "-m", msg]).unwrap();
+        };
+        std::fs::write(repo.root.join("old.txt"), "one\ntwo\nthree\nfour\n").unwrap();
+        commit("Add old.txt");
+        std::fs::write(repo.root.join("old.txt"), "one\nTWO\nthree\nfour\n").unwrap();
+        std::fs::write(repo.root.join("other.txt"), "x\n").unwrap();
+        commit("Shout two");
+        run(&repo.root, ["mv", "old.txt", "new.txt"]).unwrap();
+        commit("Rename to new.txt");
+        std::fs::write(repo.root.join("new.txt"), "one\nTWO\nthree\nfour\nfive\n").unwrap();
+        commit("Add five");
+        std::fs::write(repo.root.join("other.txt"), "y\n").unwrap();
+        commit("Only other.txt");
+
+        let history = repo.file_history(&repo.root.join("new.txt"), 100).unwrap();
+        let subjects: Vec<&str> = history.iter().map(|c| c.subject.as_str()).collect();
+        assert_eq!(subjects, ["Add five", "Rename to new.txt", "Shout two", "Add old.txt"]);
+        let paths: Vec<&str> = history.iter().map(|c| c.path.as_str()).collect();
+        assert_eq!(paths, ["new.txt", "new.txt", "old.txt", "old.txt"]);
+        assert_eq!(history[0].author, "Ember Test");
+        assert_eq!(history[0].date.len(), 10, "{}", history[0].date);
+        assert!(history[0].hash.starts_with(&history[0].short));
+
+        let change = |ix| repo.file_change(&history, ix).unwrap();
+        assert_eq!(change(0), ("one\nTWO\nthree\nfour\n".into(), "one\nTWO\nthree\nfour\nfive\n".into()));
+        // The rename: the same text under both names.
+        assert_eq!(change(1).0, change(1).1);
+        assert_eq!(change(2), ("one\ntwo\nthree\nfour\n".into(), "one\nTWO\nthree\nfour\n".into()));
+        assert_eq!(change(3), (String::new(), "one\ntwo\nthree\nfour\n".into()), "added: nothing before");
+        assert!(repo.file_change(&history, 4).is_none());
+        assert_eq!(repo.file_history(&repo.root.join("new.txt"), 2).unwrap().len(), 2, "limit");
     }
 
     #[test]

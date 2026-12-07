@@ -53,6 +53,8 @@ program = "${file}"
 
 /// The cursor must rest on a line this long before it is blamed.
 const BLAME_DELAY: Duration = Duration::from_millis(400);
+/// How long typing must pause before workspace symbols are searched.
+const SYMBOL_SEARCH_DELAY: Duration = Duration::from_millis(120);
 
 struct Notice {
     id: usize,
@@ -145,6 +147,8 @@ pub struct Workspace {
     group: usize,
     sidebar_visible: bool,
     palette: Option<(Entity<Palette>, Subscription)>,
+    /// Waits for typing to pause before searching workspace symbols.
+    symbol_search: Option<Task<()>>,
     /// The Outline section under the Explorer.
     outline: Entity<crate::outline::OutlinePanel>,
     _outline_events: Subscription,
@@ -167,6 +171,8 @@ pub struct Workspace {
     exec_location: Option<(PathBuf, usize)>,
     /// Tasks offered by the last "Run Task", and the last one run.
     task_choices: Vec<crate::tasks::Task>,
+    /// The file and commits listed by Git: View File History.
+    history_choices: Option<(PathBuf, Arc<Vec<ember_git::FileCommit>>)>,
     last_task: Option<crate::tasks::Task>,
     /// The Settings page tab, and whether it is the one shown.
     settings_page: Option<(Entity<SettingsPage>, Subscription)>,
@@ -307,6 +313,30 @@ impl Workspace {
                 let palette = cx.new(|cx| Palette::locations(items, cx).with_placeholder(t("palette.symbols").into()));
                 this.attach_palette(palette, window, cx);
             }
+            LspEvent::WorkspaceSymbols { query, symbols } => {
+                let Some((palette, _)) = &this.palette else { return };
+                if palette.read(cx).mode() != PaletteMode::WorkspaceSymbols {
+                    return;
+                }
+                let root = this.root.as_ref().map(|r| r.path.clone());
+                let items = symbols
+                    .iter()
+                    .map(|s| {
+                        let rel = root.as_deref().and_then(|root| s.path.strip_prefix(root).ok()).unwrap_or(&s.path);
+                        let place = rel.to_string_lossy().replace('\\', "/");
+                        let detail = match &s.container {
+                            Some(c) => format!("{}  {c} · {place}", s.kind),
+                            None => format!("{}  {place}", s.kind),
+                        };
+                        (s.name.clone(), Some(detail), s.path.clone(), s.range, s.encoding)
+                    })
+                    .collect();
+                palette.update(cx, |p, cx| {
+                    if p.set_locations(query, items) {
+                        cx.notify();
+                    }
+                });
+            }
             LspEvent::CodeActions(titles) => {
                 let palette = cx.new(|cx| Palette::code_actions(titles.clone(), cx));
                 this.attach_palette(palette, window, cx);
@@ -314,6 +344,12 @@ impl Workspace {
             LspEvent::ApplyEdit { edits, encoding } => this.apply_file_edits(edits.clone(), *encoding, window, cx),
         });
         let lsp_changed = cx.observe(&lsp, |_, _, cx| cx.notify());
+        // `[lsp.<name>]` settings: applied now and whenever settings change.
+        lsp.update(cx, |l, cx| l.set_user_settings(cx.settings().lsp.clone(), cx));
+        let lsp_settings = cx.observe_global::<crate::theme::SettingsState>(|this, cx| {
+            let user = cx.settings().lsp.clone();
+            this.lsp.update(cx, |l, cx| l.set_user_settings(user, cx));
+        });
         let outline = cx.new(|cx| crate::outline::OutlinePanel::new(lsp.clone(), cx));
         let outline_events =
             cx.subscribe_in(&outline, window, |this, _, ev: &crate::outline::OutlineEvent, window, cx| match ev {
@@ -393,6 +429,7 @@ impl Workspace {
             group: 0,
             sidebar_visible: cx.settings().workbench.sidebar_visible,
             palette: None,
+            symbol_search: None,
             outline,
             _outline_events: outline_events,
             palette_seq: 0,
@@ -404,6 +441,7 @@ impl Workspace {
             keybindings_page: None,
             active_page: None,
             task_choices: Vec::new(),
+            history_choices: None,
             last_task: None,
             theme_before_preview: None,
             files: None,
@@ -433,6 +471,7 @@ impl Workspace {
                 claude_sub,
                 lsp_sub,
                 lsp_changed,
+                lsp_settings,
                 plugins_sub,
                 plugins_changed,
                 updates_notice,
@@ -904,6 +943,65 @@ impl Workspace {
             Some(path) => self.open_diff(path, window, cx),
             None => self.notify(t("git.no_file"), false, cx),
         }
+    }
+
+    /// Lists the commits that changed the active file.
+    fn on_git_file_history(&mut self, _: &GitFileHistory, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(repo) = self.git.read(cx).repo.clone() else {
+            self.notify(t("git.not_repo"), false, cx);
+            return;
+        };
+        let path = self.active_editor().and_then(|e| {
+            let e = e.read(cx);
+            e.path().or(e.diff_of()).map(Path::to_path_buf)
+        });
+        let Some(path) = path else {
+            self.notify(t("git.no_file"), false, cx);
+            return;
+        };
+        let p = path.clone();
+        let history = cx.background_spawn(async move { repo.file_history(&p, 1000) });
+        cx.spawn_in(window, async move |this, cx| {
+            let history = history.await;
+            this.update_in(cx, |this, window, cx| match history {
+                Ok(commits) if commits.is_empty() => this.notify(t("git.no_history"), false, cx),
+                Ok(commits) => {
+                    let items = commits
+                        .iter()
+                        .map(|c| (c.subject.clone(), format!("{} · {} · {}", c.short, c.author, c.date)))
+                        .collect();
+                    this.history_choices = Some((path, Arc::new(commits)));
+                    let palette = cx.new(|cx| Palette::file_history(items, cx));
+                    this.attach_palette(palette, window, cx);
+                }
+                Err(e) => this.notify(e.to_string(), true, cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Opens what commit `ix` of the listed file history changed in the file.
+    fn open_commit_diff(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(repo), Some((path, history))) = (self.git.read(cx).repo.clone(), self.history_choices.clone()) else {
+            return;
+        };
+        let Some(commit) = history.get(ix).cloned() else { return };
+        let rows = cx.background_spawn(async move {
+            let (before, after) = repo.file_change(&history, ix).unwrap_or_default();
+            ember_git::diff_rows(&before, &after)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let rows = rows.await;
+            this.update_in(cx, |this, window, cx| {
+                let name = commit.path.rsplit('/').next().unwrap_or(&commit.path).to_string();
+                let title = tf("git.diff_commit", &[("name", &name), ("commit", &commit.short)]);
+                let editor = cx.new(|cx| Editor::new_diff(path, title, rows, cx));
+                this.insert_editor(editor, window, cx);
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn on_git_stash(&mut self, _: &GitStash, _: &mut Window, cx: &mut Context<Self>) {
@@ -1859,6 +1957,22 @@ impl Workspace {
         self.lsp.update(cx, |l, cx| l.document_symbols(editor, cx));
     }
 
+    /// Go to Symbol in Workspace (Ctrl+T): a palette that asks the language
+    /// servers for matching symbols as the query changes.
+    fn on_go_to_workspace_symbol(&mut self, _: &GoToWorkspaceSymbol, window: &mut Window, cx: &mut Context<Self>) {
+        let palette = cx.new(Palette::workspace_symbols);
+        self.attach_palette(palette, window, cx);
+        self.lsp.update(cx, |l, cx| l.workspace_symbols(String::new(), cx));
+    }
+
+    /// Searches workspace symbols for `query` once typing pauses.
+    fn search_workspace_symbols(&mut self, query: String, cx: &mut Context<Self>) {
+        self.symbol_search = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SYMBOL_SEARCH_DELAY).await;
+            this.update(cx, |this, cx| this.lsp.update(cx, |l, cx| l.workspace_symbols(query, cx))).ok();
+        }));
+    }
+
     /// Shows the Claude panel and focuses its message box.
     fn on_show_claude(&mut self, _: &ShowClaude, window: &mut Window, cx: &mut Context<Self>) {
         self.chat_visible = true;
@@ -2360,13 +2474,17 @@ impl Workspace {
             }
             PaletteMode::Branches => return self.on_git_switch_branch(&GitSwitchBranch, window, cx),
             PaletteMode::Languages => cx.new(Palette::languages),
+            PaletteMode::WorkspaceSymbols => {
+                return self.on_go_to_workspace_symbol(&GoToWorkspaceSymbol, window, cx);
+            }
             // These need data from a language server; see the LSP events.
             PaletteMode::References
             | PaletteMode::CodeActions
             | PaletteMode::Rename
             | PaletteMode::Tasks
             | PaletteMode::InstallUrl
-            | PaletteMode::DebugConfigs => return,
+            | PaletteMode::DebugConfigs
+            | PaletteMode::FileHistory => return,
         };
         self.attach_palette(palette, window, cx);
     }
@@ -2421,6 +2539,8 @@ impl Workspace {
                 this.close_palette(window, cx);
                 if mode == PaletteMode::DebugConfigs {
                     this.start_debug_config(ix, window, cx);
+                } else if mode == PaletteMode::FileHistory {
+                    this.open_commit_diff(ix, window, cx);
                 } else if tasks {
                     if let Some(task) = this.task_choices.get(ix).cloned() {
                         this.run_task(task, window, cx);
@@ -2429,6 +2549,7 @@ impl Workspace {
                     this.lsp.update(cx, |l, cx| l.choose_code_action(ix, cx));
                 }
             }
+            PaletteEvent::QueryChanged(query) => this.search_workspace_symbols(query.clone(), cx),
             PaletteEvent::InstallUrl(url) => {
                 let url = url.clone();
                 this.close_palette(window, cx);
@@ -2460,6 +2581,7 @@ impl Workspace {
 
     fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.palette = None;
+        self.symbol_search = None;
         self.focus_main(window, cx);
         cx.notify();
     }
@@ -3797,6 +3919,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_show_extensions))
             .on_action(cx.listener(Self::on_open_keyboard_shortcuts))
             .on_action(cx.listener(Self::on_go_to_symbol))
+            .on_action(cx.listener(Self::on_go_to_workspace_symbol))
             .on_action(cx.listener(Self::on_show_claude))
             .on_action(cx.listener(Self::on_open_keybindings_file))
             .on_action(cx.listener(Self::on_show_run_and_debug))
@@ -3826,6 +3949,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_git_push))
             .on_action(cx.listener(Self::on_git_fetch))
             .on_action(cx.listener(Self::on_git_open_changes))
+            .on_action(cx.listener(Self::on_git_file_history))
             .on_action(cx.listener(Self::on_git_open_changes_side))
             .on_action(cx.listener(Self::on_git_stash))
             .on_action(cx.listener(Self::on_git_stash_pop))

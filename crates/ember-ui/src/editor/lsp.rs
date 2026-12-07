@@ -58,6 +58,16 @@ pub struct SemanticSpan {
     pub name: &'static str,
 }
 
+/// A language-server hint shown inside the text (a parameter name, an
+/// inferred type). It is not part of the buffer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InlayHint {
+    /// Char offset in the buffer the hint is drawn before.
+    pub pos: usize,
+    /// The text drawn, padding included.
+    pub label: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DiagnosticMark {
     /// Char range in the buffer.
@@ -165,6 +175,19 @@ impl Editor {
         }
     }
 
+    /// Replaces the inlay hints (computed for the current text).
+    pub fn set_inlay_hints(&mut self, mut hints: Vec<InlayHint>, cx: &mut Context<Self>) {
+        hints.sort_by_key(|h| h.pos);
+        if !hints.is_empty() {
+            // Hints follow edits (see `map_inlay_hints`) until new ones arrive.
+            self.state.buffer.set_track_changes(true);
+        }
+        if hints != self.inlay_hints {
+            self.inlay_hints = hints;
+            cx.notify();
+        }
+    }
+
     /// Moves the spans with the text around them; text typed at either
     /// end stays outside a span, text typed inside widens it.
     pub(super) fn map_semantic_spans(&mut self, changes: &[ember_text::Transaction]) {
@@ -181,6 +204,20 @@ impl Editor {
     #[cfg(test)]
     pub(crate) fn semantic_spans_for_test(&self) -> &[SemanticSpan] {
         &self.semantic
+    }
+
+    /// Moves the hints with text inserted or deleted before them.
+    pub(super) fn map_inlay_hints(&mut self, changes: &[ember_text::Transaction]) {
+        for tx in changes {
+            for h in &mut self.inlay_hints {
+                h.pos = tx.map_pos(h.pos, ember_text::Assoc::After);
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn inlay_hints_for_test(&self) -> &[InlayHint] {
+        &self.inlay_hints
     }
 
     #[cfg(test)]

@@ -157,6 +157,10 @@ pub fn translate(json: &Json) -> Import {
                 Json::String(_) => Some((vec!["editor", "semantic_highlighting"], true.into())),
                 _ => None,
             },
+            // on / off / onUnlessPressed / offUnlessPressed (held keys are not supported).
+            "editor.inlayHints.enabled" => {
+                value.as_str().map(|v| (vec!["editor", "inlay_hints"], v.starts_with("on").into()))
+            }
             "editor.formatOnSave" => value.as_bool().map(|v| (vec!["editor", "format_on_save"], v.into())),
             "files.trimTrailingWhitespace" => {
                 value.as_bool().map(|v| (vec!["files", "trim_trailing_whitespace"], v.into()))
@@ -255,6 +259,7 @@ mod tests {
             "editor.wordWrap": "on",
             "editor.minimap.enabled": false,
             "editor.semanticHighlighting.enabled": false,
+            "editor.inlayHints.enabled": "offUnlessPressed",
             "editor.lineNumbers": "relative",
             "editor.cursorBlinking": "solid",
             "files.exclude": { "**/node_modules": true, "**/dist": false },
@@ -274,6 +279,7 @@ mod tests {
         assert_eq!(get(&import, &["editor", "word_wrap"]).unwrap().as_bool(), Some(true));
         assert_eq!(get(&import, &["editor", "minimap"]).unwrap().as_bool(), Some(false));
         assert_eq!(get(&import, &["editor", "semantic_highlighting"]).unwrap().as_bool(), Some(false));
+        assert_eq!(get(&import, &["editor", "inlay_hints"]).unwrap().as_bool(), Some(false));
         assert_eq!(get(&import, &["editor", "line_numbers"]).unwrap().as_bool(), Some(true));
         assert_eq!(get(&import, &["editor", "cursor_blink"]).unwrap().as_bool(), Some(false));
         let exclude = get(&import, &["files", "exclude"]).unwrap().as_array().unwrap();
