@@ -4,6 +4,8 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 ### Added
+- Editor groups can be resized: drag the line between two groups (each keeps at least 120 px); double-click
+  it to make all groups equal. A new split takes half of the group it was split from.
 - Bracket pair colours: `()`, `[]` and `{}` are coloured by nesting depth (three repeating colours per
   theme), as with VS Code's bracket pair colourisation. Brackets come from the syntax tree, so those in
   strings and comments are left alone. It works in every language with a grammar. Turn it off with
