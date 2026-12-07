@@ -4,6 +4,9 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 ### Added
+- **Go to Symbol in File** (`Ctrl+Shift+O`): the active file's functions, types, methods and fields from the
+  language server, in document order with nested symbols indented. Type to filter, Enter to jump. Ember
+  now asks servers for nested symbols, and flat lists from older servers work too.
 - Bracket pair colours: `()`, `[]` and `{}` are coloured by nesting depth (three repeating colours per
   theme), as with VS Code's bracket pair colourisation. Brackets come from the syntax tree, so those in
   strings and comments are left alone. It works in every language with a grammar. Turn it off with

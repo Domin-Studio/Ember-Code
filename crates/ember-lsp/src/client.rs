@@ -330,6 +330,11 @@ impl Client {
                     // Pull diagnostics (LSP 3.17), which some servers use instead of pushing.
                     diagnostic: Some(lsp_types::DiagnosticClientCapabilities::default()),
                     references: Some(lsp_types::DynamicRegistrationClientCapabilities::default()),
+                    // Nested symbols (classes with their methods) for Go to Symbol.
+                    document_symbol: Some(lsp_types::DocumentSymbolClientCapabilities {
+                        hierarchical_document_symbol_support: Some(true),
+                        ..Default::default()
+                    }),
                     rename: Some(lsp_types::RenameClientCapabilities::default()),
                     signature_help: Some(lsp_types::SignatureHelpClientCapabilities {
                         signature_information: Some(lsp_types::SignatureInformationSettings {

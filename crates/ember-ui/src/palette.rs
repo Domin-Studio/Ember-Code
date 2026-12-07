@@ -353,6 +353,11 @@ impl Palette {
     }
 
     #[cfg(test)]
+    pub(crate) fn labels_for_test(&self) -> Vec<String> {
+        self.items.iter().map(|i| i.label.to_string()).collect()
+    }
+
+    #[cfg(test)]
     pub(crate) fn item_count_for_test(&self) -> usize {
         self.items.len()
     }
