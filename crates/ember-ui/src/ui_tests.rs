@@ -3025,3 +3025,178 @@ fn real_cmake_plugin(cx: &mut TestAppContext) {
     wait_until_for(cx, 300, |cx| screen(cx).contains("hello from cmake"));
     eprintln!("terminal:\n{}", screen(cx).trim());
 }
+
+/// A stand-in Claude Code speaking the stream-json protocol (shapes taken from the real CLI):
+/// the first message asks to Write a file, the second to run a command. It logs what it receives.
+fn fake_claude(
+    log: std::sync::Arc<std::sync::Mutex<Vec<ember_lsp::serde_json::Value>>>,
+) -> crate::claude_panel::Launcher {
+    use ember_lsp::serde_json::{Value, json};
+    use std::io::{BufRead, Write};
+    std::sync::Arc::new(move |_cwd, args| {
+        let (client_read, mut server_write) = std::io::pipe()?;
+        let (server_read, client_write) = std::io::pipe()?;
+        let log = log.clone();
+        log.lock().unwrap().push(json!({"args": args}));
+        std::thread::spawn(move || {
+            let send = |w: &mut std::io::PipeWriter, v: Value| {
+                writeln!(w, "{v}").unwrap();
+                w.flush().unwrap();
+            };
+            let mut turn = 0;
+            for line in std::io::BufReader::new(server_read).lines().map_while(Result::ok) {
+                let msg: Value = ember_lsp::serde_json::from_str(&line).unwrap();
+                log.lock().unwrap().push(msg.clone());
+                match msg["type"].as_str() {
+                    Some("user") => {
+                        turn += 1;
+                        if turn == 1 {
+                            send(
+                                &mut server_write,
+                                json!({"type": "system", "subtype": "init", "session_id": "s-1", "model": "claude-test"}),
+                            );
+                            send(
+                                &mut server_write,
+                                json!({"type": "assistant", "message": {"content": [
+                                {"type": "text", "text": "I'll write the note."},
+                                {"type": "tool_use", "id": "t1", "name": "Write", "input": {"file_path": "note.txt", "content": "hello\nworld"}}]}}),
+                            );
+                            send(
+                                &mut server_write,
+                                json!({"type": "control_request", "request_id": "r1", "request": {
+                                "subtype": "can_use_tool", "tool_name": "Write", "input": {"file_path": "note.txt", "content": "hello\nworld"},
+                                "description": "note.txt", "tool_use_id": "t1",
+                                "permission_suggestions": [{"type": "setMode", "mode": "acceptEdits", "destination": "session"}]}}),
+                            );
+                        } else {
+                            send(
+                                &mut server_write,
+                                json!({"type": "assistant", "message": {"content": [
+                                {"type": "tool_use", "id": "t2", "name": "Bash", "input": {"command": "rm -rf build"}}]}}),
+                            );
+                            send(
+                                &mut server_write,
+                                json!({"type": "control_request", "request_id": "r2", "request": {
+                                "subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "rm -rf build"}, "description": "Delete build", "tool_use_id": "t2"}}),
+                            );
+                        }
+                    }
+                    Some("control_response") => {
+                        let allowed = msg["response"]["response"]["behavior"] == "allow";
+                        let (id, ok) =
+                            if msg["response"]["request_id"] == "r1" { ("t1", "File created") } else { ("t2", "ran") };
+                        let content = if allowed { ok.to_string() } else { "The user denied this.".to_string() };
+                        send(
+                            &mut server_write,
+                            json!({"type": "user", "message": {"content": [
+                            {"type": "tool_result", "tool_use_id": id, "content": content, "is_error": !allowed}]}}),
+                        );
+                        send(
+                            &mut server_write,
+                            json!({"type": "assistant", "message": {"content": [{"type": "text", "text": if allowed { "Created note.txt." } else { "OK, I won't." }}]}}),
+                        );
+                        send(
+                            &mut server_write,
+                            json!({"type": "result", "subtype": "success", "is_error": false, "result": "", "duration_ms": 1500}),
+                        );
+                    }
+                    _ => {}
+                }
+            }
+        });
+        Ok(crate::claude_panel::Transport {
+            writer: Box::new(client_write),
+            reader: Box::new(std::io::BufReader::new(client_read)),
+            stderr: None,
+            child: None,
+        })
+    })
+}
+
+#[gpui::test]
+fn claude_panel_conversation_with_permissions(cx: &mut TestAppContext) {
+    let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    crate::claude_panel::TEST_LAUNCHER.with(|t| *t.borrow_mut() = Some(fake_claude(log.clone())));
+    let (ws, _editor, _dir, cx) = workspace_with_file("fn main() {}\n", cx);
+    let root = _dir.path().to_path_buf();
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_folder(root.clone(), window, cx)));
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(root.join("notes.txt"), window, cx)));
+    cx.run_until_parked();
+    let panel = ws.read_with(cx, |ws, _| ws.claude_for_test());
+
+    // Alt+Y shows the panel with the message box focused; Enter sends.
+    cx.simulate_keystrokes("alt-y");
+    assert!(ws.read_with(cx, |ws, _| ws.chat_visible_for_test()));
+    cx.run_until_parked();
+    let chat = cx.debug_bounds("chat-panel").expect("chat panel drawn");
+    let editors = cx.debug_bounds("editor-group-0").expect("editors drawn");
+    assert!(chat.left() >= editors.right(), "the chat is on the right of the editors");
+    cx.simulate_input("write a note");
+    cx.simulate_keystrokes("enter");
+    wait_until(cx, |cx| panel.read_with(cx, |p, _| p.transcript_for_test().iter().any(|l| l.starts_with("ask:"))));
+    assert_eq!(
+        panel.read_with(cx, |p, _| p.transcript_for_test()),
+        ["you: write a note", "claude: I'll write the note.", "tool: Write note.txt", "ask: Write None"]
+    );
+    let sent = log.lock().unwrap().clone();
+    let args: Vec<String> = ember_lsp::serde_json::from_value(sent[0]["args"].clone()).unwrap();
+    assert!(args.windows(2).any(|w| w == ["--permission-prompt-tool", "stdio"]), "{args:?}");
+    let message = sent[1]["message"]["content"][0]["text"].as_str().unwrap().to_string();
+    assert_eq!(message, "write a note\n\n(The user has `notes.txt` open in the editor.)");
+
+    // Allow: the tool runs and the turn ends.
+    cx.update(|_, cx| panel.update(cx, |p, cx| p.answer_for_test(3, true, cx)));
+    wait_until(cx, |cx| !panel.read_with(cx, |p, _| p.running_for_test()));
+    assert_eq!(
+        panel.read_with(cx, |p, _| p.transcript_for_test())[2..],
+        ["tool: Write note.txt -> File created", "ask: Write Some(Allowed)", "claude: Created note.txt.", "done"]
+    );
+    let reply = log.lock().unwrap().iter().find(|m| m["type"] == "control_response").cloned().unwrap();
+    assert_eq!(reply["response"]["response"]["behavior"], "allow");
+    assert_eq!(reply["response"]["response"]["updatedInput"]["content"], "hello\nworld");
+
+    // The same process takes the next message; Deny tells Claude no.
+    cx.update(|window, cx| panel.update(cx, |p, cx| p.focus_input(window, cx)));
+    cx.simulate_input("clean the build");
+    cx.simulate_keystrokes("enter");
+    wait_until(cx, |cx| panel.read_with(cx, |p, _| p.transcript_for_test().last().unwrap().starts_with("ask: Bash")));
+    let ix = panel.read_with(cx, |p, _| p.transcript_for_test().len() - 1);
+    cx.update(|_, cx| panel.update(cx, |p, cx| p.answer_for_test(ix, false, cx)));
+    wait_until(cx, |cx| !panel.read_with(cx, |p, _| p.running_for_test()));
+    let tail = panel.read_with(cx, |p, _| p.transcript_for_test());
+    assert!(tail.contains(&"tool: Bash: rm -rf build -> error: The user denied this.".to_string()), "{tail:?}");
+    assert!(tail.contains(&"claude: OK, I won't.".to_string()));
+    assert_eq!(
+        log.lock().unwrap().iter().filter(|m| m.get("args").is_some()).count(),
+        1,
+        "one process for the conversation"
+    );
+}
+
+/// The Claude panel with the real Claude Code (signed in): asks it to create a file, allows the
+/// write when asked, and checks the file. Needs EMBER_TEST_CLAUDE_DIR (an empty scratch folder);
+/// uses the user's Claude plan, so it never runs by default.
+#[gpui::test]
+#[ignore]
+fn real_claude_panel_session(cx: &mut TestAppContext) {
+    let dir = std::path::PathBuf::from(std::env::var("EMBER_TEST_CLAUDE_DIR").expect("set EMBER_TEST_CLAUDE_DIR"));
+    std::fs::remove_file(dir.join("from-ember.txt")).ok();
+    init(cx);
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_folder(dir.clone(), window, cx)));
+    cx.run_until_parked();
+    let panel = ws.read_with(cx, |ws, _| ws.claude_for_test());
+    cx.update(|window, cx| window.focus(&ws.focus_handle(cx)));
+    cx.simulate_keystrokes("alt-y");
+    cx.simulate_input("Create a file named from-ember.txt containing exactly: made in Ember. Then reply done.");
+    cx.simulate_keystrokes("enter");
+    let transcript = |cx: &mut VisualTestContext| panel.read_with(cx, |p, _| p.transcript_for_test());
+    wait_until_for(cx, 240, |cx| transcript(cx).iter().any(|l| l.starts_with("ask: Write") || l.starts_with("done")));
+    let ix = transcript(cx).iter().position(|l| l == "ask: Write None").expect("Claude asked before writing");
+    cx.update(|_, cx| panel.update(cx, |p, cx| p.answer_for_test(ix, true, cx)));
+    wait_until_for(cx, 240, |cx| !panel.read_with(cx, |p, _| p.running_for_test()));
+    eprintln!("transcript:\n{}", transcript(cx).join("\n"));
+    let written = std::fs::read_to_string(dir.join("from-ember.txt")).unwrap();
+    assert!(written.contains("made in Ember"), "{written:?}");
+    assert_eq!(transcript(cx).iter().filter(|l| l.starts_with("done")).count(), 1, "one end per turn");
+}
