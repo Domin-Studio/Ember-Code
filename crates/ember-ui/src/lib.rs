@@ -18,6 +18,7 @@ mod lsp;
 mod marketplace;
 mod outline;
 mod palette;
+mod perf;
 mod plugins;
 mod problem_matchers;
 mod problems;
@@ -79,6 +80,7 @@ pub(crate) fn load_settings(workspace_root: Option<&Path>) -> (Settings, Vec<Set
 
 /// Starts the application. `paths` are folders or files from the command line.
 pub fn run(paths: Vec<PathBuf>) {
+    perf::init(std::time::Instant::now());
     // May restart into the previous version if a fresh update keeps failing.
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let update_startup = updates::early_startup(&args);
