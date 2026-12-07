@@ -130,7 +130,24 @@ where
                             break;
                         }
                     },
-                    _ => return Err(err),
+                    _ => {
+                        // Ember Code patch: parse what was already read before giving up.
+                        // When the terminal lock was busy, the bytes wait in `buf` while we
+                        // read again; once the child has exited that read fails (EIO on
+                        // Linux) and the program's last output used to be dropped.
+                        if unprocessed > 0 {
+                            let terminal = match &mut terminal {
+                                Some(terminal) => terminal,
+                                None => terminal.insert(self.terminal.lock_unfair()),
+                            };
+                            if let Some(writer) = &mut writer {
+                                writer.write_all(&buf[..unprocessed]).unwrap();
+                            }
+                            state.parser.advance(&mut **terminal, &buf[..unprocessed]);
+                            self.event_proxy.send_event(Event::Wakeup);
+                        }
+                        return Err(err);
+                    },
                 },
             }
 
