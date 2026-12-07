@@ -2278,3 +2278,131 @@ fn plugin_programs_run_scripts_through_cmd() {
     assert!(crate::workspace::program_profile("Py", ".venv/bin/python", &[], None).is_none(), "no folder open");
     assert_eq!((p.program.as_str(), p.args.as_slice()), (&*exe.to_string_lossy(), &["x".to_string()][..]));
 }
+
+#[gpui::test]
+fn split_editor_shows_one_document_in_two_groups(cx: &mut TestAppContext) {
+    let (ws, left, _dir, cx) = workspace_with_file("alpha\nbeta\n", cx);
+    let path = left.read_with(cx, |e, _| e.path().unwrap().to_path_buf());
+    cx.simulate_keystrokes("ctrl-\\");
+    cx.run_until_parked();
+    let (groups, focused) = ws.read_with(cx, |ws, cx| ws.groups_for_test(cx));
+    assert_eq!(groups, vec![vec![Some(path.clone())], vec![Some(path.clone())]]);
+    assert_eq!(focused, 1, "the new group has focus");
+    let right = ws.read_with(cx, |ws, _| ws.active_editor_for_test().unwrap());
+    assert_ne!(left, right, "each group has its own view");
+
+    // Typing on the right shows on the left at once; the left cursor stays put.
+    cx.simulate_keystrokes("ctrl-end");
+    cx.simulate_input("gamma");
+    assert_eq!(text(&left, cx), "alpha\nbeta\ngamma");
+    assert_eq!(selection(&left, cx), 0..0);
+    assert_eq!(ws.read_with(cx, |ws, cx| ws.dirty_count(cx)), 1, "one document, counted once");
+
+    // Undo from the left view undoes the edit made on the right.
+    cx.simulate_keystrokes("ctrl-k ctrl-left");
+    assert_eq!(ws.read_with(cx, |ws, cx| ws.groups_for_test(cx)).1, 0);
+    cx.simulate_keystrokes("ctrl-z");
+    assert_eq!(text(&left, cx), "alpha\nbeta\n");
+    assert_eq!(text(&right, cx), "alpha\nbeta\n");
+    cx.simulate_keystrokes("ctrl-y");
+    assert_eq!(text(&right, cx), "alpha\nbeta\ngamma");
+
+    // Saving either view saves the document; both become clean.
+    cx.simulate_keystrokes("ctrl-s");
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&path).unwrap().replace("\r\n", "\n"), "alpha\nbeta\ngamma");
+    assert!(!left.read_with(cx, |e, _| e.state.is_dirty()));
+    assert!(!right.read_with(cx, |e, _| e.state.is_dirty()));
+
+    // An unsaved change shown elsewhere closes without asking; the empty group goes away.
+    cx.simulate_keystrokes("ctrl-k ctrl-right");
+    cx.simulate_input("!");
+    cx.simulate_keystrokes("ctrl-w");
+    assert!(!cx.has_pending_prompt(), "the left group still shows the change");
+    cx.run_until_parked();
+    let (groups, focused) = ws.read_with(cx, |ws, cx| ws.groups_for_test(cx));
+    assert_eq!(groups, vec![vec![Some(path.clone())]]);
+    assert_eq!(focused, 0);
+    assert!(text(&left, cx).contains('!') && left.read_with(cx, |e, _| e.state.is_dirty()));
+    // The last view of a dirty document still asks.
+    cx.simulate_keystrokes("ctrl-w");
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Cancel");
+}
+
+#[gpui::test]
+fn moving_editors_between_groups(cx: &mut TestAppContext) {
+    let (ws, first, dir, cx) = workspace_with_file("one\n", cx);
+    let a = first.read_with(cx, |e, _| e.path().unwrap().to_path_buf());
+    let b = dir.path().join("other.txt");
+    std::fs::write(&b, "two\n").unwrap();
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(b.clone(), window, cx)));
+    cx.run_until_parked();
+
+    // Ctrl+Alt+Right: the active tab moves into a new group on the right.
+    cx.simulate_keystrokes("ctrl-alt-right");
+    let (groups, focused) = ws.read_with(cx, |ws, cx| ws.groups_for_test(cx));
+    assert_eq!(groups, vec![vec![Some(a.clone())], vec![Some(b.clone())]]);
+    assert_eq!(focused, 1);
+    // Alone at the right edge: nothing to do.
+    cx.simulate_keystrokes("ctrl-alt-right");
+    assert_eq!(ws.read_with(cx, |ws, cx| ws.groups_for_test(cx)).0.len(), 2);
+
+    // Opening a file shown in the other group adds a view of the same document here.
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(a.clone(), window, cx)));
+    cx.run_until_parked();
+    let right_a = ws.read_with(cx, |ws, _| ws.active_editor_for_test().unwrap());
+    assert_ne!(right_a, first);
+    assert!(right_a.read_with(cx, |r, cx| r.is_view_of(first.read(cx))));
+    let (groups, _) = ws.read_with(cx, |ws, cx| ws.groups_for_test(cx));
+    assert_eq!(groups[1], vec![Some(b.clone()), Some(a.clone())]);
+
+    // Moving it back left replaces the view already there; the left group keeps one tab.
+    cx.simulate_keystrokes("ctrl-alt-left");
+    let (groups, focused) = ws.read_with(cx, |ws, cx| ws.groups_for_test(cx));
+    assert_eq!(groups, vec![vec![Some(a.clone())], vec![Some(b.clone())]]);
+    assert_eq!(focused, 0);
+    // Moving the last tab out of a group removes the group.
+    cx.simulate_keystrokes("ctrl-k ctrl-right ctrl-alt-left");
+    let (groups, focused) = ws.read_with(cx, |ws, cx| ws.groups_for_test(cx));
+    assert_eq!(groups, vec![vec![Some(a), Some(b)]]);
+    assert_eq!(focused, 0);
+}
+
+#[gpui::test]
+fn split_views_follow_a_reload_from_disk_once(cx: &mut TestAppContext) {
+    let (ws, left, _dir, cx) = workspace_with_file("one\n", cx);
+    let path = left.read_with(cx, |e, _| e.path().unwrap().to_path_buf());
+    cx.simulate_keystrokes("ctrl-\\");
+    cx.run_until_parked();
+    let right = ws.read_with(cx, |ws, _| ws.active_editor_for_test().unwrap());
+    std::fs::write(&path, "one\ntwo\n").unwrap();
+    let changes = ember_project::watch::Changes { dirs: vec![], files: vec![path.clone()], git: false };
+    cx.update(|_, cx| ws.update(cx, |ws, cx| ws.on_disk_changes(changes, cx)));
+    cx.run_until_parked();
+    assert_eq!(text(&left, cx), "one\ntwo\n");
+    assert_eq!(text(&right, cx), "one\ntwo\n");
+    assert!(!right.read_with(cx, |e, _| e.state.is_dirty()));
+    // One undo step restores both.
+    cx.simulate_keystrokes("ctrl-z");
+    assert_eq!(text(&left, cx), "one\n");
+    assert_eq!(text(&right, cx), "one\n");
+}
+
+#[gpui::test]
+fn clicking_a_group_focuses_it(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, point, px};
+    let (ws, left, _dir, cx) = workspace_with_file("one\ntwo\n", cx);
+    cx.simulate_keystrokes("ctrl-\\");
+    cx.run_until_parked();
+    assert_eq!(ws.read_with(cx, |ws, cx| ws.groups_for_test(cx)).1, 1);
+    let bounds = cx.debug_bounds("editor-group-0").expect("left group drawn");
+    let right_bounds = cx.debug_bounds("editor-group-1").expect("right group drawn");
+    assert!(right_bounds.left() >= bounds.right() - px(1.), "groups sit side by side");
+    cx.simulate_click(point(bounds.center().x, bounds.top() + px(80.)), Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(ws.read_with(cx, |ws, cx| ws.groups_for_test(cx)).1, 0);
+    // Typing now goes to the left view.
+    cx.simulate_input("x");
+    assert!(text(&left, cx).contains('x'), "the left view has the keyboard");
+}

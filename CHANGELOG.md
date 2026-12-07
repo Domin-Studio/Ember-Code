@@ -4,6 +4,10 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 ### Added
+- Split editors: **View: Split Editor Right** (`Ctrl+\`) opens the active file in a new group beside
+  it. Views of one file share its text, undo history and saved state; each keeps its own cursor and
+  scroll position. Move tabs between groups with `Ctrl+Alt+Right/Left`, switch groups with
+  `Ctrl+K Ctrl+Right/Left` or a click. Opening a file that is shown in another group adds a view of it.
 - Programs plugins run in a terminal tab (Run Python File, Claude Code, …) keep the tab open after
   they end, with a footer saying so. Enter closes it. A plugin program given as a relative path
   (`.venv/bin/python`) is taken from the open folder.

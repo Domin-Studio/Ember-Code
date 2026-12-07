@@ -57,12 +57,24 @@ enum Server {
 }
 
 struct Doc {
-    editor: WeakEntity<Editor>,
+    /// The editors showing the document (several when split), oldest first.
+    views: Vec<WeakEntity<Editor>>,
     /// The servers this document is open in: the language's main server
     /// first, then additional ones (linters).
     links: Vec<Link>,
     language_id: String,
-    _sub: Subscription,
+    _subs: Vec<Subscription>,
+}
+
+impl Doc {
+    /// The view whose text is sent to servers (all views hold the same text).
+    fn editor(&self) -> Option<Entity<Editor>> {
+        self.views.iter().find_map(|v| v.upgrade())
+    }
+
+    fn views(&self) -> Vec<Entity<Editor>> {
+        self.views.iter().filter_map(|v| v.upgrade()).collect()
+    }
 }
 
 /// One server's view of a document.
@@ -242,7 +254,7 @@ impl LspStore {
         self.formatters = formatters;
         if added {
             // Open documents join the new servers.
-            let editors: Vec<Entity<Editor>> = self.docs.values().filter_map(|d| d.editor.upgrade()).collect();
+            let editors: Vec<Entity<Editor>> = self.docs.values().filter_map(|d| d.editor()).collect();
             for e in editors {
                 self.open_editor(&e, cx);
             }
@@ -332,12 +344,17 @@ impl LspStore {
         }
         let configs = self.configs_for(language);
         // Documents are tracked even without a server: plugins may answer for them.
-        if !self.docs.contains_key(&path) {
-            let sub = cx.subscribe(editor, |this, editor, ev: &EditorEvent, cx| this.on_editor_event(editor, ev, cx));
-            self.docs.insert(
-                path.clone(),
-                Doc { editor: editor.downgrade(), links: Vec::new(), language_id: language.to_string(), _sub: sub },
-            );
+        let doc = self.docs.entry(path.clone()).or_insert_with(|| Doc {
+            views: Vec::new(),
+            links: Vec::new(),
+            language_id: language.to_string(),
+            _subs: Vec::new(),
+        });
+        if !doc.views.iter().any(|v| v == &editor.downgrade()) {
+            // Every view's requests (hover, completion…) are answered in that view.
+            doc.views.push(editor.downgrade());
+            doc._subs
+                .push(cx.subscribe(editor, |this, editor, ev: &EditorEvent, cx| this.on_editor_event(editor, ev, cx)));
         }
         for config in configs {
             let Some(doc) = self.docs.get_mut(&path) else { return };
@@ -458,7 +475,8 @@ impl LspStore {
     fn did_open(&mut self, path: &Path, server: &str, cx: &mut Context<Self>) {
         let Some(doc) = self.docs.get_mut(path) else { return };
         let Some(Server::Ready(client)) = self.servers.get(server) else { return };
-        let Some(editor) = doc.editor.upgrade() else { return };
+        let Some(editor) = doc.editor() else { return };
+        let views = doc.views();
         let is_main = doc.links.first().is_some_and(|l| l.server == server);
         let language_id = doc.language_id.clone();
         let Some(link) = doc.links.iter_mut().find(|l| l.server == server) else { return };
@@ -478,14 +496,17 @@ impl LspStore {
                 t
             })
             .unwrap_or_default();
-        let (text, version, rope) = editor.update(cx, |e, _| {
-            // Completion and signature triggers come from the main server.
-            if is_main {
-                e.set_completion_triggers(triggers);
-                e.set_signature_triggers(signature_triggers);
+        // Completion and signature triggers come from the main server.
+        if is_main {
+            for view in &views {
+                view.update(cx, |e, _| {
+                    e.set_completion_triggers(triggers.clone());
+                    e.set_signature_triggers(signature_triggers.clone());
+                });
             }
-            (e.state.buffer.text(), e.state.buffer.version(), e.state.buffer.rope().clone())
-        });
+        }
+        let (text, version, rope) = editor
+            .read_with(cx, |e, _| (e.state.buffer.text(), e.state.buffer.version(), e.state.buffer.rope().clone()));
         link.lsp_version = 1;
         link.synced_version = Some(version);
         link.synced_text = Some(rope);
@@ -532,7 +553,7 @@ impl LspStore {
     /// Sends each server what changed since it last saw the buffer.
     fn sync(&mut self, path: &Path, cx: &mut App) {
         let Some(doc) = self.docs.get_mut(path) else { return };
-        let Some(editor) = doc.editor.upgrade() else { return };
+        let Some(editor) = doc.editor() else { return };
         let e = editor.read(cx);
         let version = e.state.buffer.version();
         let rope = e.state.buffer.rope().clone();
@@ -888,7 +909,7 @@ impl LspStore {
         let open: HashMap<PathBuf, ropey::Rope> = self
             .docs
             .iter()
-            .filter_map(|(p, d)| d.editor.upgrade().map(|e| (p.clone(), e.read(cx).state.buffer.rope().clone())))
+            .filter_map(|(p, d)| d.editor().map(|e| (p.clone(), e.read(cx).state.buffer.rope().clone())))
             .collect();
         cx.spawn(async move |this, cx| {
             let locations = match request.await {
@@ -1142,7 +1163,7 @@ impl LspStore {
 
     fn push_diagnostics(&self, path: &Path, cx: &mut App) {
         let Some(doc) = self.docs.get(path) else { return };
-        let Some(editor) = doc.editor.upgrade() else { return };
+        let views = doc.views();
         // Every server's problems, each converted with its own position encoding.
         let diags: Vec<(Encoding, lsp::Diagnostic)> = self
             .diagnostics
@@ -1157,23 +1178,26 @@ impl LspStore {
                     .collect()
             })
             .unwrap_or_default();
-        editor.update(cx, |e, cx| {
-            let rope = e.state.buffer.rope().clone();
-            let marks = diags
-                .into_iter()
-                .map(|(encoding, d)| DiagnosticMark {
-                    range: position_to_char(&rope, d.range.start, encoding)
-                        ..position_to_char(&rope, d.range.end, encoding),
-                    severity: match d.severity {
-                        Some(lsp::DiagnosticSeverity::ERROR) => Severity::Error,
-                        Some(lsp::DiagnosticSeverity::WARNING) => Severity::Warning,
-                        _ => Severity::Info,
-                    },
-                    message: diagnostic_message(&d),
-                })
-                .collect();
-            e.set_diagnostics(marks, cx);
-        });
+        for editor in views {
+            let diags = diags.clone();
+            editor.update(cx, |e, cx| {
+                let rope = e.state.buffer.rope().clone();
+                let marks = diags
+                    .into_iter()
+                    .map(|(encoding, d)| DiagnosticMark {
+                        range: position_to_char(&rope, d.range.start, encoding)
+                            ..position_to_char(&rope, d.range.end, encoding),
+                        severity: match d.severity {
+                            Some(lsp::DiagnosticSeverity::ERROR) => Severity::Error,
+                            Some(lsp::DiagnosticSeverity::WARNING) => Severity::Warning,
+                            _ => Severity::Info,
+                        },
+                        message: diagnostic_message(&d),
+                    })
+                    .collect();
+                e.set_diagnostics(marks, cx);
+            });
+        }
     }
 
     /// (errors, warnings) across all files.
