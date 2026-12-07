@@ -2448,6 +2448,55 @@ fn clicking_a_group_focuses_it(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn recording_a_shortcut_rebinds_the_command(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, px};
+    // An open file, so Go to File has something to offer.
+    let (ws, _editor, _dir, cx) = workspace_with_file("text\n", cx);
+    cx.simulate_keystrokes("ctrl-k ctrl-s");
+    cx.run_until_parked();
+    let page = ws.read_with(cx, |ws, _| ws.keybindings_page_for_test()).expect("Keyboard Shortcuts opened");
+
+    // Search narrows the list; clicking a row starts recording.
+    cx.simulate_input("go to file");
+    cx.run_until_parked();
+    let row = cx.debug_bounds("keys-workspace::QuickOpen").expect("Go to File is listed");
+    cx.simulate_click(row.center() - gpui::point(px(200.), px(0.)), Modifiers::none());
+    assert_eq!(page.read_with(cx, |p, _| p.recording_for_test()), Some(("workspace::QuickOpen".into(), vec![])));
+
+    // Keys go to the recorder, not to their commands; Escape cancels.
+    cx.simulate_keystrokes("ctrl-p");
+    assert!(ws.read_with(cx, |ws, _| ws.palette_for_test()).is_none(), "Ctrl+P did not open Go to File");
+    assert_eq!(page.read_with(cx, |p, _| p.recording_for_test()).unwrap().1, ["ctrl-p"]);
+    cx.simulate_keystrokes("escape");
+    assert!(page.read_with(cx, |p, _| p.recording_for_test()).is_none());
+
+    // A two-step shortcut, saved with Enter.
+    cx.simulate_click(row.center() - gpui::point(px(200.), px(0.)), Modifiers::none());
+    cx.simulate_keystrokes("ctrl-k ctrl-y enter");
+    cx.run_until_parked();
+    assert!(page.read_with(cx, |p, _| p.recording_for_test()).is_none());
+    let keys = cx.update(|_, cx| crate::keymap::keys_for(&crate::actions::QuickOpen, cx));
+    assert_eq!(keys.as_deref(), Some("ctrl-k ctrl-y"));
+
+    // The old keys do nothing now; the new ones open Go to File.
+    cx.update(|window, cx| window.focus(&ws.focus_handle(cx)));
+    cx.simulate_keystrokes("ctrl-p");
+    assert!(ws.read_with(cx, |ws, _| ws.palette_for_test()).is_none(), "Ctrl+P is free now");
+    cx.simulate_keystrokes("ctrl-k ctrl-y");
+    assert!(ws.read_with(cx, |ws, _| ws.palette_for_test()).is_some(), "the new shortcut works");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+
+    // Reset restores the default.
+    cx.update(|_, cx| page.update(cx, |p, cx| p.set("workspace::QuickOpen", Vec::new(), cx)));
+    let keys = cx.update(|_, cx| crate::keymap::keys_for(&crate::actions::QuickOpen, cx));
+    assert_eq!(keys.as_deref(), Some("ctrl-p"));
+    cx.update(|window, cx| window.focus(&ws.focus_handle(cx)));
+    cx.simulate_keystrokes("ctrl-p");
+    assert!(ws.read_with(cx, |ws, _| ws.palette_for_test()).is_some(), "Ctrl+P works again");
+}
+
+#[gpui::test]
 fn explorer_rows_span_the_full_width(cx: &mut TestAppContext) {
     let (_ws, _explorer, _dir, cx) = workspace_with_explorer(cx);
     cx.run_until_parked();
