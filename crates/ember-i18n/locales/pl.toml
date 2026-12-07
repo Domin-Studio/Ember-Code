@@ -325,6 +325,8 @@
 "settings.editor.minimap.desc" = "Pokazuj podgląd kodu obok paska przewijania."
 "settings.editor.format_on_save" = "Formatuj przy zapisie"
 "settings.editor.format_on_save.desc" = "Formatuj plik przed zapisem formaterem z wtyczki (np. Prettier) lub serwerem języka."
+"settings.editor.inline_diagnostics" = "Problemy w wierszu"
+"settings.editor.inline_diagnostics.desc" = "Pokazuje najpoważniejszy błąd lub ostrzeżenie na końcu wiersza i podświetla wiersz."
 "settings.workbench.theme" = "Motyw kolorów"
 "settings.workbench.theme.desc" = "Kolory interfejsu i edytora."
 "settings.workbench.language" = "Język interfejsu"

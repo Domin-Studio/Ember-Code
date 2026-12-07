@@ -11,6 +11,10 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
   `.editorconfig` files set indentation (`indent_style`, `indent_size`, `tab_width`) and save rules
   (`trim_trailing_whitespace`, `insert_final_newline`) for the files they cover, over the user's
   settings. Supports `root = true`, nested files and globs with `*`, `**`, `?`, `[…]` and `{a,b}`.
+- Inline problems, as in the Error Lens extension. Each line with an error, warning or hint shows the most
+  severe message after its end, in the problem's colour, with a light tint across the line. "(+2)" means
+  more problems on that line. Inline blame steps aside on those lines. Turn it off with
+  `editor.inline_diagnostics` (**Settings → Editor → Inline problems**).
 - Keyboard shortcuts can be changed. **Preferences: Keyboard Shortcuts** (`Ctrl+K Ctrl+S`) lists every
   command with its shortcut and records new ones (single keys or two-step chords) without running
   them. **Remove** clears a shortcut and **Reset** restores the default. Shortcuts shared by several
