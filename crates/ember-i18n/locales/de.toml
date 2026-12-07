@@ -250,9 +250,12 @@
 "search.replaced" = "{matches} Treffer in {files} Datei(en) ersetzt."
 
 "cmd.git_open_changes" = "Git: Änderungen öffnen"
+"cmd.git_file_history" = "Git: Dateiverlauf anzeigen"
 "cmd.git_stash" = "Git: Stash (inkl. nicht verfolgter Dateien)"
 "cmd.git_stash_pop" = "Git: Neuesten Stash anwenden"
 "git.diff_title" = "{name} (Änderungen)"
+"git.diff_commit" = "{name} ({commit})"
+"git.no_history" = "Diese Datei hat noch keine Commits."
 "git.blame_uncommitted" = "Du • Nicht committete Änderungen"
 "git.no_file" = "Öffne zuerst eine Datei."
 "git.stash" = "Stash wird erstellt"
@@ -371,6 +374,7 @@
 "cmd.run_task" = "Aufgaben: Aufgabe ausführen…"
 "cmd.rerun_task" = "Aufgaben: Letzte Aufgabe erneut ausführen"
 "palette.tasks" = "Auszuführende Aufgabe wählen"
+"palette.file_history" = "Commit auswählen, um seine Änderungen zu sehen"
 "tasks.none" = "Keine Aufgaben gefunden. Eigene in .ember/tasks.toml hinzufügen."
 
 

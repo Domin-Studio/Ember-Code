@@ -164,6 +164,8 @@ pub struct Workspace {
     exec_location: Option<(PathBuf, usize)>,
     /// Tasks offered by the last "Run Task", and the last one run.
     task_choices: Vec<crate::tasks::Task>,
+    /// The file and commits listed by Git: View File History.
+    history_choices: Option<(PathBuf, Arc<Vec<ember_git::FileCommit>>)>,
     last_task: Option<crate::tasks::Task>,
     /// The Settings page tab, and whether it is the one shown.
     settings_page: Option<(Entity<SettingsPage>, Subscription)>,
@@ -392,6 +394,7 @@ impl Workspace {
             keybindings_page: None,
             active_page: None,
             task_choices: Vec::new(),
+            history_choices: None,
             last_task: None,
             theme_before_preview: None,
             files: None,
@@ -820,6 +823,65 @@ impl Workspace {
             Some(path) => self.open_diff(path, window, cx),
             None => self.notify(t("git.no_file"), false, cx),
         }
+    }
+
+    /// Lists the commits that changed the active file.
+    fn on_git_file_history(&mut self, _: &GitFileHistory, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(repo) = self.git.read(cx).repo.clone() else {
+            self.notify(t("git.not_repo"), false, cx);
+            return;
+        };
+        let path = self.active_editor().and_then(|e| {
+            let e = e.read(cx);
+            e.path().or(e.diff_of()).map(Path::to_path_buf)
+        });
+        let Some(path) = path else {
+            self.notify(t("git.no_file"), false, cx);
+            return;
+        };
+        let p = path.clone();
+        let history = cx.background_spawn(async move { repo.file_history(&p, 1000) });
+        cx.spawn_in(window, async move |this, cx| {
+            let history = history.await;
+            this.update_in(cx, |this, window, cx| match history {
+                Ok(commits) if commits.is_empty() => this.notify(t("git.no_history"), false, cx),
+                Ok(commits) => {
+                    let items = commits
+                        .iter()
+                        .map(|c| (c.subject.clone(), format!("{} · {} · {}", c.short, c.author, c.date)))
+                        .collect();
+                    this.history_choices = Some((path, Arc::new(commits)));
+                    let palette = cx.new(|cx| Palette::file_history(items, cx));
+                    this.attach_palette(palette, window, cx);
+                }
+                Err(e) => this.notify(e.to_string(), true, cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Opens what commit `ix` of the listed file history changed in the file.
+    fn open_commit_diff(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(repo), Some((path, history))) = (self.git.read(cx).repo.clone(), self.history_choices.clone()) else {
+            return;
+        };
+        let Some(commit) = history.get(ix).cloned() else { return };
+        let rows = cx.background_spawn(async move {
+            let (before, after) = repo.file_change(&history, ix).unwrap_or_default();
+            ember_git::diff_rows(&before, &after)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let rows = rows.await;
+            this.update_in(cx, |this, window, cx| {
+                let name = commit.path.rsplit('/').next().unwrap_or(&commit.path).to_string();
+                let title = tf("git.diff_commit", &[("name", &name), ("commit", &commit.short)]);
+                let editor = cx.new(|cx| Editor::new_diff(path, title, rows, cx));
+                this.insert_editor(editor, window, cx);
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn on_git_stash(&mut self, _: &GitStash, _: &mut Window, cx: &mut Context<Self>) {
@@ -2263,7 +2325,8 @@ impl Workspace {
             | PaletteMode::Rename
             | PaletteMode::Tasks
             | PaletteMode::InstallUrl
-            | PaletteMode::DebugConfigs => return,
+            | PaletteMode::DebugConfigs
+            | PaletteMode::FileHistory => return,
         };
         self.attach_palette(palette, window, cx);
     }
@@ -2318,6 +2381,8 @@ impl Workspace {
                 this.close_palette(window, cx);
                 if mode == PaletteMode::DebugConfigs {
                     this.start_debug_config(ix, window, cx);
+                } else if mode == PaletteMode::FileHistory {
+                    this.open_commit_diff(ix, window, cx);
                 } else if tasks {
                     if let Some(task) = this.task_choices.get(ix).cloned() {
                         this.run_task(task, window, cx);
@@ -3715,6 +3780,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_git_push))
             .on_action(cx.listener(Self::on_git_fetch))
             .on_action(cx.listener(Self::on_git_open_changes))
+            .on_action(cx.listener(Self::on_git_file_history))
             .on_action(cx.listener(Self::on_git_stash))
             .on_action(cx.listener(Self::on_git_stash_pop))
             .on_action(cx.listener(Self::on_git_refresh))

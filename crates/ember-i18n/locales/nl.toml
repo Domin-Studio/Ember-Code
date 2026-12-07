@@ -250,9 +250,12 @@
 "search.replaced" = "{matches} overeenkomst(en) vervangen in {files} bestand(en)."
 
 "cmd.git_open_changes" = "Git: Wijzigingen openen"
+"cmd.git_file_history" = "Git: Bestandsgeschiedenis bekijken"
 "cmd.git_stash" = "Git: Stash (inclusief niet-gevolgde bestanden)"
 "cmd.git_stash_pop" = "Git: Laatste stash toepassen"
 "git.diff_title" = "{name} (wijzigingen)"
+"git.diff_commit" = "{name} ({commit})"
+"git.no_history" = "Dit bestand heeft nog geen commits."
 "git.blame_uncommitted" = "Jij • Niet-gecommitte wijzigingen"
 "git.no_file" = "Open eerst een bestand."
 "git.stash" = "Stash maken"
@@ -371,6 +374,7 @@
 "cmd.run_task" = "Taken: Taak uitvoeren…"
 "cmd.rerun_task" = "Taken: Laatste taak opnieuw uitvoeren"
 "palette.tasks" = "Kies een taak om uit te voeren"
+"palette.file_history" = "Selecteer een commit om te zien wat die veranderde"
 "tasks.none" = "Geen taken gevonden. Voeg je eigen toe in .ember/tasks.toml."
 
 

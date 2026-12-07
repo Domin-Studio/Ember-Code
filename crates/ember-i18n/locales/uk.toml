@@ -250,9 +250,12 @@
 "search.replaced" = "Замінено {matches} збігів у {files} файлах."
 
 "cmd.git_open_changes" = "Git: Відкрити зміни"
+"cmd.git_file_history" = "Git: Показати історію файлу"
 "cmd.git_stash" = "Git: Сховати зміни (з невідстежуваними)"
 "cmd.git_stash_pop" = "Git: Застосувати останній stash"
 "git.diff_title" = "{name} (зміни)"
+"git.diff_commit" = "{name} ({commit})"
+"git.no_history" = "Цей файл ще не має комітів."
 "git.blame_uncommitted" = "Ви • Незакомічені зміни"
 "git.no_file" = "Спочатку відкрийте файл."
 "git.stash" = "Приховування змін"
@@ -371,6 +374,7 @@
 "cmd.run_task" = "Завдання: Запустити завдання…"
 "cmd.rerun_task" = "Завдання: Повторити останнє завдання"
 "palette.tasks" = "Виберіть завдання для запуску"
+"palette.file_history" = "Виберіть коміт, щоб побачити його зміни"
 "tasks.none" = "Завдань не знайдено. Додайте власні в .ember/tasks.toml."
 
 

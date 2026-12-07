@@ -4,6 +4,8 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 ### Added
+- **Git: View File History** lists the commits that changed the current file, newest first, with their short
+  hash, author and date. Renames are followed. Picking a commit opens what it changed in the file as a read-only diff.
 - **Mouse reporting in the terminal**: programs that ask for the mouse (vim, htop, less, tmux, Midnight Commander…)
   get clicks, drags, motion and the wheel, in the classic, UTF-8 and SGR encodings xterm uses. Hold Shift to
   select text instead.

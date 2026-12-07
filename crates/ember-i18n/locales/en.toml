@@ -251,9 +251,12 @@
 "search.replaced" = "Replaced {matches} match(es) in {files} file(s)."
 
 "cmd.git_open_changes" = "Git: Open Changes"
+"cmd.git_file_history" = "Git: View File History"
 "cmd.git_stash" = "Git: Stash (Include Untracked)"
 "cmd.git_stash_pop" = "Git: Pop Latest Stash"
 "git.diff_title" = "{name} (changes)"
+"git.diff_commit" = "{name} ({commit})"
+"git.no_history" = "This file has no commits yet."
 "git.blame_uncommitted" = "You • Uncommitted changes"
 "git.no_file" = "Open a file first."
 "git.stash" = "Stashing"
@@ -372,6 +375,7 @@
 "cmd.run_task" = "Tasks: Run Task…"
 "cmd.rerun_task" = "Tasks: Rerun Last Task"
 "palette.tasks" = "Select a task to run"
+"palette.file_history" = "Select a commit to see what it changed"
 "tasks.none" = "No tasks found. Add your own in .ember/tasks.toml."
 
 
