@@ -80,18 +80,50 @@ struct EditorGroup {
     active: usize,
     /// Horizontal scroll of the tab bar (keeps the active tab in view).
     tab_scroll: gpui::ScrollHandle,
-    /// Share of the editor area's width, relative to the other groups.
+    /// Share of the editor area's width, relative to the other columns
+    /// (the same for every group in a column).
     weight: f32,
+    /// Which column the group is in. Groups in one column are stacked top to
+    /// bottom and sit next to each other in `Workspace::groups`.
+    column: usize,
+    /// Share of its column's height, relative to the column's other groups.
+    height: f32,
 }
 
 impl Default for EditorGroup {
     fn default() -> Self {
-        Self { editors: Vec::new(), active: 0, tab_scroll: gpui::ScrollHandle::new(), weight: 1.0 }
+        Self {
+            editors: Vec::new(),
+            active: 0,
+            tab_scroll: gpui::ScrollHandle::new(),
+            weight: 1.0,
+            column: 0,
+            height: 1.0,
+        }
     }
 }
 
 /// Narrowest an editor group can be dragged to.
 const MIN_GROUP_WIDTH: f32 = 120.;
+/// Shortest an editor group can be dragged to.
+const MIN_GROUP_HEIGHT: f32 = 80.;
+
+/// Moves the boundary between `sizes[k - 1]` and `sizes[k]` to `pos` pixels
+/// along an axis `total_px` long, changing only those two and keeping each at
+/// least `min` pixels.
+fn drag_boundary(sizes: &mut [f32], k: usize, pos: f32, total_px: f32, min: f32) {
+    if k == 0 || k >= sizes.len() || total_px <= 0. {
+        return;
+    }
+    let total: f32 = sizes.iter().sum();
+    let px_per = total_px / total;
+    let start = sizes[..k - 1].iter().sum::<f32>() * px_per;
+    let end = start + (sizes[k - 1] + sizes[k]) * px_per;
+    let min = min.min((end - start) / 2.);
+    let pos = pos.clamp(start + min, end - min);
+    sizes[k - 1] = (pos - start) / px_per;
+    sizes[k] = (end - pos) / px_per;
+}
 
 pub struct Workspace {
     root: Option<Arc<Root>>,
@@ -153,6 +185,8 @@ pub struct Workspace {
     resizing_terminal: bool,
     /// The divider being dragged: the group to its right.
     resizing_group: Option<usize>,
+    /// The group whose top edge (inside its column) is being dragged.
+    resizing_row: Option<usize>,
     /// Where the editor groups were last drawn (for dragging dividers).
     groups_bounds: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
     /// Watches the open folder; dropping it stops watching.
@@ -373,6 +407,7 @@ impl Workspace {
             terminal_height: 260.,
             resizing_terminal: false,
             resizing_group: None,
+            resizing_row: None,
             groups_bounds: Default::default(),
             focus_handle: cx.focus_handle(),
             _subscriptions: vec![
@@ -1452,20 +1487,72 @@ impl Workspace {
             .find_map(|(g, group)| group.editors.iter().position(|e| e == editor).map(|i| (g, i)))
     }
 
-    /// Moves the divider left of group `g` to `x` (pixels from the left of
-    /// the editor area, `width` wide), between its two neighbours only.
+    /// Index ranges of `groups` that share a column, left to right.
+    fn columns(&self) -> Vec<std::ops::Range<usize>> {
+        let mut cols: Vec<std::ops::Range<usize>> = Vec::new();
+        for (i, grp) in self.groups.iter().enumerate() {
+            match cols.last_mut() {
+                Some(r) if self.groups[r.start].column == grp.column => r.end = i + 1,
+                _ => cols.push(i..i + 1),
+            }
+        }
+        cols
+    }
+
+    /// The groups in the same column as group `g`.
+    fn column_of(&self, g: usize) -> std::ops::Range<usize> {
+        self.columns().into_iter().find(|r| r.contains(&g)).unwrap_or(g..g + 1)
+    }
+
+    /// The width share of group `g`'s column as a flex-grow factor. The
+    /// factors of all columns sum to the column count, so the columns always
+    /// fill the row (factors summing below one would leave space empty).
+    fn column_share(&self, g: usize) -> f32 {
+        let cols = self.columns();
+        let total: f32 = cols.iter().map(|r| self.groups[r.start].weight).sum();
+        self.groups[g].weight / total.max(f32::EPSILON) * cols.len() as f32
+    }
+
+    /// The height share of group `g` within its column, as a flex-grow
+    /// factor (summing to the number of groups in the column).
+    fn row_share(&self, g: usize) -> f32 {
+        let col = self.column_of(g);
+        let total: f32 = self.groups[col.clone()].iter().map(|grp| grp.height).sum();
+        self.groups[g].height / total.max(f32::EPSILON) * col.len() as f32
+    }
+
+    /// A column id no group uses yet.
+    fn new_column_id(&self) -> usize {
+        self.groups.iter().map(|grp| grp.column).max().map_or(0, |m| m + 1)
+    }
+
+    /// Moves the divider left of the column that starts with group `g` to `x`
+    /// (pixels from the left of the editor area, `width` wide), between its
+    /// two neighbouring columns only.
     fn drag_group_divider(&mut self, g: usize, x: f32, width: f32) {
-        if g == 0 || g >= self.groups.len() || width <= 0. {
+        let cols = self.columns();
+        let Some(k) = cols.iter().position(|r| r.start == g) else { return };
+        let mut sizes: Vec<f32> = cols.iter().map(|r| self.groups[r.start].weight).collect();
+        drag_boundary(&mut sizes, k, x, width, MIN_GROUP_WIDTH);
+        for (r, w) in cols.into_iter().zip(sizes) {
+            for grp in &mut self.groups[r] {
+                grp.weight = w;
+            }
+        }
+    }
+
+    /// Moves the divider above group `g` to `y` (pixels from the top of the
+    /// editor area, `height` tall), between it and the group above only.
+    fn drag_row_divider(&mut self, g: usize, y: f32, height: f32) {
+        let col = self.column_of(g);
+        if g == col.start {
             return;
         }
-        let total: f32 = self.groups.iter().map(|grp| grp.weight).sum();
-        let px_per_weight = width / total;
-        let start: f32 = self.groups[..g - 1].iter().map(|grp| grp.weight).sum::<f32>() * px_per_weight;
-        let end = start + (self.groups[g - 1].weight + self.groups[g].weight) * px_per_weight;
-        let min = MIN_GROUP_WIDTH.min((end - start) / 2.);
-        let x = x.clamp(start + min, end - min);
-        self.groups[g - 1].weight = (x - start) / px_per_weight;
-        self.groups[g].weight = (end - x) / px_per_weight;
+        let mut sizes: Vec<f32> = self.groups[col.clone()].iter().map(|grp| grp.height).collect();
+        drag_boundary(&mut sizes, g - col.start, y, height, MIN_GROUP_HEIGHT);
+        for (grp, h) in self.groups[col].iter_mut().zip(sizes) {
+            grp.height = h;
+        }
     }
 
     /// Makes group `g` the focused one, focusing its active editor.
@@ -1514,10 +1601,27 @@ impl Workspace {
     fn on_split_editor_right(&mut self, _: &SplitEditorRight, window: &mut Window, cx: &mut Context<Self>) {
         let Some(editor) = self.active_editor().cloned() else { return };
         let view = editor.update(cx, |e, cx| e.new_view(cx));
-        // The new group takes half of this one's space; the others keep theirs.
+        // A new column right of this one takes half of its width; the others keep theirs.
+        let col = self.column_of(self.group);
         let half = self.cur().weight / 2.;
-        self.cur_mut().weight = half;
-        self.groups.insert(self.group + 1, EditorGroup { weight: half, ..Default::default() });
+        for grp in &mut self.groups[col.clone()] {
+            grp.weight = half;
+        }
+        let column = self.new_column_id();
+        self.groups.insert(col.end, EditorGroup { weight: half, column, ..Default::default() });
+        self.group = col.end;
+        self.insert_editor(view, window, cx);
+    }
+
+    /// Opens the active editor again in a new group below it.
+    fn on_split_editor_down(&mut self, _: &SplitEditorDown, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.active_editor().cloned() else { return };
+        let view = editor.update(cx, |e, cx| e.new_view(cx));
+        // The new group takes half of this one's height, in the same column.
+        let half = self.cur().height / 2.;
+        self.cur_mut().height = half;
+        let (weight, column) = (self.cur().weight, self.cur().column);
+        self.groups.insert(self.group + 1, EditorGroup { weight, column, height: half, ..Default::default() });
         self.group += 1;
         self.insert_editor(view, window, cx);
     }
@@ -1538,10 +1642,11 @@ impl Workspace {
     fn on_move_editor_to_next_group(&mut self, _: &MoveEditorToNextGroup, window: &mut Window, cx: &mut Context<Self>) {
         let Some(editor) = self.active_editor().cloned() else { return };
         if self.group + 1 == self.groups.len() {
-            if self.cur().editors.len() == 1 {
+            if self.cur().editors.len() == 1 && self.column_of(self.group).len() == 1 {
                 return; // already alone at the right edge
             }
-            self.groups.push(EditorGroup::default());
+            let column = self.new_column_id();
+            self.groups.push(EditorGroup { column, ..Default::default() });
         }
         self.move_editor(&editor, self.group + 1, window, cx);
     }
@@ -1554,10 +1659,11 @@ impl Workspace {
     ) {
         let Some(editor) = self.active_editor().cloned() else { return };
         if self.group == 0 {
-            if self.cur().editors.len() == 1 {
-                return;
+            if self.cur().editors.len() == 1 && self.column_of(0).len() == 1 {
+                return; // already alone at the left edge
             }
-            self.groups.insert(0, EditorGroup::default());
+            let column = self.new_column_id();
+            self.groups.insert(0, EditorGroup { column, ..Default::default() });
             self.group += 1;
         }
         self.move_editor(&editor, self.group - 1, window, cx);
@@ -2907,9 +3013,61 @@ impl Workspace {
             }))
     }
 
+    /// A column of editor groups stacked top to bottom; `first` is the index
+    /// of its top group.
+    fn editor_column(&self, first: usize, groups: Vec<AnyElement>, cx: &Context<Self>) -> AnyElement {
+        let ui = cx.theme().ui.clone();
+        let g = first;
+        div()
+            .id(("editor-column", g))
+            .debug_selector(move || format!("editor-column-{g}"))
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .h_full()
+            .relative()
+            .flex_basis(gpui::relative(0.))
+            .flex_grow()
+            .map(|mut d| {
+                d.style().flex_grow = Some(self.column_share(g));
+                d
+            })
+            .when(g > 0, |d| {
+                d.border_l_1().border_color(c(ui.border)).child(
+                    // Drag to resize the columns on both sides; double-click to even them out.
+                    div()
+                        .id(("group-divider", g))
+                        .debug_selector(move || format!("group-divider-{g}"))
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left(px(-3.))
+                        .w(px(6.))
+                        .cursor(gpui::CursorStyle::ResizeLeftRight)
+                        .hover(|s| s.bg(c(ui.accent.with_alpha(0x66))))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                if ev.click_count >= 2 {
+                                    for grp in &mut this.groups {
+                                        grp.weight = 1.0;
+                                    }
+                                } else {
+                                    this.resizing_group = Some(g);
+                                }
+                                cx.notify();
+                            }),
+                        ),
+                )
+            })
+            .children(groups)
+            .into_any_element()
+    }
+
     /// One editor group: its tabs, then the page (Settings, Extensions) or
     /// the active editor with its breadcrumbs.
-    fn editor_group(&self, g: usize, page: Option<AnyElement>, cx: &Context<Self>) -> AnyElement {
+    fn editor_group(&self, g: usize, top: bool, page: Option<AnyElement>, cx: &Context<Self>) -> AnyElement {
         let ui = cx.theme().ui.clone();
         let group = &self.groups[g];
         let focused = g == self.group;
@@ -2940,39 +3098,39 @@ impl Workspace {
             .debug_selector(move || format!("editor-group-{g}"))
             .flex()
             .flex_col()
-            .flex_1()
-            .min_w_0()
-            .h_full()
+            .w_full()
+            .min_h_0()
             .relative()
             .flex_basis(gpui::relative(0.))
             .flex_grow()
             .map(|mut d| {
-                d.style().flex_grow = Some(group.weight);
+                d.style().flex_grow = Some(self.row_share(g));
                 d
             })
-            .when(g > 0, |d| {
-                d.border_l_1().border_color(c(ui.border)).child(
-                    // Drag to resize the groups on both sides; double-click to even them out.
+            .when(!top, |d| {
+                d.border_t_1().border_color(c(ui.border)).child(
+                    // Drag to resize the groups above and below; double-click to even out the column.
                     div()
-                        .id(("group-divider", g))
-                        .debug_selector(move || format!("group-divider-{g}"))
+                        .id(("group-row-divider", g))
+                        .debug_selector(move || format!("group-row-divider-{g}"))
                         .absolute()
-                        .top_0()
-                        .bottom_0()
-                        .left(px(-3.))
-                        .w(px(6.))
-                        .cursor(gpui::CursorStyle::ResizeLeftRight)
+                        .left_0()
+                        .right_0()
+                        .top(px(-3.))
+                        .h(px(6.))
+                        .cursor(gpui::CursorStyle::ResizeUpDown)
                         .hover(|s| s.bg(c(ui.accent.with_alpha(0x66))))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
                                 cx.stop_propagation();
                                 if ev.click_count >= 2 {
-                                    for grp in &mut this.groups {
-                                        grp.weight = 1.0;
+                                    let col = this.column_of(g);
+                                    for grp in &mut this.groups[col] {
+                                        grp.height = 1.0;
                                     }
                                 } else {
-                                    this.resizing_group = Some(g);
+                                    this.resizing_row = Some(g);
                                 }
                                 cx.notify();
                             }),
@@ -3371,15 +3529,20 @@ impl Render for Workspace {
             || self.keybindings_page.is_some();
         let main: AnyElement = if has_tabs {
             let mut page = page;
-            let groups: Vec<AnyElement> = (0..self.groups.len())
-                .map(|g| self.editor_group(g, if g == 0 { page.take() } else { None }, cx))
-                .collect();
+            let mut columns: Vec<AnyElement> = Vec::new();
+            for r in self.columns() {
+                let groups: Vec<AnyElement> = r
+                    .clone()
+                    .map(|g| self.editor_group(g, g == r.start, if g == 0 { page.take() } else { None }, cx))
+                    .collect();
+                columns.push(self.editor_column(r.start, groups, cx));
+            }
             let bounds = self.groups_bounds.clone();
             div()
                 .relative()
                 .flex()
                 .size_full()
-                .children(groups)
+                .children(columns)
                 // Remembers where the groups are, for dragging the dividers.
                 .child(gpui::canvas(move |b, _, _| bounds.set(b), |_, _, _, _| {}).absolute().size_full())
                 .into_any_element()
@@ -3407,6 +3570,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_next_tab))
             .on_action(cx.listener(Self::on_prev_tab))
             .on_action(cx.listener(Self::on_split_editor_right))
+            .on_action(cx.listener(Self::on_split_editor_down))
             .on_action(cx.listener(Self::on_focus_next_group))
             .on_action(cx.listener(Self::on_focus_previous_group))
             .on_action(cx.listener(Self::on_move_editor_to_next_group))
@@ -3474,6 +3638,15 @@ impl Render for Workspace {
                     this.drag_group_divider(g, f32::from(ev.position.x - b.left()), f32::from(b.size.width));
                     cx.notify();
                 }
+                if let Some(g) = this.resizing_row {
+                    if !ev.dragging() {
+                        this.resizing_row = None;
+                        return;
+                    }
+                    let b = this.groups_bounds.get();
+                    this.drag_row_divider(g, f32::from(ev.position.y - b.top()), f32::from(b.size.height));
+                    cx.notify();
+                }
                 if this.resizing_chat {
                     if !ev.dragging() {
                         this.resizing_chat = false;
@@ -3501,6 +3674,7 @@ impl Render for Workspace {
                 cx.listener(|this, _, _, _| {
                     this.resizing_terminal = false;
                     this.resizing_group = None;
+                    this.resizing_row = None;
                     this.resizing_chat = false;
                 }),
             )

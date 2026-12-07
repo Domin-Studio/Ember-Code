@@ -14,6 +14,7 @@
 "cmd.next_editor" = "Görünüm: Sonraki Düzenleyici"
 "cmd.prev_editor" = "Görünüm: Önceki Düzenleyici"
 "cmd.split_editor" = "Görünüm: Düzenleyiciyi sağa böl"
+"cmd.split_editor_down" = "Görünüm: Düzenleyiciyi aşağı böl"
 "cmd.focus_next_group" = "Görünüm: Sonraki düzenleyici grubuna odaklan"
 "cmd.focus_prev_group" = "Görünüm: Önceki düzenleyici grubuna odaklan"
 "cmd.move_editor_next_group" = "Görünüm: Düzenleyiciyi sonraki gruba taşı"

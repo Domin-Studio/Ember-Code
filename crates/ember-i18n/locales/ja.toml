@@ -14,6 +14,7 @@
 "cmd.next_editor" = "表示: 次のエディター"
 "cmd.prev_editor" = "表示: 前のエディター"
 "cmd.split_editor" = "表示: エディターを右に分割"
+"cmd.split_editor_down" = "表示: エディターを下に分割"
 "cmd.focus_next_group" = "表示: 次のエディターグループにフォーカス"
 "cmd.focus_prev_group" = "表示: 前のエディターグループにフォーカス"
 "cmd.move_editor_next_group" = "表示: エディターを次のグループに移動"

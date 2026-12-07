@@ -14,6 +14,7 @@
 "cmd.next_editor" = "Beeld: Volgende editor"
 "cmd.prev_editor" = "Beeld: Vorige editor"
 "cmd.split_editor" = "Beeld: Editor rechts splitsen"
+"cmd.split_editor_down" = "Beeld: Editor omlaag splitsen"
 "cmd.focus_next_group" = "Beeld: Volgende editorgroep activeren"
 "cmd.focus_prev_group" = "Beeld: Vorige editorgroep activeren"
 "cmd.move_editor_next_group" = "Beeld: Editor naar volgende groep verplaatsen"

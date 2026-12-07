@@ -14,6 +14,7 @@
 "cmd.next_editor" = "视图：下一个编辑器"
 "cmd.prev_editor" = "视图：上一个编辑器"
 "cmd.split_editor" = "查看: 向右拆分编辑器"
+"cmd.split_editor_down" = "视图: 向下拆分编辑器"
 "cmd.focus_next_group" = "查看: 聚焦到下一个编辑器组"
 "cmd.focus_prev_group" = "查看: 聚焦到上一个编辑器组"
 "cmd.move_editor_next_group" = "查看: 将编辑器移动到下一个组"

@@ -14,6 +14,7 @@
 "cmd.next_editor" = "보기: 다음 편집기"
 "cmd.prev_editor" = "보기: 이전 편집기"
 "cmd.split_editor" = "보기: 편집기를 오른쪽으로 분할"
+"cmd.split_editor_down" = "보기: 편집기를 아래쪽으로 분할"
 "cmd.focus_next_group" = "보기: 다음 편집기 그룹에 포커스"
 "cmd.focus_prev_group" = "보기: 이전 편집기 그룹에 포커스"
 "cmd.move_editor_next_group" = "보기: 편집기를 다음 그룹으로 이동"
