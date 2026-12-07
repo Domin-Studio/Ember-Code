@@ -23,7 +23,7 @@ gpui::actions!(terminal, [SplitTerminal, FocusNextPane, FocusPreviousPane, FindI
 
 /// Keys the shell needs that are global shortcuts elsewhere: inside a
 /// terminal they go to the program (Ctrl+W deletes a word, Ctrl+B moves
-/// back…). Palette, Go to File, tab switching and Quit still work, and
+/// back, Ctrl+T swaps characters…). Palette, Go to File, tab switching and Quit still work, and
 /// Ctrl+F searches the terminal's output, as in VS Code.
 pub fn bind_keys(cx: &mut App) {
     let t = Some("Terminal");
@@ -34,7 +34,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt-left", FocusPreviousPane, t),
     ]);
     cx.bind_keys(
-        ["ctrl-w", "ctrl-b", "ctrl-n", "ctrl-o", "ctrl-h", "ctrl-k", "f3", "shift-f3"]
+        ["ctrl-w", "ctrl-b", "ctrl-n", "ctrl-o", "ctrl-h", "ctrl-k", "ctrl-t", "f3", "shift-f3"]
             .into_iter()
             .map(|k| KeyBinding::new(k, NoAction, t)),
     );

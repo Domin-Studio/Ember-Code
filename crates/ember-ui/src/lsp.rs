@@ -31,6 +31,11 @@ pub enum LspEvent {
         symbols: Vec<Symbol>,
         encoding: Encoding,
     },
+    /// Symbols across the workspace that match `query` (Go to Symbol in Workspace).
+    WorkspaceSymbols {
+        query: String,
+        symbols: Vec<WorkspaceSymbol>,
+    },
     /// Titles of the available code actions (choose with `choose_code_action`).
     CodeActions(Vec<String>),
     /// Edits to apply across files (rename, code actions, server requests).
@@ -80,6 +85,59 @@ pub fn flatten_symbols(response: lsp::DocumentSymbolResponse) -> Vec<Symbol> {
         }
     }
     out
+}
+
+/// A symbol found by a workspace search, with the file it is in.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WorkspaceSymbol {
+    pub name: String,
+    pub kind: &'static str,
+    pub container: Option<String>,
+    pub path: PathBuf,
+    pub range: lsp::Range,
+    pub encoding: Encoding,
+}
+
+/// The most symbols one workspace search lists.
+pub const MAX_WORKSPACE_SYMBOLS: usize = 500;
+
+/// Turns a `workspace/symbol` answer into symbols with file paths. Symbols in
+/// places that are not files are skipped; a symbol given only by its file
+/// points at the file's start.
+pub fn workspace_symbols_from(response: lsp::WorkspaceSymbolResponse, encoding: Encoding) -> Vec<WorkspaceSymbol> {
+    let container = |c: Option<String>| c.filter(|c| !c.is_empty());
+    match response {
+        lsp::WorkspaceSymbolResponse::Flat(symbols) => symbols
+            .into_iter()
+            .filter_map(|s| {
+                Some(WorkspaceSymbol {
+                    path: ember_lsp::uri_to_path(&s.location.uri)?,
+                    range: s.location.range,
+                    name: s.name,
+                    kind: symbol_kind(s.kind),
+                    container: container(s.container_name),
+                    encoding,
+                })
+            })
+            .collect(),
+        lsp::WorkspaceSymbolResponse::Nested(symbols) => symbols
+            .into_iter()
+            .filter_map(|s| {
+                let (uri, range) = match s.location {
+                    lsp::OneOf::Left(l) => (l.uri, l.range),
+                    lsp::OneOf::Right(w) => (w.uri, lsp::Range::default()),
+                };
+                Some(WorkspaceSymbol {
+                    path: ember_lsp::uri_to_path(&uri)?,
+                    range,
+                    name: s.name,
+                    kind: symbol_kind(s.kind),
+                    container: container(s.container_name),
+                    encoding,
+                })
+            })
+            .collect(),
+    }
 }
 
 /// A short word for a symbol kind.
@@ -1018,6 +1076,50 @@ impl LspStore {
         .detach();
     }
 
+    /// Asks every running server that can search symbols for those matching
+    /// `query`, and reports them together (Go to Symbol in Workspace).
+    pub fn workspace_symbols(&mut self, query: String, cx: &mut Context<Self>) {
+        let mut names: Vec<&String> = self.servers.keys().collect();
+        names.sort();
+        let clients: Vec<Arc<Client>> = names
+            .into_iter()
+            .filter_map(|n| self.client(n))
+            .filter(|c| {
+                matches!(c.capabilities.workspace_symbol_provider, Some(lsp::OneOf::Left(true) | lsp::OneOf::Right(_)))
+            })
+            .collect();
+        if clients.is_empty() {
+            cx.emit(LspEvent::Notice(t("lsp.no_workspace_symbols").into(), false));
+            return;
+        }
+        let requests: Vec<_> = clients
+            .iter()
+            .map(|c| {
+                let request = c.request::<req::WorkspaceSymbolRequest>(lsp::WorkspaceSymbolParams {
+                    query: query.clone(),
+                    work_done_progress_params: Default::default(),
+                    partial_result_params: Default::default(),
+                });
+                (request, c.encoding)
+            })
+            .collect();
+        cx.spawn(async move |this, cx| {
+            let mut symbols = Vec::new();
+            for (request, encoding) in requests {
+                match request.await {
+                    Ok(Some(response)) => symbols.extend(workspace_symbols_from(response, encoding)),
+                    Ok(None) => {}
+                    Err(e) => {
+                        this.update(cx, |_, cx| cx.emit(LspEvent::Notice(e.to_string(), true))).ok();
+                    }
+                }
+            }
+            symbols.truncate(MAX_WORKSPACE_SYMBOLS);
+            this.update(cx, |_, cx| cx.emit(LspEvent::WorkspaceSymbols { query, symbols })).ok();
+        })
+        .detach();
+    }
+
     /// Requests the symbols of the file at `path` from the first of its
     /// servers that lists them (after sending pending edits). None: no
     /// running server does.
@@ -1525,6 +1627,47 @@ fn completion_entry(item: lsp::CompletionItem) -> CompletionEntry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workspace_symbols_keep_files_and_skip_other_places() {
+        let file = std::env::temp_dir().join("a.rs");
+        let range = lsp::Range { start: lsp::Position::new(2, 4), end: lsp::Position::new(2, 9) };
+        let nested = lsp::WorkspaceSymbolResponse::Nested(vec![
+            lsp::WorkspaceSymbol {
+                name: "Parser".into(),
+                kind: lsp::SymbolKind::STRUCT,
+                tags: None,
+                container_name: Some(String::new()),
+                location: lsp::OneOf::Left(lsp::Location { uri: path_to_uri(&file), range }),
+                data: None,
+            },
+            // Only the file is known (the server resolves the range later).
+            lsp::WorkspaceSymbol {
+                name: "parse".into(),
+                kind: lsp::SymbolKind::METHOD,
+                tags: None,
+                container_name: Some("Parser".into()),
+                location: lsp::OneOf::Right(lsp::WorkspaceLocation { uri: path_to_uri(&file) }),
+                data: None,
+            },
+            // Not a file: nothing to open.
+            lsp::WorkspaceSymbol {
+                name: "remote".into(),
+                kind: lsp::SymbolKind::FUNCTION,
+                tags: None,
+                container_name: None,
+                location: lsp::OneOf::Right(lsp::WorkspaceLocation { uri: "untitled:Untitled-1".parse().unwrap() }),
+                data: None,
+            },
+        ]);
+        let found = workspace_symbols_from(nested, Encoding::Utf8);
+        assert_eq!(found.len(), 2);
+        assert_eq!((found[0].name.as_str(), found[0].kind, found[0].container.as_deref()), ("Parser", "struct", None));
+        assert_eq!((found[0].range, found[0].encoding), (range, Encoding::Utf8));
+        assert_eq!((found[1].name.as_str(), found[1].container.as_deref()), ("parse", Some("Parser")));
+        assert_eq!(found[1].range, lsp::Range::default());
+        assert_eq!(found[1].path, ember_lsp::uri_to_path(&path_to_uri(&file)).unwrap());
+    }
 
     #[test]
     #[allow(deprecated)] // SymbolInformation::deprecated is required by the type

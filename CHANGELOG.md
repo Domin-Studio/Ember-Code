@@ -4,6 +4,10 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 ### Added
+- **Go to Symbol in Workspace** (`Ctrl+T`): searches the symbols of the whole project as you type, using
+  every running language server that supports it, and opens the chosen one. Each result shows its kind,
+  the type or module it belongs to, and its file. A server only knows about its own language, so open a
+  file of that language first. Imported VS Code shortcuts for `workbench.action.showAllSymbols` map to it.
 - **Embedded languages are highlighted**: `<script>` and `<style>` in HTML, the HTML around PHP code, Markdown code blocks
   in their tagged language (` ```rust `, ` ```js `, ` ```sql ` …), and Markdown's emphasis, links and code spans. Also
   covered: JavaScript tagged templates (``css`…` `` and ``html`…` ``) and shell in Dockerfile `RUN` lines. Embedded code

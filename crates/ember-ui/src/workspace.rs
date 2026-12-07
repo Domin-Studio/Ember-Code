@@ -53,6 +53,8 @@ program = "${file}"
 
 /// The cursor must rest on a line this long before it is blamed.
 const BLAME_DELAY: Duration = Duration::from_millis(400);
+/// How long typing must pause before workspace symbols are searched.
+const SYMBOL_SEARCH_DELAY: Duration = Duration::from_millis(120);
 
 struct Notice {
     id: usize,
@@ -145,6 +147,8 @@ pub struct Workspace {
     group: usize,
     sidebar_visible: bool,
     palette: Option<(Entity<Palette>, Subscription)>,
+    /// Waits for typing to pause before searching workspace symbols.
+    symbol_search: Option<Task<()>>,
     /// The Outline section under the Explorer.
     outline: Entity<crate::outline::OutlinePanel>,
     _outline_events: Subscription,
@@ -309,6 +313,30 @@ impl Workspace {
                 let palette = cx.new(|cx| Palette::locations(items, cx).with_placeholder(t("palette.symbols").into()));
                 this.attach_palette(palette, window, cx);
             }
+            LspEvent::WorkspaceSymbols { query, symbols } => {
+                let Some((palette, _)) = &this.palette else { return };
+                if palette.read(cx).mode() != PaletteMode::WorkspaceSymbols {
+                    return;
+                }
+                let root = this.root.as_ref().map(|r| r.path.clone());
+                let items = symbols
+                    .iter()
+                    .map(|s| {
+                        let rel = root.as_deref().and_then(|root| s.path.strip_prefix(root).ok()).unwrap_or(&s.path);
+                        let place = rel.to_string_lossy().replace('\\', "/");
+                        let detail = match &s.container {
+                            Some(c) => format!("{}  {c} · {place}", s.kind),
+                            None => format!("{}  {place}", s.kind),
+                        };
+                        (s.name.clone(), Some(detail), s.path.clone(), s.range, s.encoding)
+                    })
+                    .collect();
+                palette.update(cx, |p, cx| {
+                    if p.set_locations(query, items) {
+                        cx.notify();
+                    }
+                });
+            }
             LspEvent::CodeActions(titles) => {
                 let palette = cx.new(|cx| Palette::code_actions(titles.clone(), cx));
                 this.attach_palette(palette, window, cx);
@@ -395,6 +423,7 @@ impl Workspace {
             group: 0,
             sidebar_visible: cx.settings().workbench.sidebar_visible,
             palette: None,
+            symbol_search: None,
             outline,
             _outline_events: outline_events,
             palette_seq: 0,
@@ -1921,6 +1950,22 @@ impl Workspace {
         self.lsp.update(cx, |l, cx| l.document_symbols(editor, cx));
     }
 
+    /// Go to Symbol in Workspace (Ctrl+T): a palette that asks the language
+    /// servers for matching symbols as the query changes.
+    fn on_go_to_workspace_symbol(&mut self, _: &GoToWorkspaceSymbol, window: &mut Window, cx: &mut Context<Self>) {
+        let palette = cx.new(Palette::workspace_symbols);
+        self.attach_palette(palette, window, cx);
+        self.lsp.update(cx, |l, cx| l.workspace_symbols(String::new(), cx));
+    }
+
+    /// Searches workspace symbols for `query` once typing pauses.
+    fn search_workspace_symbols(&mut self, query: String, cx: &mut Context<Self>) {
+        self.symbol_search = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SYMBOL_SEARCH_DELAY).await;
+            this.update(cx, |this, cx| this.lsp.update(cx, |l, cx| l.workspace_symbols(query, cx))).ok();
+        }));
+    }
+
     /// Shows the Claude panel and focuses its message box.
     fn on_show_claude(&mut self, _: &ShowClaude, window: &mut Window, cx: &mut Context<Self>) {
         self.chat_visible = true;
@@ -2422,6 +2467,9 @@ impl Workspace {
             }
             PaletteMode::Branches => return self.on_git_switch_branch(&GitSwitchBranch, window, cx),
             PaletteMode::Languages => cx.new(Palette::languages),
+            PaletteMode::WorkspaceSymbols => {
+                return self.on_go_to_workspace_symbol(&GoToWorkspaceSymbol, window, cx);
+            }
             // These need data from a language server; see the LSP events.
             PaletteMode::References
             | PaletteMode::CodeActions
@@ -2494,6 +2542,7 @@ impl Workspace {
                     this.lsp.update(cx, |l, cx| l.choose_code_action(ix, cx));
                 }
             }
+            PaletteEvent::QueryChanged(query) => this.search_workspace_symbols(query.clone(), cx),
             PaletteEvent::InstallUrl(url) => {
                 let url = url.clone();
                 this.close_palette(window, cx);
@@ -2525,6 +2574,7 @@ impl Workspace {
 
     fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.palette = None;
+        self.symbol_search = None;
         self.focus_main(window, cx);
         cx.notify();
     }
@@ -3862,6 +3912,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_show_extensions))
             .on_action(cx.listener(Self::on_open_keyboard_shortcuts))
             .on_action(cx.listener(Self::on_go_to_symbol))
+            .on_action(cx.listener(Self::on_go_to_workspace_symbol))
             .on_action(cx.listener(Self::on_show_claude))
             .on_action(cx.listener(Self::on_open_keybindings_file))
             .on_action(cx.listener(Self::on_show_run_and_debug))

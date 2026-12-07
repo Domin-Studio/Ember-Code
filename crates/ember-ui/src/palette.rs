@@ -26,6 +26,7 @@ pub enum PaletteMode {
     Tasks,
     InstallUrl,
     DebugConfigs,
+    WorkspaceSymbols,
     FileHistory,
 }
 
@@ -36,12 +37,21 @@ pub enum PaletteEvent {
     PreviewTheme(String),
     ChooseTheme(String),
     ChooseBranch(ember_git::Branch),
-    RunPlugin { plugin_id: String, command: String },
+    RunPlugin {
+        plugin_id: String,
+        command: String,
+    },
     ChooseLanguage(String),
-    OpenLocation { path: PathBuf, range: ember_lsp::lsp_types::Range, encoding: ember_lsp::Encoding },
+    OpenLocation {
+        path: PathBuf,
+        range: ember_lsp::lsp_types::Range,
+        encoding: ember_lsp::Encoding,
+    },
     ChooseIndex(usize),
     Rename(String),
     InstallUrl(String),
+    /// The query of a palette whose list comes from elsewhere (workspace symbols) changed.
+    QueryChanged(String),
 }
 
 impl EventEmitter<PaletteEvent> for Palette {}
@@ -168,7 +178,36 @@ impl Palette {
         Self::with_items(PaletteMode::References, items, cx)
     }
 
-    /// A list of titles; choosing one reports its index.
+    /// Workspace symbols: the list is filled in (`set_locations`) as the query changes.
+    pub fn workspace_symbols(cx: &mut Context<Self>) -> Self {
+        let mut p = Self::with_items(PaletteMode::WorkspaceSymbols, Vec::new(), cx);
+        p.loading = true;
+        p
+    }
+
+    /// Replaces the listed places (workspace symbols found for `query`). An
+    /// answer for an older query is ignored.
+    pub fn set_locations(
+        &mut self,
+        query: &str,
+        items: Vec<(String, Option<String>, PathBuf, ember_lsp::lsp_types::Range, ember_lsp::Encoding)>,
+    ) -> bool {
+        if query != self.query {
+            return false;
+        }
+        self.items = items
+            .into_iter()
+            .map(|(label, detail, path, range, enc)| Item {
+                label,
+                detail,
+                payload: Payload::Location(path, range, enc),
+            })
+            .collect();
+        self.loading = false;
+        self.refilter();
+        true
+    }
+
     /// Tasks to run: (name, command); choosing one reports its index.
     pub fn tasks(tasks: Vec<(String, String)>, cx: &mut Context<Self>) -> Self {
         let items = tasks
@@ -344,6 +383,7 @@ impl Palette {
     }
     fn on_delete(&mut self, _: &DeleteChar, _: &mut Window, cx: &mut Context<Self>) {
         if self.query.pop().is_some() {
+            self.query_changed(cx);
             self.refilter();
             self.preview(cx);
             cx.notify();
@@ -354,15 +394,28 @@ impl Palette {
         let clean: String = text.chars().filter(|c| !c.is_control()).collect();
         if !clean.is_empty() {
             self.query.push_str(&clean);
+            self.query_changed(cx);
             self.refilter();
             self.preview(cx);
             cx.notify();
         }
     }
 
+    fn query_changed(&mut self, cx: &mut Context<Self>) {
+        if self.mode == PaletteMode::WorkspaceSymbols {
+            self.loading = true;
+            cx.emit(PaletteEvent::QueryChanged(self.query.clone()));
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn labels_for_test(&self) -> Vec<String> {
         self.items.iter().map(|i| i.label.to_string()).collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn details_for_test(&self) -> Vec<Option<String>> {
+        self.items.iter().map(|i| i.detail.clone()).collect()
     }
 
     #[cfg(test)]
@@ -392,6 +445,7 @@ impl Palette {
             PaletteMode::Tasks => t("palette.tasks"),
             PaletteMode::InstallUrl => t("palette.install_url"),
             PaletteMode::DebugConfigs => t("palette.debug_configs"),
+            PaletteMode::WorkspaceSymbols => t("palette.workspace_symbols"),
             PaletteMode::FileHistory => t("palette.file_history"),
         })
     }
@@ -471,8 +525,11 @@ impl Render for Palette {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ui = cx.theme().ui.clone();
         let query_empty = self.query.is_empty();
-        let status: Option<SharedString> = if self.loading {
+        let searching = self.mode == PaletteMode::WorkspaceSymbols;
+        let status: Option<SharedString> = if self.loading && !searching {
             Some(t("palette.indexing").into())
+        } else if self.loading && self.matches.is_empty() {
+            Some(t("palette.searching").into())
         } else if self.matches.is_empty() {
             Some(t("palette.no_match").into())
         } else {
