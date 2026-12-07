@@ -32,6 +32,7 @@ ember-plugin-host = { path = "crates/ember-plugin-host" }
 ember-i18n = { path = "crates/ember-i18n" }
 ember-discord = { path = "crates/ember-discord" }
 ember-dap = { path = "crates/ember-dap" }
+ember-ai = { path = "crates/ember-ai" }
 ropey = "1.6"
 serde = { version = "1", features = ["derive"] }
 toml = "1"

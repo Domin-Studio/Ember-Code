@@ -4336,3 +4336,106 @@ fn helper() {}
     cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(file.clone(), window, cx)));
     wait_until(cx, |cx| rows(cx).len() == 3);
 }
+
+/// A fake provider for the API chat: checks the request like the real client,
+/// records it, then streams `pieces` or fails with `fail`.
+type ChatLog = std::sync::Arc<std::sync::Mutex<Vec<(ember_ai::Endpoint, Vec<ember_ai::Message>)>>>;
+fn fake_ai(log: ChatLog, fail: std::sync::Arc<std::sync::Mutex<Option<ember_ai::Error>>>) -> crate::ai_panel::Backend {
+    use std::sync::Arc;
+    crate::ai_panel::Backend {
+        keys: Arc::new(crate::ai_panel::MemoryKeys::default()),
+        chat: Arc::new(move |endpoint, system, messages, _cancel, on_text| {
+            ember_ai::chat_request(endpoint, system, messages)?;
+            log.lock().unwrap().push((endpoint.clone(), messages.to_vec()));
+            if let Some(e) = fail.lock().unwrap().take() {
+                return Err(e);
+            }
+            for piece in ["Hel", "lo"] {
+                on_text(piece);
+            }
+            Ok("Hello".into())
+        }),
+        models: Arc::new(|endpoint| {
+            ember_ai::models_request(endpoint)?;
+            Ok(vec!["m1".into(), "m2".into()])
+        }),
+    }
+}
+
+#[gpui::test]
+fn the_api_chat_keeps_the_key_out_of_sight_and_streams_replies(cx: &mut TestAppContext) {
+    use ember_ai::{Error, Provider, Role};
+    let log: ChatLog = Default::default();
+    let fail = std::sync::Arc::new(std::sync::Mutex::new(None));
+    crate::ai_panel::TEST_BACKEND.with(|t| *t.borrow_mut() = Some(fake_ai(log.clone(), fail.clone())));
+    let (ws, _editor, _dir, cx) = workspace_with_file("fn main() {}\n", cx);
+    let panel = ws.read_with(cx, |ws, _| ws.ai_chat_for_test());
+
+    // The command shows the right panel on the API chat tab.
+    cx.update(|window, cx| window.dispatch_action(Box::new(actions::ShowAiChat), cx));
+    cx.run_until_parked();
+    assert!(ws.read_with(cx, |ws, _| ws.chat_visible_for_test() && ws.chat_tab_api_for_test()));
+    let chat = cx.debug_bounds("chat-panel").expect("chat panel drawn");
+    let editors = cx.debug_bounds("editor-group-0").expect("editors drawn");
+    assert!(chat.left() >= editors.right(), "the chat is on the right of the editors");
+    assert!(cx.debug_bounds("ai-provider-openai").is_some(), "providers are offered");
+
+    // Choosing OpenAI asks for a key; Enter saves it, and it can't be copied back out.
+    cx.update(|window, cx| {
+        panel.update(cx, |p, cx| p.select_for_test(Provider::OpenAi, cx));
+        panel.read(cx).focus_input(window, cx);
+    });
+    assert_eq!(panel.read_with(cx, |p, _| p.state_for_test()), (Some(Provider::OpenAi), false, String::new()));
+    cx.simulate_input("sk-test");
+    let key_box = panel.read_with(cx, |p, _| p.key_input_for_test());
+    assert_eq!(key_box.read_with(cx, |i, _| i.shown().into_owned()), "*******", "the key is drawn as stars");
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("before".into()));
+    cx.simulate_keystrokes("ctrl-a ctrl-c");
+    assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()).as_deref(), Some("before"), "a key is never copied");
+    cx.simulate_keystrokes("enter");
+    assert!(panel.read_with(cx, |p, _| p.state_for_test().1), "the key is stored");
+    assert_eq!(key_box.read_with(cx, |i, _| i.text().to_string()), "", "the key box is emptied");
+
+    // No model yet: sending explains what is missing.
+    cx.simulate_input("hello");
+    cx.simulate_keystrokes("enter");
+    wait_until(cx, |cx| panel.read_with(cx, |p, _| !p.streaming_for_test()));
+    assert!(panel.read_with(cx, |p, _| p.error_for_test()).is_some_and(|e| e.contains("model")));
+    assert_eq!(panel.read_with(cx, |p, _| p.transcript_for_test()), [(Role::User, "hello".to_string())]);
+
+    // The model list comes from the provider; picking one saves it.
+    cx.update(|_, cx| panel.update(cx, |p, cx| p.toggle_models_for_test(cx)));
+    wait_until(cx, |cx| panel.read_with(cx, |p, _| p.models_for_test().is_some()));
+    assert_eq!(panel.read_with(cx, |p, _| p.models_for_test()), Some(Ok(vec!["m1".into(), "m2".into()])));
+    cx.update(|_, cx| panel.update(cx, |p, cx| p.set_model_for_test("m2", cx)));
+    assert_eq!(cx.update(|_, cx| crate::theme::ActiveTheme::settings(cx).ai.openai.model.clone()), "m2");
+
+    // The reply streams in, with the whole conversation sent.
+    let input = panel.read_with(cx, |p, _| p.input_for_test());
+    cx.update(|window, cx| window.focus(&input.focus_handle(cx)));
+    cx.simulate_input("again");
+    cx.simulate_keystrokes("enter");
+    wait_until(cx, |cx| panel.read_with(cx, |p, _| !p.streaming_for_test()));
+    assert_eq!(
+        panel.read_with(cx, |p, _| p.transcript_for_test()),
+        [(Role::User, "hello".into()), (Role::User, "again".into()), (Role::Assistant, "Hello".into())]
+    );
+    let (endpoint, sent) = log.lock().unwrap().last().cloned().unwrap();
+    assert_eq!((endpoint.api_key.as_deref(), endpoint.model.as_str()), (Some("sk-test"), "m2"));
+    assert_eq!(sent.len(), 2);
+    assert_eq!(panel.read_with(cx, |p, _| p.error_for_test()), None);
+
+    // A rate limit says how long to wait, and the empty reply is dropped.
+    *fail.lock().unwrap() = Some(Error::RateLimited { message: "slow".into(), retry_after_secs: Some(7) });
+    cx.simulate_input("more");
+    cx.simulate_keystrokes("enter");
+    wait_until(cx, |cx| panel.read_with(cx, |p, _| !p.streaming_for_test()));
+    assert!(panel.read_with(cx, |p, _| p.error_for_test()).is_some_and(|e| e.contains('7')));
+    assert_eq!(panel.read_with(cx, |p, _| p.transcript_for_test()).last().unwrap(), &(Role::User, "more".into()));
+
+    // Forgetting the key asks for it again; Claude Code is one click away.
+    cx.update(|_, cx| panel.update(cx, |p, cx| p.forget_key_for_test(cx)));
+    assert!(!panel.read_with(cx, |p, _| p.state_for_test().1));
+    cx.update(|window, cx| window.dispatch_action(Box::new(actions::ShowClaude), cx));
+    assert!(!ws.read_with(cx, |ws, _| ws.chat_tab_api_for_test()));
+}

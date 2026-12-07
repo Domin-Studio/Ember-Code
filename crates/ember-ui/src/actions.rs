@@ -97,6 +97,7 @@ actions!(
         ShowExtensions,
         ShowRunAndDebug,
         ShowClaude,
+        ShowAiChat,
         StartDebugging,
         StopDebugging,
         RestartDebugging,
@@ -173,6 +174,7 @@ pub fn commands() -> Vec<Command> {
         cmd!("cmd.open_settings_file", None, OpenSettingsFile),
         cmd!("cmd.keyboard_shortcuts", Some("ctrl-k ctrl-s"), OpenKeyboardShortcuts),
         cmd!("cmd.show_claude", Some("alt-y"), ShowClaude),
+        cmd!("cmd.show_ai_chat", None, ShowAiChat),
         cmd!("cmd.open_keybindings_file", None, OpenKeybindingsFile),
         cmd!("cmd.import_vscode_settings", None, ImportVsCodeSettings),
         cmd!("cmd.import_vscode_keybindings", None, ImportVsCodeKeybindings),
@@ -373,6 +375,7 @@ pub fn bind_keys(cx: &mut App) {
     crate::git::bind_keys(cx);
     crate::debug::bind_keys(cx);
     crate::claude_panel::bind_keys(cx);
+    crate::ai_panel::bind_keys(cx);
 }
 
 /// Formats a GPUI keystroke string for display: `ctrl-shift-p` → `Ctrl+Shift+P`.

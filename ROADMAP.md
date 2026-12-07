@@ -77,7 +77,7 @@ Each milestone ships as reviewed pull requests. Nothing is called "supported" un
 - ✅ Claude Code inside Ember: the `ember.claude-code` plugin runs Anthropic's Claude Code in a terminal tab (`terminal.run`; sign-in with your Claude account happens there)
 - ✅ Claude panel (right side, Alt+Y): Claude Code over stream-json, streaming replies and tools, tool approval with −/+ previews, modes, account switching via `claude auth`
 - ⏳ API-key (Console) accounts with failover on a spending cap only; subscription logins are never swapped
-- ⏳ Additional providers: OpenAI, Gemini, OpenRouter, Ollama
+- ✅ Additional providers: OpenAI, Gemini, OpenRouter, Ollama, and Anthropic API keys (API chat tab; keys in the credential store)
 
 ## Phase 6 — Performance & compatibility
 - ✅ First comparison with VS Code: start-up and idle memory (`benches/compare-vscode.ps1`, results in `PERFORMANCE.md`)

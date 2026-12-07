@@ -4,6 +4,12 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 ### Added
+- **API chat** (the second tab of the right panel, or *View: Show AI Chat (API key)*): chat with Anthropic,
+  OpenAI, Google Gemini, OpenRouter or a local Ollama using your own API key. Replies stream in as they are
+  written, and the model list comes from the provider. Keys are kept in the system's credential store under
+  Ember Code's own name, where plugins can't reach them, never in `settings.toml`; the key box shows `*`s and
+  can't be copied from. Keys only go to `https://` addresses (or `http://localhost`), and redirects aren't
+  followed. A rate limit, a used-up quota or spending cap, and a refused key are told apart. Settings: `[ai]`.
 - **Plugin API 0.6**: plugins can make HTTPS requests to the hosts their `net:` permissions name (`fetch`) and
   keep secrets such as API tokens in the system's credential store (`secret-get`, `secret-set`, `secret-delete`;
   permission `secrets`). Windows uses the Credential Manager, macOS the Keychain, and Linux a file only you can read.
