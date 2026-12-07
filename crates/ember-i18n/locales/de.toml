@@ -259,9 +259,12 @@
 "search.replaced" = "{matches} Treffer in {files} Datei(en) ersetzt."
 
 "cmd.git_open_changes" = "Git: Änderungen öffnen"
+"cmd.git_open_changes_side" = "Git: Änderungen nebeneinander öffnen"
 "cmd.git_stash" = "Git: Stash (inkl. nicht verfolgter Dateien)"
 "cmd.git_stash_pop" = "Git: Neuesten Stash anwenden"
 "git.diff_title" = "{name} (Änderungen)"
+"git.diff_old" = "{name} (HEAD)"
+"git.diff_new" = "{name} (Arbeitsverzeichnis)"
 "git.blame_uncommitted" = "Du • Nicht committete Änderungen"
 "git.no_file" = "Öffne zuerst eine Datei."
 "git.stash" = "Stash wird erstellt"

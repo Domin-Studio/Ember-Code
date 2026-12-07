@@ -259,9 +259,12 @@
 "search.replaced" = "{matches} occurrence(s) remplacée(s) dans {files} fichier(s)."
 
 "cmd.git_open_changes" = "Git : Ouvrir les modifications"
+"cmd.git_open_changes_side" = "Git : Ouvrir les modifications côte à côte"
 "cmd.git_stash" = "Git : Remiser (fichiers non suivis inclus)"
 "cmd.git_stash_pop" = "Git : Appliquer la dernière remise"
 "git.diff_title" = "{name} (modifications)"
+"git.diff_old" = "{name} (HEAD)"
+"git.diff_new" = "{name} (arbre de travail)"
 "git.blame_uncommitted" = "Vous • Modifications non validées"
 "git.no_file" = "Ouvrez d'abord un fichier."
 "git.stash" = "Remisage"

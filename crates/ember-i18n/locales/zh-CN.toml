@@ -259,9 +259,12 @@
 "search.replaced" = "已在 {files} 个文件中替换 {matches} 处匹配。"
 
 "cmd.git_open_changes" = "Git：打开更改"
+"cmd.git_open_changes_side" = "Git: 并排打开更改"
 "cmd.git_stash" = "Git：储藏（包括未跟踪的文件）"
 "cmd.git_stash_pop" = "Git：应用最近的储藏"
 "git.diff_title" = "{name}（更改）"
+"git.diff_old" = "{name} (HEAD)"
+"git.diff_new" = "{name} (工作树)"
 "git.blame_uncommitted" = "你 • 未提交的更改"
 "git.no_file" = "请先打开一个文件。"
 "git.stash" = "正在储藏"

@@ -259,9 +259,12 @@
 "search.replaced" = "Nahrazeno {matches} shod v {files} souborech."
 
 "cmd.git_open_changes" = "Git: Otevřít změny"
+"cmd.git_open_changes_side" = "Git: Otevřít změny vedle sebe"
 "cmd.git_stash" = "Git: Uložit do stashe (včetně nesledovaných)"
 "cmd.git_stash_pop" = "Git: Použít poslední stash"
 "git.diff_title" = "{name} (změny)"
+"git.diff_old" = "{name} (HEAD)"
+"git.diff_new" = "{name} (pracovní strom)"
 "git.blame_uncommitted" = "Vy • Nepotvrzené změny"
 "git.no_file" = "Nejprve otevřete soubor."
 "git.stash" = "Ukládání do stashe"
