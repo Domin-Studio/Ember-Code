@@ -3,6 +3,11 @@
 All notable changes are documented here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [SemVer](https://semver.org/).
 
 ## [Unreleased]
+### Added
+- Inline problems, as in the Error Lens extension. Each line with an error, warning or hint shows the most
+  severe message after its end, in the problem's colour, with a light tint across the line. "(+2)" means
+  more problems on that line. Inline blame steps aside on those lines. Turn it off with
+  `editor.inline_diagnostics` (**Settings → Editor → Inline problems**).
 ### Fixed
 - Explorer rows highlight from side to side on hover and selection, not just behind the icon and name.
 ### Added

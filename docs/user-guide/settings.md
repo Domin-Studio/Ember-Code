@@ -44,6 +44,7 @@ smooth_caret = true       # glide the caret when it moves (typing never animates
 occurrence_highlight = true   # highlight the word / selection under the cursor elsewhere in view
 minimap = true             # code overview beside the scrollbar (View: Toggle Minimap)
 format_on_save = false     # format with a plugin's formatter (e.g. Prettier) or the language server before saving
+inline_diagnostics = true  # each line's worst error/warning after its end, with a tinted line (like Error Lens)
 inline_blame = true        # author, date and commit of the cursor's line, after its end (Git)
 word_wrap = false          # soft-wrap long lines at the window edge (Alt+Z); files over 4 MB never wrap
 

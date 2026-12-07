@@ -325,6 +325,8 @@
 "settings.editor.minimap.desc" = "Показывать обзор кода рядом с полосой прокрутки."
 "settings.editor.format_on_save" = "Форматировать при сохранении"
 "settings.editor.format_on_save.desc" = "Форматировать файл перед сохранением средством из плагина (например, Prettier) или языковым сервером."
+"settings.editor.inline_diagnostics" = "Проблемы в строке"
+"settings.editor.inline_diagnostics.desc" = "Показывает самую серьёзную ошибку или предупреждение в конце строки и подсвечивает строку."
 "settings.workbench.theme" = "Цветовая тема"
 "settings.workbench.theme.desc" = "Цвета интерфейса и редактора."
 "settings.workbench.language" = "Язык интерфейса"

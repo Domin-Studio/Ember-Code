@@ -325,6 +325,8 @@
 "settings.editor.minimap.desc" = "スクロール バーの横にコードの概要を表示します。"
 "settings.editor.format_on_save" = "保存時にフォーマット"
 "settings.editor.format_on_save.desc" = "保存前に、プラグインのフォーマッター (Prettier など) または言語サーバーでファイルを整形します。"
+"settings.editor.inline_diagnostics" = "行内の問題"
+"settings.editor.inline_diagnostics.desc" = "各行で最も重大なエラーまたは警告を行末に表示し、行に色を付けます。"
 "settings.workbench.theme" = "配色テーマ"
 "settings.workbench.theme.desc" = "インターフェイスとエディターの色。"
 "settings.workbench.language" = "表示言語"

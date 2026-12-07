@@ -1675,7 +1675,7 @@ fn settings_page_changes_apply_at_once(cx: &mut TestAppContext) {
     cx.update(|window, cx| window.focus(&ws.focus_handle(cx)));
     cx.simulate_keystrokes("ctrl-,");
     let page = ws.read_with(cx, |ws, _| ws.settings_page_for_test()).expect("settings tab is shown");
-    assert_eq!(page.read_with(cx, |p, cx| p.visible_for_test(cx)), 27);
+    assert_eq!(page.read_with(cx, |p, cx| p.visible_for_test(cx)), 28);
 
     // Search narrows the list (labels, descriptions and keys).
     cx.update(|_, cx| page.update(cx, |p, cx| p.set_search_for_test("minimap", cx)));
@@ -1745,7 +1745,7 @@ fn plugin_settings_appear_in_the_settings_page_and_restart_the_plugin(cx: &mut T
     cx.update(|window, cx| window.focus(&ws.focus_handle(cx)));
     cx.simulate_keystrokes("ctrl-,");
     let page = ws.read_with(cx, |ws, _| ws.settings_page_for_test()).expect("settings tab is shown");
-    assert_eq!(page.read_with(cx, |p, cx| p.visible_for_test(cx)), 27 + 3);
+    assert_eq!(page.read_with(cx, |p, cx| p.visible_for_test(cx)), 28 + 3);
     cx.update(|_, cx| page.update(cx, |p, cx| p.set_search_for_test("word count", cx)));
     assert_eq!(page.read_with(cx, |p, cx| p.visible_for_test(cx)), 3, "the plugin's name finds its settings");
 
@@ -2505,4 +2505,41 @@ fn explorer_rows_span_the_full_width(cx: &mut TestAppContext) {
     let long = cx.debug_bounds("explorer-row-README.md").expect("README row");
     assert_eq!(short.size.width, long.size.width, "rows are as wide as the explorer");
     assert!(short.size.width > gpui::px(150.), "{:?}", short.size.width);
+}
+
+#[gpui::test]
+fn inline_diagnostics_show_the_worst_problem_per_line(cx: &mut TestAppContext) {
+    use crate::editor::{DiagnosticMark, Severity};
+    let (editor, cx) = editor_window("let a = 1;\nlet b = a +;\nok\n", cx);
+    let mark = |range: std::ops::Range<usize>, severity, message: &str| DiagnosticMark {
+        range,
+        severity,
+        message: message.into(),
+    };
+    cx.update(|_, cx| {
+        editor.update(cx, |e, cx| {
+            e.set_diagnostics(
+                vec![
+                    mark(4..5, Severity::Warning, "unused variable `a`"),
+                    mark(15..16, Severity::Warning, "unused variable `b`"),
+                    mark(21..22, Severity::Error, "expected expression\nfound `;`"),
+                    mark(18..19, Severity::Info, "consider a constant"),
+                ],
+                cx,
+            )
+        })
+    });
+    let shown = editor.read_with(cx, |e, _| e.inline_diagnostics());
+    let lines: Vec<(usize, Severity, &str)> = shown.iter().map(|(l, (s, m))| (*l, *s, m.as_str())).collect();
+    assert_eq!(
+        lines,
+        [(0, Severity::Warning, "unused variable `a`"), (1, Severity::Error, "expected expression  (+2)")]
+    );
+    // Drawn without trouble, with the setting on and off.
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        gpui::BorrowAppContext::update_global::<SettingsState, _>(cx, |s, _| s.0.editor.inline_diagnostics = false)
+    });
+    cx.update(|_, cx| editor.update(cx, |_, cx| cx.notify()));
+    cx.run_until_parked();
 }

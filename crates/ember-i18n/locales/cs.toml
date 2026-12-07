@@ -325,6 +325,8 @@
 "settings.editor.minimap.desc" = "Zobrazit přehled kódu vedle posuvníku."
 "settings.editor.format_on_save" = "Formátovat při uložení"
 "settings.editor.format_on_save.desc" = "Před uložením soubor naformátovat formátovačem z modulu (např. Prettier) nebo jazykovým serverem."
+"settings.editor.inline_diagnostics" = "Problémy v řádku"
+"settings.editor.inline_diagnostics.desc" = "Zobrazí nejzávažnější chybu nebo varování na konci řádku a podbarví řádek."
 "settings.workbench.theme" = "Barevný motiv"
 "settings.workbench.theme.desc" = "Barvy rozhraní a editoru."
 "settings.workbench.language" = "Jazyk zobrazení"
