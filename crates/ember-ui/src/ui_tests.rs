@@ -1565,6 +1565,59 @@ console.log( answer )
 }
 
 #[gpui::test]
+fn problems_panel_lists_problems_by_file_and_opens_them(cx: &mut TestAppContext) {
+    init(cx);
+    crate::lsp::TEST_LAUNCHER.with(|t| *t.borrow_mut() = Some(fake_language_server()));
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("src")).unwrap();
+    let main = dir.path().join("main.rs");
+    let other = dir.path().join("src").join("b.rs");
+    std::fs::write(
+        &main,
+        "fn main() {}
+",
+    )
+    .unwrap();
+    std::fs::write(
+        &other,
+        "fn bbbb() {}
+",
+    )
+    .unwrap();
+    let root = dir.path().to_path_buf();
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_folder(root.clone(), window, cx)));
+
+    // Ctrl+Shift+M shows the list; with no problems yet it says so.
+    cx.update(|window, cx| window.focus(&ws.focus_handle(cx)));
+    cx.simulate_keystrokes("ctrl-shift-m");
+    let panel = ws.read_with(cx, |ws, _| ws.problems_for_test()).expect("the list is shown");
+    let rows = |cx: &mut VisualTestContext| panel.read_with(cx, |p, _| p.rows_for_test());
+    assert!(rows(cx).is_empty());
+
+    // The server's problems appear as files are opened, grouped by file.
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(main.clone(), window, cx)));
+    wait_until(cx, |cx| rows(cx).len() == 2);
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(other.clone(), window, cx)));
+    wait_until(cx, |cx| rows(cx).len() == 4);
+    assert_eq!(rows(cx), ["main.rs", "  unused function [1:4]", "src/b.rs", "  unused function [1:4]"]);
+
+    // A file row folds its problems; a problem opens its file there.
+    cx.update(|_, cx| panel.update(cx, |p, cx| p.click_row_for_test(0, cx)));
+    assert_eq!(rows(cx), ["main.rs", "src/b.rs", "  unused function [1:4]"]);
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(main.clone(), window, cx)));
+    cx.update(|_, cx| panel.update(cx, |p, cx| p.click_row_for_test(2, cx)));
+    cx.run_until_parked();
+    let editor = ws.read_with(cx, |ws, _| ws.active_editor_for_test().unwrap());
+    assert_eq!(editor.read_with(cx, |e, _| e.path().map(|p| p.to_path_buf())), Some(other.clone()));
+    assert_eq!(selection(&editor, cx), 3..7);
+
+    // Toggled again, the list is hidden.
+    cx.simulate_keystrokes("ctrl-shift-m");
+    assert!(ws.read_with(cx, |ws, _| ws.problems_for_test()).is_none());
+}
+
+#[gpui::test]
 fn language_server_features(cx: &mut TestAppContext) {
     init(cx);
     crate::lsp::TEST_LAUNCHER.with(|t| *t.borrow_mut() = Some(fake_language_server()));

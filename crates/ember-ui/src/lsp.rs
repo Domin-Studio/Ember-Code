@@ -1316,6 +1316,37 @@ impl LspStore {
         }
     }
 
+    /// Every file's problems (hints left out), files by path and each
+    /// file's problems by severity, then position.
+    pub fn problems(&self) -> Vec<FileProblems> {
+        let mut files: Vec<FileProblems> = self
+            .diagnostics
+            .iter()
+            .map(|(path, by_server)| {
+                let mut items: Vec<Problem> = by_server
+                    .iter()
+                    .flat_map(|(server, ds)| {
+                        let encoding = self.client(server).map_or(Encoding::Utf16, |c| c.encoding);
+                        ds.iter().filter_map(move |d| {
+                            let severity = match d.severity {
+                                Some(lsp::DiagnosticSeverity::ERROR) => Severity::Error,
+                                Some(lsp::DiagnosticSeverity::WARNING) => Severity::Warning,
+                                Some(lsp::DiagnosticSeverity::HINT) => return None,
+                                _ => Severity::Info,
+                            };
+                            Some(Problem { severity, message: diagnostic_message(d), range: d.range, encoding })
+                        })
+                    })
+                    .collect();
+                items.sort_by_key(|p| (p.severity, p.range.start.line, p.range.start.character));
+                FileProblems { path: path.clone(), items }
+            })
+            .filter(|f| !f.items.is_empty())
+            .collect();
+        files.sort_by(|a, b| a.path.cmp(&b.path));
+        files
+    }
+
     /// (errors, warnings) across all files.
     pub fn diagnostic_counts(&self) -> (usize, usize) {
         let mut counts = (0, 0);
@@ -1335,6 +1366,22 @@ impl LspStore {
     pub fn status(&self) -> Option<String> {
         self.progress.iter().next().map(|(server, title)| format!("{server}: {title}"))
     }
+}
+
+/// A file's entry in the Problems list.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FileProblems {
+    pub path: PathBuf,
+    pub items: Vec<Problem>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Problem {
+    pub severity: Severity,
+    pub message: String,
+    /// In the reporting server's `encoding`.
+    pub range: lsp::Range,
+    pub encoding: Encoding,
 }
 
 /// The problem's text with where it came from: "message (eslint: no-var)".

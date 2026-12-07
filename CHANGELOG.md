@@ -4,6 +4,10 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 ### Added
+- **Problems** (`Ctrl+Shift+M`, or click the error/warning counts in the status bar): every problem the language
+  servers report, grouped by file with a count per file, errors first. Click a file to fold it and a problem to
+  go there. The list shares the bottom panel with the terminal. The status bar now always shows the counts when a
+  folder is open. VS Code's `workbench.actions.view.problems` shortcut is imported.
 - **Outline** under the Explorer: the active file's symbols from its language server, nested, with the one
   the cursor is in highlighted. Click a symbol to select its name in the editor. It updates when you switch
   files and shortly after you stop typing, and fills in once a server that was still starting is ready.
