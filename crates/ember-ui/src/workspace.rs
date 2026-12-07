@@ -1215,6 +1215,12 @@ impl Workspace {
         self.plugins.clone()
     }
 
+    /// Debug builds: fills the commit message box (screenshots).
+    #[cfg(debug_assertions)]
+    pub fn dev_set_commit_message(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.scm.update(cx, |p, cx| p.set_message_for_dev(text, cx));
+    }
+
     #[cfg(test)]
     pub(crate) fn git_for_test(&self) -> Entity<GitModel> {
         self.git.clone()

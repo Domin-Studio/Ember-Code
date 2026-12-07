@@ -1003,11 +1003,32 @@ fn git_status_markers_and_commit(cx: &mut TestAppContext) {
     assert_eq!(hunks, vec![ember_git::Hunk { kind: ember_git::HunkKind::Added, lines: 2..3 }]);
 
     // Commit from the Source Control panel (nothing staged = commit all).
+    // The message box takes several lines: Enter starts a new line (it doesn't
+    // commit), Up/End/Ctrl+Home move around, Ctrl+Enter commits.
     cx.simulate_keystrokes("ctrl-shift-g");
     cx.simulate_input("Add b.txt");
+    cx.simulate_keystrokes("enter enter");
+    cx.simulate_input("Body line one");
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("two");
+    cx.run_until_parked();
+    assert_eq!(git(&root, &["log", "-1", "--format=%s"]).trim(), "init", "Enter didn't commit");
+    cx.simulate_keystrokes("up end");
+    cx.simulate_input(" extra");
+    cx.simulate_keystrokes("ctrl-home");
+    cx.simulate_input("[ui] ");
+    cx.simulate_keystrokes("down down home");
+    cx.simulate_input("> ");
     cx.simulate_keystrokes("ctrl-enter");
     cx.run_until_parked();
-    assert_eq!(git(&root, &["log", "-1", "--format=%s"]).trim(), "Add b.txt");
+    assert_eq!(git(&root, &["log", "-1", "--format=%s"]).trim(), "[ui] Add b.txt");
+    assert_eq!(
+        git(&root, &["log", "-1", "--format=%B"]).trim_end(),
+        "[ui] Add b.txt
+
+> Body line one extra
+two"
+    );
     assert!(git(&root, &["status", "--porcelain"]).is_empty(), "b.txt committed; a.txt edits are unsaved");
     let entries = model.read_with(cx, |g, _| g.status.as_ref().map(|s| s.entries.len()));
     assert_eq!(entries, Some(0));
@@ -3580,4 +3601,49 @@ fn importing_vscode_keybindings_asks_then_rebinds(cx: &mut TestAppContext) {
     assert_eq!((saved[0].command.as_str(), saved[0].keys.as_str()), ("workspace::QuickOpen", "ctrl-e"));
     let notices = ws.read_with(cx, |ws, _| ws.notices_for_test());
     assert!(notices.iter().any(|n| n.contains("1 commands") && n.contains("1 left out")), "{notices:?}");
+}
+
+#[gpui::test]
+fn multiline_input_moves_between_lines_and_keeps_pasted_newlines(cx: &mut TestAppContext) {
+    init(cx);
+    // In a 400 px wide box, as in a panel (on its own it would be 0 px wide).
+    struct Holder(Entity<crate::input::TextInput>);
+    impl gpui::Render for Holder {
+        fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+            use gpui::{ParentElement, Styled};
+            gpui::div().w(gpui::px(400.)).child(self.0.clone())
+        }
+    }
+    let (holder, cx) = cx
+        .add_window_view(|_, cx| Holder(gpui::AppContext::new(cx, |cx| crate::input::TextInput::multiline("", 5, cx))));
+    let input = holder.read_with(cx, |h, _| h.0.clone());
+    cx.update(|window, cx| window.focus(&input.focus_handle(cx)));
+    cx.simulate_input("one");
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("two");
+    // Up then Home: the start of the first line; Up again on the first row: the very start.
+    cx.simulate_keystrokes("up home");
+    cx.simulate_input(">");
+    cx.simulate_keystrokes("up");
+    assert_eq!(input.read_with(cx, |i, _| i.selection_for_test()), (0..0, false));
+    // Ctrl+End, then a paste with Windows line endings keeps its lines (as \n).
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("a\r\nb".into()));
+    cx.simulate_keystrokes("ctrl-end ctrl-v");
+    assert_eq!(input.read_with(cx, |i, _| i.text().to_string()), ">one\ntwoa\nb");
+    // Shift+Up selects back to the line above.
+    cx.simulate_keystrokes("shift-up shift-home");
+    let (sel, reversed) = input.read_with(cx, |i, _| i.selection_for_test());
+    assert_eq!((sel.end, reversed), (11, true));
+    assert_eq!(&">one\ntwoa\nb"[sel.start..], "twoa\nb");
+
+    // A line longer than the box wraps: Down from its start goes to the
+    // second row of the same line, not past it.
+    let long = "word ".repeat(30);
+    cx.update(|_, cx| input.update(cx, |i, cx| i.set_text(&long, cx)));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("ctrl-home down");
+    let (sel, _) = input.read_with(cx, |i, _| i.selection_for_test());
+    assert!(sel.is_empty() && sel.start > 20 && sel.start < 80, "{sel:?}");
+    cx.simulate_keystrokes("up");
+    assert_eq!(input.read_with(cx, |i, _| i.selection_for_test()).0, 0..0);
 }
