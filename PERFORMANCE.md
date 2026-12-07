@@ -64,7 +64,8 @@ Caveats, so the numbers aren't oversold:
 
 Measured with `cargo run --release -p ember-bench` ([`crates/ember-bench`](crates/ember-bench)), which
 generates its inputs (the same every run) and times the work behind the UI: buffers, undo, parsing,
-highlighting, wrapping, search. **Drawing isn't included**, so these aren't keystroke-to-paint times.
+highlighting, wrapping, search. **Drawing isn't included**, so these aren't keystroke-to-paint times (for those, see the
+built-in trace below).
 Raw output and the 100k-file run: [`benches/results/2026-12-07-ember-bench.md`](benches/results/2026-12-07-ember-bench.md).
 Machine: Windows 11 Pro, AMD Ryzen 7 5700X, 32 GB RAM.
 
@@ -100,6 +101,27 @@ Known limits these runs show:
   (p99 7–14 ms). That is close to the 8 ms paint budget before any drawing.
 - Files over 4 MB aren't highlighted, and files over 4M chars aren't soft-wrapped.
 - Find in File stops at 10 000 matches and Find in Files at 20 000.
+
+## Time-to-interactive and typing latency (built-in trace)
+Ember Code can measure these itself. Set `EMBER_TRACE=<file>` and it appends JSON lines to that file
+([`crates/ember-ui/src/perf.rs`](crates/ember-ui/src/perf.rs)):
+
+- **interactive**: when an editor showing a file from disk has painted for the first time, in ms since the app
+  started and as a Unix time in ms, so a script can measure from the moment it launched the process.
+- **key**: for each typed character, the time from the text reaching Ember Code until the editor has painted it.
+  The frame is presented right after that. The compositor and the display aren't included, so this is lower than
+  what a camera or an external tool like Typometer would see.
+
+With `EMBER_TRACE_TYPE=<n>` as well, Ember Code types `n` characters into the file by itself (40 ms apart, starting
+1.5 s after the first paint), writes a summary line (median, p95, max) and quits **without saving**. Nothing is sent
+to the desktop, so it can run unattended. [`benches/trace-ember.ps1`](benches/trace-ember.ps1) does this on a temp
+copy of a file for several runs and writes a CSV to `benches/results/`; CI runs it once per build as a smoke test.
+
+Without `EMBER_TRACE`, nothing is measured.
+
+**Not compared with VS Code yet.** VS Code's own startup timer (`ellapsed`) ends when the workbench has started,
+not when an editor has painted, so it isn't the same moment. Its typing latency would need an external tool.
+No numbers are given here until both editors are measured the same way.
 
 ## Soft wrap cost (2026-12-06)
 Measured with `cargo test --release -p ember-text perf_probe -- --ignored --nocapture` on the development

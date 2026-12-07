@@ -1691,6 +1691,7 @@ impl EntityInputHandler for Editor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        crate::perf::key_received();
         let target = range_utf16.map(|r| self.range_from_utf16(&r)).or(self.marked_range.clone());
         if let Some(r) = target {
             self.state.set_selections(SelectionSet::single(Selection::new(r.start, r.end)));
@@ -2824,6 +2825,8 @@ impl Element for EditorElement {
                 window.refresh();
             }
         });
+        let shows_file = self.editor.read(cx).path.is_some();
+        crate::perf::editor_painted(shows_file, &focus_handle, window, cx);
     }
 }
 
