@@ -4,6 +4,8 @@
 //! with later layers overriding individual keys (tables merge deeply). A broken
 //! layer never breaks the editor: its error is reported and it's skipped.
 
+pub mod vscode;
+
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use toml::Table;

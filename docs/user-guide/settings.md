@@ -8,6 +8,27 @@ Settings are TOML files, layered (later layers override individual keys):
 
 If a file has an error, Ember Code shows a notification and ignores that file instead of failing to start. Changes are read on startup and when a folder is opened. **Settings page:** `Ctrl+,` (or the gear in the activity bar) lists every setting with a description and a control; changes apply immediately and are saved to the user file (workspace files still override them). *Preferences: Open Settings File (TOML)* opens the file itself.
 
+## Coming from VS Code
+Run **Preferences: Import VS Code Settings** from the Command Palette. Ember reads the user
+`settings.json` of VS Code, VS Code Insiders or VSCodium. Comments and trailing commas are fine. It then
+lists each setting it can bring over (`editor.fontSize → editor.font_size = 16`) and how many have no
+equivalent. Nothing is written until you choose **Import**. The values are added to your user settings
+file and the rest of that file is kept as it was.
+
+| VS Code | Ember |
+|---|---|
+| `editor.fontFamily` (first font) · `editor.fontSize` · `editor.lineHeight` | `editor.font_family` · `font_size` · `line_height` (as a multiple) |
+| `editor.tabSize` · `editor.insertSpaces` | `editor.tab_size` · `insert_spaces` |
+| `editor.lineNumbers` · `editor.renderLineHighlight` | `editor.line_numbers` · `highlight_current_line` |
+| `editor.cursorBlinking` · `editor.cursorSmoothCaretAnimation` | `editor.cursor_blink` · `smooth_caret` |
+| `editor.occurrencesHighlight` · `editor.wordWrap` · `editor.minimap.enabled` · `editor.formatOnSave` | `editor.occurrence_highlight` · `word_wrap` · `minimap` · `format_on_save` |
+| `files.trimTrailingWhitespace` · `files.insertFinalNewline` · `files.exclude` | `files.trim_trailing_whitespace` · `insert_final_newline` · `exclude` |
+| `workbench.colorTheme` (built-in Dark/Light themes only) | `workbench.theme` (Ember Dark / Ember Light) |
+| `terminal.integrated.fontSize` · `scrollback` · `defaultProfile.<platform>` | `terminal.font_size` · `scrollback` · `shell` |
+| `telemetry.telemetryLevel: "off"` | `telemetry.usage_data = false` (an import never turns sharing on) |
+
+Language-specific blocks (`"[rust]": {…}`) and extension settings are skipped.
+
 ## Example
 ```toml
 [editor]
