@@ -1967,6 +1967,58 @@ fn a_plugin_program_terminal_stays_open_after_the_program_ends(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn ctrl_f_in_a_terminal_searches_its_output(cx: &mut TestAppContext) {
+    init(cx);
+    let plugins = tempfile::tempdir().unwrap();
+    crate::workspace::TEST_PLUGINS_DIR.with(|d| *d.borrow_mut() = Some(plugins.path().to_path_buf()));
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    let store = ws.read_with(cx, |ws, _| ws.plugins_for_test());
+    let (program, args): (&str, Vec<String>) = if cfg!(windows) {
+        ("cmd.exe", ["/d", "/c", "echo alpha one, beta, Alpha two"].map(String::from).to_vec())
+    } else {
+        ("sh", ["-c", "echo alpha one, beta, Alpha two"].map(String::from).to_vec())
+    };
+    let effect = ember_plugin_host::Effect::OpenTerminal { title: "Out".into(), program: program.into(), args };
+    cx.update(|_, cx| store.update(cx, |s, cx| s.apply_for_test(vec![effect], cx)));
+    wait_until_for(cx, 30, |cx| ws.read_with(cx, |ws, _| ws.terminal_for_test()).is_some());
+    let panel = ws.read_with(cx, |ws, _| ws.terminal_for_test()).unwrap();
+    let view = panel.read_with(cx, |p, _| p.active_view()).unwrap();
+    wait_until_for(cx, 30, |cx| view.read_with(cx, |v, _| v.screen_for_test().contains("Alpha two")));
+
+    cx.update(|window, cx| window.focus(&view.focus_handle(cx)));
+    cx.simulate_keystrokes("ctrl-f");
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |v, _| v.sent.is_empty()), "Ctrl+F isn't sent to the program");
+    let bar = panel.read_with(cx, |p, _| p.find_bar_for_test()).expect("the find bar opens over the terminal");
+    assert!(cx.debug_bounds("find-expand").is_none(), "no replace in a terminal");
+    let status = |cx: &mut VisualTestContext| bar.read_with(cx, |b, cx| b.status_for_test(cx));
+
+    cx.simulate_input("alpha");
+    cx.run_until_parked();
+    assert_eq!(status(cx), "2 of 2", "starts at the newest match");
+    assert_eq!(view.read_with(cx, |v, _| v.selection()).as_deref(), Some("Alpha"));
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(status(cx), "1 of 2", "Enter goes up to older output");
+    assert_eq!(view.read_with(cx, |v, _| v.selection()).as_deref(), Some("alpha"));
+    cx.simulate_keystrokes("shift-enter");
+    cx.run_until_parked();
+    assert_eq!(status(cx), "2 of 2");
+    cx.simulate_keystrokes("alt-c");
+    cx.run_until_parked();
+    assert_eq!(status(cx), "1 of 1", "match case");
+    cx.simulate_input("zz");
+    cx.run_until_parked();
+    assert_eq!(status(cx), "No results");
+
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(panel.read_with(cx, |p, _| p.find_bar_for_test()).is_none());
+    assert!(cx.update(|window, cx| view.focus_handle(cx).is_focused(window)), "focus returns to the terminal");
+    assert_eq!(view.read_with(cx, |v, _| v.search_status()), None, "the search ended");
+}
+
+#[gpui::test]
 fn plugin_discord_presence_follows_its_requests_and_uninstall(cx: &mut TestAppContext) {
     use ember_plugin_host::Effect;
     init(cx);

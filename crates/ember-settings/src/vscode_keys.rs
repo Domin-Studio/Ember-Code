@@ -45,6 +45,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ("workbench.action.togglePanel", "workspace::ToggleTerminal"),
     ("workbench.action.terminal.new", "workspace::NewTerminal"),
     ("workbench.action.terminal.kill", "workspace::KillTerminal"),
+    ("workbench.action.terminal.focusFind", "terminal::FindInTerminal"),
     ("workbench.action.tasks.build", "workspace::RunTask"),
     ("workbench.action.tasks.runTask", "workspace::RunTask"),
     ("workbench.action.tasks.reRunTask", "workspace::RerunTask"),

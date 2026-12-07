@@ -109,9 +109,12 @@ In regular-expression mode the replacement can use `$1`, `${name}`, `$0`, `\n` a
 | New terminal (default shell) | ``Ctrl+Shift+` ``; pick another shell from the ⌄ menu in the panel |
 | Copy / paste | `Ctrl+Shift+C` / `Ctrl+Shift+V` or `Ctrl+V`; `Ctrl+C` copies if text is selected, otherwise interrupts |
 | Right-click | copy the selection, or paste if nothing is selected |
+| Search the output and scrollback | `Ctrl+F`; `Enter` goes up to older output, `Shift+Enter` down; `Alt+C` / `Alt+W` / `Alt+R` for match case, whole word, regex; `Esc` closes |
 | Open a link or file path in the output | `Ctrl+Click` (hold `Ctrl` to see it underlined); `file.rs:12:5` opens at that line |
 
-Inside the terminal, `Ctrl+W`, `Ctrl+B`, `Ctrl+N`, `Ctrl+O`, `Ctrl+F`, `Ctrl+H`, `Ctrl+K` and `F3` go to the shell, not the editor. The command palette, Go to File, Find in Files, tab switching and Quit still work.
+Inside the terminal, `Ctrl+W`, `Ctrl+B`, `Ctrl+N`, `Ctrl+O`, `Ctrl+H`, `Ctrl+K` and `F3` go to the shell, not the editor. The command palette, Go to File, Find in Files, tab switching and Quit still work, and `Ctrl+F` searches the terminal (as in VS Code).
+
+Terminal search starts at the newest match and highlights every match on screen; the current one is selected, so `Ctrl+Shift+C` copies it. Each row is searched as shown, padded with blanks to the terminal's width, so a regex `$` doesn't match at the end of the text on a row. Up to 10,000 matches are counted.
 
 ## Git
 | Action | Keys |
