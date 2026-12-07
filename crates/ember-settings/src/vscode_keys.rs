@@ -11,6 +11,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ("workbench.action.showCommands", "workspace::CommandPalette"),
     ("workbench.action.quickOpen", "workspace::QuickOpen"),
     ("workbench.action.gotoSymbol", "workspace::GoToSymbol"),
+    ("workbench.action.showAllSymbols", "workspace::GoToWorkspaceSymbol"),
     ("workbench.action.files.openFolder", "workspace::OpenFolder"),
     ("workbench.action.files.openFile", "workspace::OpenFile"),
     ("workbench.action.files.openFileFolder", "workspace::OpenFile"),

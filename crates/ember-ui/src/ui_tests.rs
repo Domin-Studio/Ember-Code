@@ -922,6 +922,7 @@ fn fake_language_server_with(
                             "executeCommandProvider": {"commands": ["fake.applyEdit"]},
                             "documentFormattingProvider": true,
                             "documentSymbolProvider": true,
+                            "workspaceSymbolProvider": true,
                             "completionProvider": {"triggerCharacters": ["."]}
                         }})),
                     ),
@@ -994,6 +995,19 @@ fn fake_language_server_with(
                             {"name": "helper", "kind": 12, "range": range(1, 0, 1, 14), "selectionRange": range(1, 3, 1, 9)}
                         ])),
                     ),
+                    // Symbols whose names contain the query; the client logs which queries it sent.
+                    "workspace/symbol" => {
+                        let query = msg["params"]["query"].as_str().unwrap_or("").to_lowercase();
+                        log.lock().unwrap().push(json!({"workspaceSymbolQuery": query}));
+                        let all = [
+                            json!({"name": "main", "kind": 12, "location": {"uri": doc_uri, "range": range(0, 3, 0, 7)}}),
+                            json!({"name": "helper", "kind": 12, "containerName": "tools",
+                                   "location": {"uri": doc_uri, "range": range(1, 3, 1, 9)}}),
+                        ];
+                        let found: Vec<Value> =
+                            all.into_iter().filter(|s| s["name"].as_str().unwrap().contains(&query)).collect();
+                        send(&mut out, reply(Value::Array(found)))
+                    }
                     "textDocument/formatting" => send(
                         &mut out,
                         reply(
@@ -1523,6 +1537,67 @@ fn language_server_features(cx: &mut TestAppContext) {
     cx.simulate_input("helper");
     cx.simulate_keystrokes("enter");
     wait_until(cx, |cx| selection(&editor, cx).start == 16);
+}
+
+#[gpui::test]
+fn workspace_symbols_are_searched_as_you_type(cx: &mut TestAppContext) {
+    init(cx);
+    let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    crate::lsp::TEST_LAUNCHER.with(|t| *t.borrow_mut() = Some(fake_language_server_with(log.clone())));
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("main.rs");
+    std::fs::write(
+        &file,
+        "fn main() {}
+fn helper() {}
+",
+    )
+    .unwrap();
+    let root = dir.path().to_path_buf();
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_folder(root.clone(), window, cx)));
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(file.clone(), window, cx)));
+    cx.run_until_parked();
+    let editor = ws.read_with(cx, |ws, _| ws.active_editor_for_test().unwrap());
+    wait_until(cx, |cx| !editor.read_with(cx, |e, _| e.diagnostics_for_test().is_empty())); // the server is up
+    let queries = || -> Vec<String> {
+        log.lock().unwrap().iter().filter_map(|m| m["workspaceSymbolQuery"].as_str().map(str::to_string)).collect()
+    };
+
+    // Ctrl+T lists what the server finds for an empty query, with kind,
+    // container and file.
+    cx.update(|window, cx| window.focus(&editor.focus_handle(cx)));
+    cx.simulate_keystrokes("ctrl-t");
+    wait_until(cx, |cx| {
+        ws.read_with(cx, |ws, cx| ws.palette_for_test().is_some_and(|p| p.read(cx).item_count_for_test() == 2))
+    });
+    let palette = ws.read_with(cx, |ws, _| ws.palette_for_test()).unwrap();
+    assert!(palette.read_with(cx, |p, _| p.mode() == crate::palette::PaletteMode::WorkspaceSymbols));
+    assert_eq!(palette.read_with(cx, |p, _| p.labels_for_test()), ["main", "helper"]);
+    assert_eq!(
+        palette.read_with(cx, |p, _| p.details_for_test()),
+        [Some("function  main.rs".to_string()), Some("function  tools · main.rs".to_string())]
+    );
+    assert_eq!(queries(), [""]);
+
+    // Typing asks again once it pauses: one request for the whole word.
+    for c in ["h", "e", "l", "p"] {
+        cx.simulate_input(c);
+    }
+    cx.executor().advance_clock(std::time::Duration::from_millis(300));
+    wait_until(cx, |cx| palette.read_with(cx, |p, _| p.item_count_for_test() == 1));
+    assert_eq!(queries(), ["", "help"]);
+    assert_eq!(palette.read_with(cx, |p, _| p.labels_for_test()), ["helper"]);
+
+    // An answer for an older query does not replace the list.
+    let stale = vec![("main".to_string(), None, file.clone(), Default::default(), ember_lsp::Encoding::Utf16)];
+    assert!(!palette.update(cx, |p, _| p.set_locations("", stale)));
+    assert_eq!(palette.read_with(cx, |p, _| p.labels_for_test()), ["helper"]);
+
+    // Enter jumps to the symbol.
+    cx.simulate_keystrokes("enter");
+    wait_until(cx, |cx| selection(&editor, cx) == (16..22));
+    assert!(ws.read_with(cx, |ws, _| ws.palette_for_test()).is_none());
 }
 
 #[gpui::test]
