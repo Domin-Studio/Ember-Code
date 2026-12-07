@@ -6,6 +6,10 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 ### Added
 - `ember-bench`: repeatable timings of the editor core on large generated inputs (100 MB of text, a 10 MB line,
   4 MB of Rust, a 100 000-file project). Results and the comparison with ripgrep are in `PERFORMANCE.md`.
+- **Plugin API 0.6**: plugins can make HTTPS requests to the hosts their `net:` permissions name (`fetch`) and
+  keep secrets such as API tokens in the system's credential store (`secret-get`, `secret-set`, `secret-delete`;
+  permission `secrets`). Windows uses the Credential Manager, macOS the Keychain, and Linux a file only you can read.
+  Requests are logged, and redirects aren't followed. A manifest asking for `net:` with a URL, port or path is refused.
 - **Problems from task output**: tasks with a problem matcher have the errors and warnings they print put in
   the Problems list and underlined in their files, replaced on each run. Built in: `$rustc` (Clippy too),
   `$tsc`, `$tsc-watch`, `$gcc` (Clang too), `$go`, `$eslint-stylish`, `$eslint-compact`, or your own regular
@@ -271,6 +275,8 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 - Typing in a file too large to parse within the time budget (about 4 MB of code) no longer stalls: every keystroke
   used to retry the full parse (up to 0.5 s each). Parsing resumes when the file shrinks to half that size.
 - Opening a large file no longer freezes the window: decoding and the first syntax parse run in the background.
+- Editor tabs for long file names no longer push the close button out of the tab: a tab is at most 240 px wide,
+  the name is cut off with "…", and hovering it shows the full name.
 - Windows: a program that printed several lines and exited at once (for example `cmd /c "echo a & echo b"`, or a
   quick task or Code Runner run) showed only its first line. The terminal now keeps reading the program's
   output for a moment after it exits, and reports the exit only after that.
