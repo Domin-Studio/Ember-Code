@@ -393,6 +393,8 @@ impl TerminalView {
         if !self.terminal.report_mouse(Some(button), ember_terminal::MouseAction::Press, row, col, mods) {
             return false;
         }
+        // A click the program gets ends any selection, as in xterm.
+        self.terminal.clear_selection();
         self.mouse_held = Some(button);
         self.mouse_cell = Some((row, col));
         true
