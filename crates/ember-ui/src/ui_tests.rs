@@ -1071,6 +1071,8 @@ fn fake_language_server_with(
             let mut reader = std::io::BufReader::new(server_read);
             let mut out = server_write;
             let mut doc_uri = Value::Null;
+            let mut token_requests = 0;
+            let mut hint_requests = 0;
             while let Ok(Some(msg)) = ember_lsp::read_message(&mut reader) {
                 let id = msg.get("id").cloned();
                 let reply = |result: Value| json!({"jsonrpc": "2.0", "id": id, "result": result});
@@ -1078,7 +1080,10 @@ fn fake_language_server_with(
                 let send = |out: &mut std::io::PipeWriter, v: Value| ember_lsp::write_message(out, &v).unwrap();
                 let range = |l1, c1, l2, c2| json!({"start": {"line": l1, "character": c1}, "end": {"line": l2, "character": c2}});
                 if msg.get("method").is_none() {
-                    log.lock().unwrap().push(msg.clone()); // the client answering us
+                    // The client answering us (not the hint refresh, which every test triggers).
+                    if msg["id"] != 98 {
+                        log.lock().unwrap().push(msg.clone());
+                    }
                     continue;
                 }
                 match msg["method"].as_str().unwrap_or("") {
@@ -1096,6 +1101,13 @@ fn fake_language_server_with(
                             "executeCommandProvider": {"commands": ["fake.applyEdit"]},
                             "documentFormattingProvider": true,
                             "documentSymbolProvider": true,
+                            "semanticTokensProvider": {
+                                "legend": {"tokenTypes": ["function", "keyword", "punctuation", "variable"],
+                                           "tokenModifiers": ["declaration", "readonly"]},
+                                "full": true
+                            },
+                            "inlayHintProvider": true,
+                            "workspaceSymbolProvider": true,
                             "completionProvider": {"triggerCharacters": ["."]}
                         }})),
                     ),
@@ -1168,6 +1180,62 @@ fn fake_language_server_with(
                             {"name": "helper", "kind": 12, "range": range(1, 0, 1, 14), "selectionRange": range(1, 3, 1, 9)}
                         ]))
                     }),
+                    // The first answer says the project is still loading.
+                    "textDocument/semanticTokens/full" => {
+                        token_requests += 1;
+                        log.lock().unwrap().push(json!({"semanticTokens": token_requests}));
+                        if token_requests == 1 {
+                            send(
+                                &mut out,
+                                json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32801, "message": "content modified"}}),
+                            );
+                        } else {
+                            // fn(keyword) main(function) ((punctuation) helper(function) x(readonly variable)
+                            send(
+                                &mut out,
+                                reply(
+                                    json!({"data": [0, 0, 2, 1, 0,  0, 3, 4, 0, 1,  0, 4, 1, 2, 0,  1, 3, 6, 0, 0,  0, 7, 1, 3, 2]}),
+                                ),
+                            );
+                        }
+                    }
+                    // A return-type hint after `helper()` on line 1. Like rust-analyzer, the first
+                    // answer is empty (still indexing), then the server asks the client to ask again,
+                    // and the next answer is "content modified" (the project is still loading).
+                    "textDocument/inlayHint" => {
+                        hint_requests += 1;
+                        if hint_requests == 1 {
+                            send(&mut out, reply(json!([])));
+                            send(
+                                &mut out,
+                                json!({"jsonrpc": "2.0", "id": 98, "method": "workspace/inlayHint/refresh"}),
+                            );
+                        } else if hint_requests == 2 {
+                            send(
+                                &mut out,
+                                json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32801, "message": "content modified"}}),
+                            );
+                        } else {
+                            send(
+                                &mut out,
+                                reply(json!([{"position": {"line": 1, "character": 11},
+                                              "label": [{"value": "-> "}, {"value": "()"}], "paddingLeft": true}])),
+                            )
+                        }
+                    }
+                    // Symbols whose names contain the query; the client logs which queries it sent.
+                    "workspace/symbol" => {
+                        let query = msg["params"]["query"].as_str().unwrap_or("").to_lowercase();
+                        log.lock().unwrap().push(json!({"workspaceSymbolQuery": query}));
+                        let all = [
+                            json!({"name": "main", "kind": 12, "location": {"uri": doc_uri, "range": range(0, 3, 0, 7)}}),
+                            json!({"name": "helper", "kind": 12, "containerName": "tools",
+                                   "location": {"uri": doc_uri, "range": range(1, 3, 1, 9)}}),
+                        ];
+                        let found: Vec<Value> =
+                            all.into_iter().filter(|s| s["name"].as_str().unwrap().contains(&query)).collect();
+                        send(&mut out, reply(Value::Array(found)))
+                    }
                     "textDocument/formatting" => send(
                         &mut out,
                         reply(
@@ -1206,10 +1274,14 @@ fn named_language_servers(
                     continue;
                 }
                 match msg["method"].as_str().unwrap_or("") {
-                    "initialize" => send(
-                        &mut out,
-                        reply(json!({"capabilities": {"textDocumentSync": 1, "codeActionProvider": true}})),
-                    ),
+                    "initialize" => {
+                        let options = msg["params"]["initializationOptions"].clone();
+                        log.lock().unwrap().push((format!("init:{name}"), options));
+                        send(
+                            &mut out,
+                            reply(json!({"capabilities": {"textDocumentSync": 1, "codeActionProvider": true}})),
+                        )
+                    }
                     "initialized" => send(
                         &mut out,
                         json!({"jsonrpc": "2.0", "id": 900, "method": "workspace/configuration",
@@ -1700,6 +1772,61 @@ fn problems_panel_lists_problems_by_file_and_opens_them(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn semantic_tokens_colour_names_follow_edits_and_retry(cx: &mut TestAppContext) {
+    init(cx);
+    let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    crate::lsp::TEST_LAUNCHER.with(|t| *t.borrow_mut() = Some(fake_language_server_with(log.clone())));
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("main.rs");
+    std::fs::write(
+        &file,
+        "fn main() {}
+fn helper(x: u8) {}
+",
+    )
+    .unwrap();
+    let root = dir.path().to_path_buf();
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_folder(root.clone(), window, cx)));
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(file.clone(), window, cx)));
+    cx.run_until_parked();
+    let editor = ws.read_with(cx, |ws, _| ws.active_editor_for_test().unwrap());
+    let spans = |cx: &mut VisualTestContext| {
+        editor.read_with(cx, |e, _| {
+            e.semantic_spans_for_test().iter().map(|s| (s.range.clone(), s.name)).collect::<Vec<_>>()
+        })
+    };
+
+    // The first answer is "content modified"; it is asked again and then shown.
+    // Punctuation keeps the grammar's colour; a readonly variable is a constant.
+    wait_until(cx, |cx| {
+        cx.executor().advance_clock(std::time::Duration::from_millis(100));
+        !spans(cx).is_empty()
+    });
+    assert_eq!(spans(cx), [(0..2, "keyword"), (3..7, "function"), (16..22, "function"), (23..24, "constant")]);
+
+    // Typing moves the colours with the text before the server answers again.
+    cx.update(|window, cx| window.focus(&editor.focus_handle(cx)));
+    cx.simulate_keystrokes("ctrl-home");
+    cx.simulate_input(
+        "//
+",
+    );
+    assert_eq!(spans(cx), [(3..5, "keyword"), (6..10, "function"), (19..25, "function"), (26..27, "constant")]);
+
+    // Turning the setting off stops the requests.
+    let asked = log.lock().unwrap().iter().filter(|v| v.get("semanticTokens").is_some()).count();
+    cx.update(|_, cx| {
+        gpui::BorrowAppContext::update_global::<SettingsState, _>(cx, |s, _| s.0.editor.semantic_highlighting = false)
+    });
+    cx.simulate_input("x");
+    cx.executor().advance_clock(std::time::Duration::from_secs(2));
+    cx.run_until_parked();
+    let after = log.lock().unwrap().iter().filter(|v| v.get("semanticTokens").is_some()).count();
+    assert_eq!(asked, after);
+}
+
+#[gpui::test]
 fn language_server_features(cx: &mut TestAppContext) {
     init(cx);
     crate::lsp::TEST_LAUNCHER.with(|t| *t.borrow_mut() = Some(fake_language_server()));
@@ -1750,6 +1877,67 @@ fn language_server_features(cx: &mut TestAppContext) {
     cx.simulate_input("helper");
     cx.simulate_keystrokes("enter");
     wait_until(cx, |cx| selection(&editor, cx).start == 16);
+}
+
+#[gpui::test]
+fn workspace_symbols_are_searched_as_you_type(cx: &mut TestAppContext) {
+    init(cx);
+    let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    crate::lsp::TEST_LAUNCHER.with(|t| *t.borrow_mut() = Some(fake_language_server_with(log.clone())));
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("main.rs");
+    std::fs::write(
+        &file,
+        "fn main() {}
+fn helper() {}
+",
+    )
+    .unwrap();
+    let root = dir.path().to_path_buf();
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_folder(root.clone(), window, cx)));
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(file.clone(), window, cx)));
+    cx.run_until_parked();
+    let editor = ws.read_with(cx, |ws, _| ws.active_editor_for_test().unwrap());
+    wait_until(cx, |cx| !editor.read_with(cx, |e, _| e.diagnostics_for_test().is_empty())); // the server is up
+    let queries = || -> Vec<String> {
+        log.lock().unwrap().iter().filter_map(|m| m["workspaceSymbolQuery"].as_str().map(str::to_string)).collect()
+    };
+
+    // Ctrl+T lists what the server finds for an empty query, with kind,
+    // container and file.
+    cx.update(|window, cx| window.focus(&editor.focus_handle(cx)));
+    cx.simulate_keystrokes("ctrl-t");
+    wait_until(cx, |cx| {
+        ws.read_with(cx, |ws, cx| ws.palette_for_test().is_some_and(|p| p.read(cx).item_count_for_test() == 2))
+    });
+    let palette = ws.read_with(cx, |ws, _| ws.palette_for_test()).unwrap();
+    assert!(palette.read_with(cx, |p, _| p.mode() == crate::palette::PaletteMode::WorkspaceSymbols));
+    assert_eq!(palette.read_with(cx, |p, _| p.labels_for_test()), ["main", "helper"]);
+    assert_eq!(
+        palette.read_with(cx, |p, _| p.details_for_test()),
+        [Some("function  main.rs".to_string()), Some("function  tools · main.rs".to_string())]
+    );
+    assert_eq!(queries(), [""]);
+
+    // Typing asks again once it pauses: one request for the whole word.
+    for c in ["h", "e", "l", "p"] {
+        cx.simulate_input(c);
+    }
+    cx.executor().advance_clock(std::time::Duration::from_millis(300));
+    wait_until(cx, |cx| palette.read_with(cx, |p, _| p.item_count_for_test() == 1));
+    assert_eq!(queries(), ["", "help"]);
+    assert_eq!(palette.read_with(cx, |p, _| p.labels_for_test()), ["helper"]);
+
+    // An answer for an older query does not replace the list.
+    let stale = vec![("main".to_string(), None, file.clone(), Default::default(), ember_lsp::Encoding::Utf16)];
+    assert!(!palette.update(cx, |p, _| p.set_locations("", stale)));
+    assert_eq!(palette.read_with(cx, |p, _| p.labels_for_test()), ["helper"]);
+
+    // Enter jumps to the symbol.
+    cx.simulate_keystrokes("enter");
+    wait_until(cx, |cx| selection(&editor, cx) == (16..22));
+    assert!(ws.read_with(cx, |ws, _| ws.palette_for_test()).is_none());
 }
 
 #[gpui::test]
@@ -1987,7 +2175,7 @@ fn settings_page_changes_apply_at_once(cx: &mut TestAppContext) {
     cx.update(|window, cx| window.focus(&ws.focus_handle(cx)));
     cx.simulate_keystrokes("ctrl-,");
     let page = ws.read_with(cx, |ws, _| ws.settings_page_for_test()).expect("settings tab is shown");
-    assert_eq!(page.read_with(cx, |p, cx| p.visible_for_test(cx)), 29);
+    assert_eq!(page.read_with(cx, |p, cx| p.visible_for_test(cx)), 31);
 
     // Search narrows the list (labels, descriptions and keys).
     cx.update(|_, cx| page.update(cx, |p, cx| p.set_search_for_test("minimap", cx)));
@@ -2057,7 +2245,7 @@ fn plugin_settings_appear_in_the_settings_page_and_restart_the_plugin(cx: &mut T
     cx.update(|window, cx| window.focus(&ws.focus_handle(cx)));
     cx.simulate_keystrokes("ctrl-,");
     let page = ws.read_with(cx, |ws, _| ws.settings_page_for_test()).expect("settings tab is shown");
-    assert_eq!(page.read_with(cx, |p, cx| p.visible_for_test(cx)), 29 + 3);
+    assert_eq!(page.read_with(cx, |p, cx| p.visible_for_test(cx)), 31 + 3);
     cx.update(|_, cx| page.update(cx, |p, cx| p.set_search_for_test("word count", cx)));
     assert_eq!(page.read_with(cx, |p, cx| p.visible_for_test(cx)), 3, "the plugin's name finds its settings");
 
@@ -3667,6 +3855,181 @@ fn importing_vscode_keybindings_asks_then_rebinds(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn inlay_hints_are_drawn_inside_the_text_and_follow_edits(cx: &mut TestAppContext) {
+    init(cx);
+    crate::lsp::TEST_LAUNCHER.with(|t| *t.borrow_mut() = Some(fake_language_server()));
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("main.rs");
+    std::fs::write(&file, "fn main() {}\nfn helper() {}\n").unwrap();
+    let root = dir.path().to_path_buf();
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_folder(root.clone(), window, cx)));
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(file.clone(), window, cx)));
+    cx.run_until_parked();
+    let editor = ws.read_with(cx, |ws, _| ws.active_editor_for_test().unwrap());
+    let hints = |cx: &mut VisualTestContext| editor.read_with(cx, |e, _| e.inlay_hints_for_test().to_vec());
+
+    // The hint arrives once the server is ready (after a refresh and a retry) and is
+    // drawn in the row's text.
+    wait_until(cx, |cx| {
+        cx.executor().advance_clock(std::time::Duration::from_millis(600));
+        !hints(cx).is_empty()
+    });
+    assert_eq!(hints(cx), [crate::editor::InlayHint { pos: 24, label: " -> ()".into() }]);
+    cx.run_until_parked();
+    let rows = editor.read_with(cx, |e, _| e.row_texts_for_test());
+    assert_eq!(rows[1], "fn helper() -> () {}");
+    // The cursor after `)` is drawn past the hint; before it, where the text is.
+    let x = |pos: usize, cx: &mut VisualTestContext| editor.read_with(cx, |e, _| e.point_for_test(pos).unwrap().x);
+    let char_w = x(14, cx) - x(13, cx);
+    assert!(x(24, cx) - x(23, cx) > char_w * 6., "the hint takes room");
+
+    // Typing earlier on the line moves the hint with the text right away.
+    cx.update(|window, cx| window.focus(&editor.focus_handle(cx)));
+    cx.update(|_, cx| editor.update(cx, |e, cx| e.reveal_range(16..16, cx)));
+    cx.simulate_input("ab");
+    assert_eq!(hints(cx)[0].pos, 26);
+    cx.run_until_parked();
+    assert_eq!(editor.read_with(cx, |e, _| e.row_texts_for_test())[1], "fn abhelper() -> () {}");
+
+    // Switched off, hints are not drawn.
+    cx.update(|_, cx| {
+        gpui::BorrowAppContext::update_global::<SettingsState, _>(cx, |s, _| s.0.editor.inlay_hints = false)
+    });
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    assert_eq!(editor.read_with(cx, |e, _| e.row_texts_for_test())[1], "fn abhelper() {}");
+}
+
+#[gpui::test]
+fn merge_conflicts_resolve_from_inline_actions_and_commands(cx: &mut TestAppContext) {
+    use crate::editor::{AcceptBothChanges, AcceptCurrentChange, AcceptIncomingChange, NextConflict, PreviousConflict};
+    use ember_git::Resolution;
+    use gpui::{Modifiers, MouseButton};
+    let original = "top\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> feature\nmiddle\n<<<<<<< HEAD\na\n||||||| base\nold\n=======\nb\n>>>>>>> other\nend";
+    let (editor, cx) = editor_window(original, cx);
+    let line = |cx: &mut VisualTestContext| {
+        editor.read_with(cx, |e, _| e.state.buffer.char_to_line(e.state.selections().primary().head))
+    };
+    cx.run_until_parked();
+    // Three actions after each `<<<<<<<` line.
+    let lenses = editor.read_with(cx, |e, _| e.lenses_for_test());
+    assert_eq!(
+        lenses.iter().map(|l| (l.1, l.2)).collect::<Vec<_>>(),
+        [
+            (0, Resolution::Current),
+            (0, Resolution::Incoming),
+            (0, Resolution::Both),
+            (1, Resolution::Current),
+            (1, Resolution::Incoming),
+            (1, Resolution::Both),
+        ]
+    );
+
+    // A command keeps one side of the conflict below the cursor; undo restores it.
+    cx.dispatch_action(AcceptIncomingChange);
+    assert_eq!(
+        text(&editor, cx),
+        "top\ntheirs\nmiddle\n<<<<<<< HEAD\na\n||||||| base\nold\n=======\nb\n>>>>>>> other\nend"
+    );
+    cx.simulate_keystrokes("ctrl-z");
+    assert_eq!(text(&editor, cx), original);
+
+    // Next / Previous Conflict, wrapping around.
+    cx.simulate_keystrokes("ctrl-home");
+    cx.dispatch_action(NextConflict);
+    assert_eq!(line(cx), 1);
+    cx.dispatch_action(NextConflict);
+    assert_eq!(line(cx), 7);
+    cx.dispatch_action(NextConflict);
+    assert_eq!(line(cx), 1, "wraps to the first");
+    cx.dispatch_action(PreviousConflict);
+    assert_eq!(line(cx), 7, "and back to the last");
+
+    // Clicking "Accept Both Changes" on the second conflict: ours then theirs, no base.
+    cx.run_until_parked();
+    let lenses = editor.read_with(cx, |e, _| e.lenses_for_test());
+    let both = lenses.iter().find(|l| l.1 == 1 && l.2 == Resolution::Both).unwrap().0.center();
+    cx.simulate_mouse_down(both, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(both, MouseButton::Left, Modifiers::none());
+    assert_eq!(text(&editor, cx), "top\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> feature\nmiddle\na\nb\nend");
+
+    // With the cursor inside the first conflict, Accept Current keeps ours.
+    cx.simulate_keystrokes("ctrl-home down down");
+    cx.dispatch_action(AcceptCurrentChange);
+    assert_eq!(text(&editor, cx), "top\nours\nmiddle\na\nb\nend");
+    cx.run_until_parked();
+    assert!(editor.read_with(cx, |e, _| e.lenses_for_test()).is_empty(), "no conflicts left");
+    cx.dispatch_action(AcceptBothChanges);
+    assert_eq!(text(&editor, cx), "top\nours\nmiddle\na\nb\nend", "nothing to do");
+}
+
+#[gpui::test]
+fn merge_conflict_at_the_end_of_the_file(cx: &mut TestAppContext) {
+    // The end marker is the last line, with no newline after it.
+    let (editor, cx) = editor_window("x\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> feature", cx);
+    cx.dispatch_action(crate::editor::AcceptIncomingChange);
+    assert_eq!(text(&editor, cx), "x\ntheirs");
+}
+
+#[gpui::test]
+fn git_file_history_lists_commits_and_opens_their_changes(cx: &mut TestAppContext) {
+    init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path())
+        .map(|p| {
+            let s = p.to_string_lossy().to_string();
+            std::path::PathBuf::from(s.strip_prefix(r"\?\").unwrap_or(&s))
+        })
+        .unwrap();
+    git(&root, &["init", "-q", "-b", "main"]);
+    git(&root, &["config", "user.name", "Ember Test"]);
+    git(&root, &["config", "user.email", "test@example.invalid"]);
+    git(&root, &["config", "commit.gpgsign", "false"]);
+    git(&root, &["config", "core.autocrlf", "false"]);
+    let file = root.join("a.txt");
+    std::fs::write(&file, "one\ntwo\n").unwrap();
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-q", "-m", "First lines"]);
+    std::fs::write(&file, "one\nTWO\nthree\n").unwrap();
+    git(&root, &["commit", "-q", "-am", "Shout and add"]);
+    let older = git(&root, &["rev-parse", "--short", "HEAD~1"]).trim().to_string();
+
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    cx.update(|window, cx| window.focus(&ws.focus_handle(cx)));
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_folder(root.clone(), window, cx)));
+    cx.run_until_parked();
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(file.clone(), window, cx)));
+    cx.run_until_parked();
+
+    // The commits that changed the file, newest first, from the palette.
+    cx.dispatch_action(actions::GitFileHistory);
+    wait_until(cx, |cx| ws.read_with(cx, |ws, _| ws.palette_for_test()).is_some());
+    let palette = ws.read_with(cx, |ws, _| ws.palette_for_test().unwrap());
+    assert_eq!(palette.read_with(cx, |p, _| p.labels_for_test()), ["Shout and add", "First lines"]);
+
+    // Choosing the older one shows what it changed: the whole file, added.
+    cx.simulate_keystrokes("down enter");
+    wait_until(cx, |cx| {
+        ws.read_with(cx, |ws, _| ws.active_editor_for_test())
+            .is_some_and(|e| e.read_with(cx, |e, _| e.title()) == format!("a.txt ({older})"))
+    });
+    let diff = ws.read_with(cx, |ws, _| ws.active_editor_for_test().unwrap());
+    use ember_git::RowKind::*;
+    assert_eq!(diff.read_with(cx, |e, _| e.diff_kinds_for_test()), Some(vec![Added, Added]));
+    assert_eq!(text(&diff, cx), "one\ntwo");
+
+    // The newer one: the changed line and the added one.
+    cx.dispatch_action(actions::GitFileHistory);
+    wait_until(cx, |cx| ws.read_with(cx, |ws, _| ws.palette_for_test()).is_some());
+    cx.simulate_keystrokes("enter");
+    wait_until(cx, |cx| {
+        ws.read_with(cx, |ws, _| ws.active_editor_for_test())
+            .is_some_and(|e| e.read_with(cx, |e, _| e.diff_kinds_for_test()) == Some(vec![Same, Removed, Added, Added]))
+    });
+}
+
+#[gpui::test]
 fn multiline_input_moves_between_lines_and_keeps_pasted_newlines(cx: &mut TestAppContext) {
     init(cx);
     // In a 400 px wide box, as in a panel (on its own it would be 0 px wide).
@@ -3709,6 +4072,93 @@ fn multiline_input_moves_between_lines_and_keeps_pasted_newlines(cx: &mut TestAp
     assert!(sel.is_empty() && sel.start > 20 && sel.start < 80, "{sel:?}");
     cx.simulate_keystrokes("up");
     assert_eq!(input.read_with(cx, |i, _| i.selection_for_test()).0, 0..0);
+}
+
+#[gpui::test]
+fn lsp_settings_change_disable_and_add_servers(cx: &mut TestAppContext) {
+    use ember_lsp::serde_json::json;
+    init(cx);
+    let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let launches = std::sync::Arc::new(std::sync::Mutex::new(Vec::<(String, String, Vec<String>)>::new()));
+    let inner = named_language_servers(log.clone());
+    let recorded = launches.clone();
+    let launcher: crate::lsp::Launcher = std::sync::Arc::new(move |config, root, on_event| {
+        recorded.lock().unwrap().push((config.name.clone(), config.command.clone(), config.args.clone()));
+        inner(config, root, on_event)
+    });
+    crate::lsp::TEST_LAUNCHER.with(|t| *t.borrow_mut() = Some(launcher));
+    let set_lsp = |cx: &mut VisualTestContext, toml_text: &str| {
+        let table: std::collections::BTreeMap<String, ember_settings::LspServerSettings> =
+            toml::from_str(toml_text).unwrap();
+        cx.update(|_, cx| gpui::BorrowAppContext::update_global::<SettingsState, _>(cx, |s, _| s.0.lsp = table));
+        cx.run_until_parked();
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("proj");
+    std::fs::create_dir(&root).unwrap();
+    let file = root.join("main.rs");
+    std::fs::write(
+        &file,
+        "fn main() {}
+",
+    )
+    .unwrap();
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+
+    // (Opening a folder reads its settings, so they are set after.)
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_folder(root.clone(), window, cx)));
+    cx.run_until_parked();
+    // The built-in rust-analyzer with other arguments, settings and startup options.
+    set_lsp(
+        cx,
+        r#"
+        [rust-analyzer]
+        args = ["--log", "x"]
+        initialization_options = { cargo = { features = "all" } }
+        settings = { rust-analyzer = { checkOnSave = false } }
+        "#,
+    );
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(file.clone(), window, cx)));
+    cx.run_until_parked();
+    let editor = ws.read_with(cx, |ws, _| ws.active_editor_for_test().unwrap());
+    let messages = |cx: &mut VisualTestContext| {
+        editor.read_with(cx, |e, _| e.diagnostics_for_test().iter().map(|d| d.message.clone()).collect::<Vec<_>>())
+    };
+    let logged = |key: &str| log.lock().unwrap().iter().find(|(n, _)| n == key).map(|(_, v)| v.clone());
+    wait_until(cx, |cx| messages(cx) == ["rust-analyzer says hi"]);
+    assert_eq!(
+        launches.lock().unwrap()[0],
+        ("rust-analyzer".to_string(), "rust-analyzer".to_string(), vec!["--log".to_string(), "x".to_string()])
+    );
+    assert_eq!(logged("init:rust-analyzer"), Some(json!({"cargo": {"features": "all"}})));
+    wait_until(cx, |_| logged("rust-analyzer").is_some());
+    assert_eq!(logged("rust-analyzer"), Some(json!([{"rust-analyzer": {"checkOnSave": false}}])));
+
+    // Switched off, it stops and its problems go.
+    set_lsp(
+        cx,
+        "[rust-analyzer]
+enabled = false
+",
+    );
+    wait_until(cx, |cx| messages(cx).is_empty());
+
+    // A server of one's own for the language starts in its place.
+    set_lsp(
+        cx,
+        r#"
+        [rust-analyzer]
+        enabled = false
+        [my-rust]
+        command = "my-rust-ls"
+        args = ["--stdio"]
+        languages = ["rust"]
+        "#,
+    );
+    wait_until(cx, |cx| messages(cx) == ["my-rust says hi"]);
+    let last = launches.lock().unwrap().last().cloned().unwrap();
+    assert_eq!(last, ("my-rust".to_string(), "my-rust-ls".to_string(), vec!["--stdio".to_string()]));
+    assert_eq!(launches.lock().unwrap().len(), 2, "rust-analyzer wasn't started again");
 }
 
 #[gpui::test]
