@@ -449,6 +449,7 @@
 "debug.starting" = "Запуск {name}…"
 "debug.prelaunch_failed" = "Команда перед запуском не виконалася; налагодження не запущено."
 "debug.couldnt_start" = "Не вдалося запустити налагодження: {error}"
+"debug.run_in_terminal_failed" = "Не вдалося запустити {program} у терміналі"
 "debug.exited" = "Програма завершилася з кодом {code}."
 "debug.ended" = "Сеанс налагодження завершено."
 "debug.no_value" = "(немає значення)"

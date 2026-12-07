@@ -449,6 +449,7 @@
 "debug.starting" = "Démarrage de {name}…"
 "debug.prelaunch_failed" = "La commande de pré-lancement a échoué ; débogage non démarré."
 "debug.couldnt_start" = "Impossible de démarrer le débogage : {error}"
+"debug.run_in_terminal_failed" = "Impossible de démarrer {program} dans un terminal"
 "debug.exited" = "Le programme s'est terminé avec le code {code}."
 "debug.ended" = "Session de débogage terminée."
 "debug.no_value" = "(aucune valeur)"

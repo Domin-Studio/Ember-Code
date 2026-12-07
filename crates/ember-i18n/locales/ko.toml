@@ -449,6 +449,7 @@
 "debug.starting" = "{name} 시작하는 중…"
 "debug.prelaunch_failed" = "시작 전 명령이 실패하여 디버깅을 시작하지 않습니다."
 "debug.couldnt_start" = "디버깅을 시작할 수 없습니다: {error}"
+"debug.run_in_terminal_failed" = "터미널에서 {program}을(를) 시작할 수 없습니다"
 "debug.exited" = "프로그램이 코드 {code}(으)로 종료되었습니다."
 "debug.ended" = "디버그 세션이 종료되었습니다."
 "debug.no_value" = "(값 없음)"

@@ -449,6 +449,7 @@
 "debug.starting" = "Avvio di {name}…"
 "debug.prelaunch_failed" = "Il comando di pre-avvio non è riuscito; debug non avviato."
 "debug.couldnt_start" = "Impossibile avviare il debug: {error}"
+"debug.run_in_terminal_failed" = "Impossibile avviare {program} in un terminale"
 "debug.exited" = "Il programma è terminato con codice {code}."
 "debug.ended" = "Sessione di debug terminata."
 "debug.no_value" = "(nessun valore)"

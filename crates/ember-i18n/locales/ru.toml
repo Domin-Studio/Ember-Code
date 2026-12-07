@@ -449,6 +449,7 @@
 "debug.starting" = "Запуск {name}…"
 "debug.prelaunch_failed" = "Команда перед запуском не выполнилась; отладка не запущена."
 "debug.couldnt_start" = "Не удалось запустить отладку: {error}"
+"debug.run_in_terminal_failed" = "Не удалось запустить {program} в терминале"
 "debug.exited" = "Программа завершилась с кодом {code}."
 "debug.ended" = "Сеанс отладки завершён."
 "debug.no_value" = "(нет значения)"

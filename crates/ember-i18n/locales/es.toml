@@ -449,6 +449,7 @@
 "debug.starting" = "Iniciando {name}…"
 "debug.prelaunch_failed" = "Falló el comando previo; no se inicia la depuración."
 "debug.couldnt_start" = "No se pudo iniciar la depuración: {error}"
+"debug.run_in_terminal_failed" = "No se pudo iniciar {program} en un terminal"
 "debug.exited" = "El programa terminó con el código {code}."
 "debug.ended" = "Sesión de depuración terminada."
 "debug.no_value" = "(sin valor)"

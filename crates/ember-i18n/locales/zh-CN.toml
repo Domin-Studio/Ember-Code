@@ -449,6 +449,7 @@
 "debug.starting" = "正在启动 {name}…"
 "debug.prelaunch_failed" = "启动前命令失败；未开始调试。"
 "debug.couldnt_start" = "无法开始调试：{error}"
+"debug.run_in_terminal_failed" = "无法在终端中启动 {program}"
 "debug.exited" = "程序已退出，代码为 {code}。"
 "debug.ended" = "调试会话已结束。"
 "debug.no_value" = "（无值）"

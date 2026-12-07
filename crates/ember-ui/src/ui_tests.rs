@@ -2651,6 +2651,115 @@ fn debugging_exception_filters_and_threads(cx: &mut TestAppContext) {
     wait_until(cx, |cx| debug.read_with(cx, |d, _| d.state == crate::debug::State::Idle));
 }
 
+/// A folder with prog.py and a launch.toml for the fake adapter, opened in a
+/// workspace with prog.py active and focused.
+fn fake_debug_workspace<'a>(
+    extra: &str,
+    cx: &'a mut TestAppContext,
+) -> (Entity<Workspace>, Entity<Editor>, std::path::PathBuf, tempfile::TempDir, &'a mut VisualTestContext) {
+    init(cx);
+    crate::debug::TEST_DAP_LAUNCHER.with(|l| *l.borrow_mut() = Some(crate::debug::fake_launcher()));
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let file = root.join("prog.py");
+    std::fs::write(&file, "a = 1\nb = 2\nanswer = 42\nprint(answer)\n").unwrap();
+    std::fs::create_dir(root.join(".ember")).unwrap();
+    std::fs::write(
+        root.join(".ember/launch.toml"),
+        format!(
+            "[[configuration]]\nname = \"Fake\"\ntype = \"custom\"\nadapter = [\"fake-adapter\"]\nprogram = \"${{file}}\"\n{extra}"
+        ),
+    )
+    .unwrap();
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_folder(root.clone(), window, cx)));
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(file.clone(), window, cx)));
+    cx.run_until_parked();
+    let editor = ws.read_with(cx, |ws, _| ws.active_editor_for_test().unwrap());
+    cx.update(|window, cx| window.focus(&editor.focus_handle(cx)));
+    (ws, editor, file, dir, cx)
+}
+
+#[gpui::test]
+fn breakpoints_follow_edits(cx: &mut TestAppContext) {
+    let (ws, editor, file, _dir, cx) = fake_debug_workspace("", cx);
+    let debug = ws.read_with(cx, |ws, _| ws.debug_for_test());
+    let lines = |cx: &mut VisualTestContext| {
+        let model: Vec<usize> = debug.read_with(cx, |d, _| d.lines_for(&file).iter().map(|(l, _)| l + 1).collect());
+        let gutter: Vec<usize> =
+            editor.read_with(cx, |e, _| e.debug_marks_for_test().0.iter().map(|l| l + 1).collect());
+        assert_eq!(model, gutter, "the gutter shows the debugger's breakpoints");
+        model
+    };
+
+    // Breakpoints on "answer = 42" (3) and "print(answer)" (4).
+    cx.simulate_keystrokes("ctrl-home down down f9 down f9");
+    assert_eq!(lines(cx), [3, 4]);
+
+    // A new line above moves both down.
+    cx.simulate_keystrokes("ctrl-home enter");
+    cx.run_until_parked();
+    assert_eq!(lines(cx), [4, 5]);
+
+    // Typing on a breakpoint's line, even at its start, keeps it there.
+    cx.simulate_keystrokes("ctrl-home down down down");
+    cx.simulate_input("x");
+    cx.run_until_parked();
+    assert_eq!(lines(cx), [4, 5]);
+    cx.simulate_keystrokes("backspace");
+
+    // Deleting the two lines above moves them up.
+    cx.simulate_keystrokes("ctrl-home shift-down shift-down backspace");
+    cx.run_until_parked();
+    assert_eq!(lines(cx), [2, 3]);
+
+    // Joining the two lines leaves one breakpoint.
+    cx.simulate_keystrokes("ctrl-home down end delete");
+    cx.run_until_parked();
+    assert_eq!(lines(cx), [2]);
+    assert_eq!(editor.read_with(cx, |e, _| e.state.buffer.text()), "b = 2\nanswer = 42print(answer)\n");
+
+    // Undo brings the text back, and the breakpoint goes down with its line
+    // (the merged one isn't restored).
+    cx.simulate_keystrokes("ctrl-z");
+    cx.run_until_parked();
+    assert_eq!(lines(cx), [2]);
+
+    // A conditional breakpoint keeps its condition when it moves, and a
+    // running session hears about the move.
+    let bp = crate::debug::Breakpoint { condition: "answer > 1".into(), ..Default::default() };
+    cx.update(|_, cx| debug.update(cx, |d, cx| d.set_breakpoint(file.clone(), 2, bp, cx)));
+    cx.simulate_keystrokes("f5");
+    wait_until(cx, |cx| debug.read_with(cx, |d, _| d.state == crate::debug::State::Stopped && !d.frames.is_empty()));
+    cx.update(|window, cx| window.focus(&editor.focus_handle(cx)));
+    cx.simulate_keystrokes("ctrl-home enter");
+    wait_until(cx, |cx| debug.read_with(cx, |d, _| d.console.iter().any(|(_, t)| t == "bp 3 if answer > 1")));
+    assert_eq!(
+        debug.read_with(cx, |d, _| d.breakpoint(&file, 3).map(|b| b.condition.clone())),
+        Some("answer > 1".into())
+    );
+    cx.update(|_, cx| debug.update(cx, |d, cx| d.stop(cx)));
+}
+
+#[gpui::test]
+fn a_debug_adapter_can_run_the_program_in_a_terminal(cx: &mut TestAppContext) {
+    let args = if cfg!(windows) {
+        r#"["cmd", "/d", "/c", "echo got %EMBER_FAKE%"]"#
+    } else {
+        r#"["sh", "-c", "echo got $EMBER_FAKE"]"#
+    };
+    let extra = format!("extra = {{ console = \"integratedTerminal\", terminalArgs = {args} }}\n");
+    let (ws, _editor, _file, _dir, cx) = fake_debug_workspace(&extra, cx);
+    let debug = ws.read_with(cx, |ws, _| ws.debug_for_test());
+    cx.simulate_keystrokes("f5");
+    wait_until(cx, |cx| debug.read_with(cx, |d, _| d.console.iter().any(|(_, t)| t == "runInTerminal ok")));
+    let panel = ws.read_with(cx, |ws, _| ws.terminal_for_test()).expect("the terminal panel opens");
+    let view = panel.read_with(cx, |p, _| p.active_view()).unwrap();
+    assert_eq!(view.read_with(cx, |v, _| v.title().to_string()), "Fake program");
+    wait_until_for(cx, 30, |cx| view.read_with(cx, |v, _| v.screen_for_test()).contains("got from-the-adapter"));
+    cx.update(|_, cx| debug.update(cx, |d, cx| d.stop(cx)));
+}
+
 #[test]
 fn plugin_programs_run_scripts_through_cmd() {
     let dir = tempfile::tempdir().unwrap();

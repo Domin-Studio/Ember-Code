@@ -37,6 +37,8 @@ Unsaved files are saved before a session starts.
   e.g. `total is {total}`. That makes it a *logpoint*.
 
 The gutter shows a dot with a bar for a conditional breakpoint and a rounded square for a logpoint.
+Breakpoints move with their code as you edit: add lines above one and it moves down; delete lines above
+it and it moves up. If two end up on the same line (when you join lines, for example), one is kept.
 Changes reach a running session at once. Support depends on the adapter (debugpy, lldb-dap and
 CodeLLDB support all three).
 
@@ -70,6 +72,7 @@ program = "${workspace}/target/debug/my-app"
 args = ["--verbose"]
 pre_launch = "cargo build"      # must succeed before the session starts
 stop_on_entry = false
+console = "terminal"            # run the program in a terminal tab (so it can read input)
 env = { RUST_LOG = "debug" }
 extra = { sourceLanguages = ["rust"] }   # passed to the adapter as is
 ```
@@ -77,7 +80,13 @@ extra = { sourceLanguages = ["rust"] }   # passed to the adapter as is
 `${workspace}` is the open folder (VS Code's `${workspaceFolder}` works too) and `${file}` the active file. `request` is `launch` (default) or
 `attach` (put the adapter's attach arguments, such as `pid`, in `extra`).
 
+### Running in a terminal
+With `console = "terminal"`, the adapter asks Ember Code to start the program in a terminal tab instead
+of sending its output to the Debug Console, so programs that read input (`input()`, `std::io::stdin`) work.
+This works with debugpy, lldb-dap and CodeLLDB. The tab stays open after the program ends; press Enter to close it.
+
 ## Not yet
-Breakpoints that follow edits (they keep their line numbers), adapters that need *run in terminal*,
-and exception filter conditions (`supportsExceptionFilterOptions`). Exception filter choices are not
-saved when Ember Code closes.
+Exception filter conditions (`supportsExceptionFilterOptions`). Exception filter choices are not
+saved when Ember Code closes. A breakpoint dropped because two met on one line doesn't come back with Undo. In a
+terminal, the adapter can add environment variables but can't remove them. *External* terminals aren't
+supported: the program always runs in a terminal tab.

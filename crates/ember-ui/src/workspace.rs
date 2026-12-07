@@ -253,6 +253,9 @@ impl Workspace {
                 }
                 crate::debug::DebugEvent::Breakpoints => this.push_debug_marks(cx),
                 crate::debug::DebugEvent::Notice(m, e) => this.notify(m.clone(), *e, cx),
+                crate::debug::DebugEvent::RunInTerminal(seq, request) => {
+                    this.run_in_terminal(*seq, request.clone(), window, cx)
+                }
             });
         let debug_panel = cx.new(|cx| crate::debug::DebugPanel::new(debug.clone(), cx));
         let claude = cx.new(crate::claude_panel::ClaudePanel::new);
@@ -1049,6 +1052,12 @@ impl Workspace {
                         this.edit_breakpoint(path, *line + 1, window, cx);
                     }
                 }
+                EditorEvent::BreakpointsMoved(moves) => {
+                    if let Some(path) = editor.read(cx).path().map(Path::to_path_buf) {
+                        let moves: Vec<(usize, usize)> = moves.iter().map(|(a, b)| (a + 1, b + 1)).collect();
+                        this.debug.update(cx, |d, cx| d.move_breakpoints(&path, &moves, cx));
+                    }
+                }
                 EditorEvent::FormatAndSave => {
                     let editor = editor.clone();
                     this.lsp.update(cx, |l, cx| l.format_and_save(editor, cx));
@@ -1458,6 +1467,29 @@ impl Workspace {
         let panel = self.terminal_panel(window, cx);
         self.terminal_visible = true;
         panel.update(cx, |p, cx| p.run_program(profile, window, cx));
+        cx.notify();
+    }
+
+    /// Starts a program the debug adapter asked for in a terminal tab, then
+    /// answers the adapter. Variables the adapter asks to remove are left as
+    /// they are (a terminal can only add variables).
+    fn run_in_terminal(
+        &mut self,
+        seq: i64,
+        request: ember_dap::RunInTerminal,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((program, args)) = request.args.split_first() else { return };
+        let mut profile = ember_terminal::Profile::new(&request.title, program, &[]);
+        profile.args = args.to_vec();
+        profile.env = request.env.iter().filter_map(|(k, v)| Some((k.clone(), v.clone()?))).collect();
+        let panel = self.terminal_panel(window, cx);
+        self.terminal_visible = true;
+        let cwd = request.cwd.map(PathBuf::from);
+        let opened = panel.update(cx, |p, cx| p.run_program_in(profile, cwd, window, cx));
+        let result = if opened { Ok(()) } else { Err(tf("debug.run_in_terminal_failed", &[("program", program)])) };
+        self.debug.update(cx, |d, _| d.respond_run_in_terminal(seq, result));
         cx.notify();
     }
 
