@@ -250,9 +250,12 @@
 "search.replaced" = "{files} dosyada {matches} eşleşme değiştirildi."
 
 "cmd.git_open_changes" = "Git: Değişiklikleri Aç"
+"cmd.git_open_changes_side" = "Git: Değişiklikleri yan yana aç"
 "cmd.git_stash" = "Git: Stash (İzlenmeyenler Dahil)"
 "cmd.git_stash_pop" = "Git: Son Stash'i Uygula"
 "git.diff_title" = "{name} (değişiklikler)"
+"git.diff_old" = "{name} (HEAD)"
+"git.diff_new" = "{name} (çalışma ağacı)"
 "git.blame_uncommitted" = "Siz • Commit edilmemiş değişiklikler"
 "git.no_file" = "Önce bir dosya açın."
 "git.stash" = "Stash yapılıyor"

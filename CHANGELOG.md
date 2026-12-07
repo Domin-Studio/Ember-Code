@@ -4,6 +4,9 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 ### Added
+- **Git: Open Changes Side by Side** shows the file at HEAD on the left and the working tree on the right,
+  in two editor columns. Changed lines line up, with blank filler rows where one side has no matching line,
+  and the two sides scroll together.
 - **View: Split Editor Down** (`Ctrl+K Ctrl+\`) opens the active file in a new group below the current one.
   Editor groups are now arranged in columns of stacked groups. Drag the line between two stacked groups to
   resize them (each keeps at least 80 px), or double-click it to make the column's groups equal. Moving a

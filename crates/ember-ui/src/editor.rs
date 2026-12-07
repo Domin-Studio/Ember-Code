@@ -62,6 +62,19 @@ pub enum EditorEvent {
     EditBreakpoint(usize),
 }
 
+/// Scroll position shared by editors that scroll together (the two sides of
+/// a side-by-side diff); see [`Editor::link_scroll`].
+pub type ScrollLink = std::rc::Rc<std::cell::RefCell<SharedScroll>>;
+
+#[derive(Default)]
+pub struct SharedScroll {
+    scroll: Point<f32>,
+    /// Goes up on every change.
+    seq: u64,
+    /// The linked editors, redrawn when one of them scrolls.
+    members: Vec<gpui::EntityId>,
+}
+
 /// A generated inline diff shown in a read-only editor.
 struct DiffDecor {
     /// The file it compares, and the tab title.
@@ -80,6 +93,10 @@ pub struct Editor {
     language: Language,
     focus_handle: FocusHandle,
     scroll: Point<f32>,
+    /// Shared with another editor that scrolls along (the counter last seen),
+    /// and the scroll position after the last layout.
+    scroll_link: Option<(ScrollLink, u64)>,
+    laid_out_scroll: Point<f32>,
     marked_range: Option<Range<usize>>,
     layout: Option<LayoutSnapshot>,
     selecting: bool,
@@ -427,6 +444,8 @@ impl Editor {
             language,
             focus_handle: cx.focus_handle(),
             scroll: point(0., 0.),
+            scroll_link: None,
+            laid_out_scroll: point(0., 0.),
             marked_range: None,
             layout: None,
             selecting: false,
@@ -858,6 +877,45 @@ impl Editor {
         self.language
     }
 
+    /// One side of a side-by-side diff of `of`: the old text (`old_side`)
+    /// or the new one, with filler rows facing lines of the other side.
+    pub fn new_diff_side(
+        of: PathBuf,
+        title: String,
+        rows: Vec<ember_git::DiffRow>,
+        old_side: bool,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut editor = Self::new_diff(of, title, rows.clone(), cx);
+        let width = rows.iter().filter_map(|r| if old_side { r.old } else { r.new }).max().unwrap_or(1);
+        let width = width.to_string().len();
+        if let Some(diff) = editor.diff.as_mut() {
+            diff.gutter = rows
+                .iter()
+                .map(|r| {
+                    let n = if old_side { r.old } else { r.new };
+                    let sign = match r.kind {
+                        ember_git::RowKind::Added => "+",
+                        ember_git::RowKind::Removed => "−",
+                        _ => " ",
+                    };
+                    format!("{:>width$} {sign}", n.map_or(String::new(), |n| n.to_string()))
+                })
+                .collect();
+        }
+        editor
+    }
+
+    /// Scrolls together with every other editor given the same `link`.
+    pub fn link_scroll(&mut self, link: ScrollLink, cx: &mut Context<Self>) {
+        let seen = {
+            let mut shared = link.borrow_mut();
+            shared.members.push(cx.entity_id());
+            shared.seq
+        };
+        self.scroll_link = Some((link, seen));
+    }
+
     /// A read-only inline diff of `of` (removed and added lines interleaved).
     pub fn new_diff(of: PathBuf, title: String, rows: Vec<ember_git::DiffRow>, cx: &mut Context<Self>) -> Self {
         let text = rows.iter().map(|r| r.text.as_str()).collect::<Vec<_>>().join("\n");
@@ -873,7 +931,7 @@ impl Editor {
                 let sign = match r.kind {
                     ember_git::RowKind::Added => "+",
                     ember_git::RowKind::Removed => "−",
-                    ember_git::RowKind::Same => " ",
+                    ember_git::RowKind::Same | ember_git::RowKind::Filler => " ",
                 };
                 format!("{:>width$} {:>width$} {sign}", num(r.old), num(r.new))
             })
@@ -1776,7 +1834,7 @@ impl Element for EditorElement {
 
         let (added, modified, deleted) = (theme.ui.success, theme.ui.warning, theme.ui.error);
         let (diag_error, diag_warning, diag_info) = (theme.ui.error, theme.ui.warning, theme.ui.info);
-        self.editor.update(cx, |ed, _| {
+        self.editor.update(cx, |ed, ecx| {
             ed.sync_syntax();
             ed.sync_hunks();
             let line_count = ed.state.buffer.len_lines();
@@ -1837,7 +1895,38 @@ impl Element for EditorElement {
                 }
                 ed.autoscroll = false;
             }
+            // Linked editors: take a scroll the other one made since the last
+            // frame, unless this one scrolled itself.
+            let mut adopted = false;
+            if let Some((link, seen)) = ed.scroll_link.as_mut() {
+                let shared = link.borrow();
+                if shared.seq != *seen && ed.scroll == ed.laid_out_scroll {
+                    ed.scroll = shared.scroll;
+                    *seen = shared.seq;
+                    adopted = true;
+                }
+            }
             ed.scroll.y = ed.scroll.y.clamp(0., (rows_total.saturating_sub(1)) as f32 * lh);
+            if ed.scroll != ed.laid_out_scroll
+                && !adopted
+                && let Some((link, seen)) = ed.scroll_link.as_mut()
+            {
+                // Tell the others; they follow when they are next drawn.
+                let mut shared = link.borrow_mut();
+                shared.seq += 1;
+                shared.scroll = ed.scroll;
+                *seen = shared.seq;
+                let me = ecx.entity_id();
+                let others: Vec<gpui::EntityId> = shared.members.iter().copied().filter(|m| *m != me).collect();
+                drop(shared);
+                // After this frame: a redraw asked for while drawing is dropped.
+                ecx.defer(move |cx| {
+                    for other in others {
+                        cx.notify(other);
+                    }
+                });
+            }
+            ed.laid_out_scroll = ed.scroll;
 
             let first = (ed.scroll.y / lh).floor() as usize;
             let y0 = bounds.top() + px(first as f32 * lh - ed.scroll.y);
@@ -1935,14 +2024,16 @@ impl Element for EditorElement {
             if let Some(diff) = &ed.diff {
                 for d in &lines {
                     let tint = match diff.kinds.get(d.line) {
-                        Some(ember_git::RowKind::Added) => Some(added),
-                        Some(ember_git::RowKind::Removed) => Some(deleted),
+                        Some(ember_git::RowKind::Added) => Some(added.with_alpha(0x26)),
+                        Some(ember_git::RowKind::Removed) => Some(deleted.with_alpha(0x26)),
+                        // Rows with nothing on this side are shaded.
+                        Some(ember_git::RowKind::Filler) => Some(theme.ui.text_muted.with_alpha(0x14)),
                         _ => None,
                     };
                     if let Some(tint) = tint {
                         diff_bg.push(fill(
                             Bounds::new(point(bounds.left(), d.y), size(bounds.size.width, line_height)),
-                            c(tint.with_alpha(0x26)),
+                            c(tint),
                         ));
                     }
                 }

@@ -250,9 +250,12 @@
 "search.replaced" = "Заменено {matches} совпадений в {files} файлах."
 
 "cmd.git_open_changes" = "Git: Открыть изменения"
+"cmd.git_open_changes_side" = "Git: Открыть изменения рядом"
 "cmd.git_stash" = "Git: Спрятать изменения (с неотслеживаемыми)"
 "cmd.git_stash_pop" = "Git: Применить последний stash"
 "git.diff_title" = "{name} (изменения)"
+"git.diff_old" = "{name} (HEAD)"
+"git.diff_new" = "{name} (рабочее дерево)"
 "git.blame_uncommitted" = "Вы • Незакоммиченные изменения"
 "git.no_file" = "Сначала откройте файл."
 "git.stash" = "Сохранение в stash"

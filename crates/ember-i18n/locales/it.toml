@@ -250,9 +250,12 @@
 "search.replaced" = "Sostituite {matches} occorrenza/e in {files} file."
 
 "cmd.git_open_changes" = "Git: Apri modifiche"
+"cmd.git_open_changes_side" = "Git: Apri modifiche affiancate"
 "cmd.git_stash" = "Git: Stash (inclusi file non tracciati)"
 "cmd.git_stash_pop" = "Git: Applica l'ultimo stash"
 "git.diff_title" = "{name} (modifiche)"
+"git.diff_old" = "{name} (HEAD)"
+"git.diff_new" = "{name} (albero di lavoro)"
 "git.blame_uncommitted" = "Tu • Modifiche non committate"
 "git.no_file" = "Apri prima un file."
 "git.stash" = "Stash in corso"

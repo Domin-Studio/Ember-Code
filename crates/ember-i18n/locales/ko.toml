@@ -250,9 +250,12 @@
 "search.replaced" = "{files}개 파일에서 {matches}개를 바꿨습니다."
 
 "cmd.git_open_changes" = "Git: 변경 내용 열기"
+"cmd.git_open_changes_side" = "Git: 변경 내용을 나란히 열기"
 "cmd.git_stash" = "Git: 스태시(추적되지 않은 파일 포함)"
 "cmd.git_stash_pop" = "Git: 최근 스태시 적용"
 "git.diff_title" = "{name} (변경 내용)"
+"git.diff_old" = "{name} (HEAD)"
+"git.diff_new" = "{name} (작업 트리)"
 "git.blame_uncommitted" = "나 • 커밋되지 않은 변경 내용"
 "git.no_file" = "먼저 파일을 여세요."
 "git.stash" = "스태시하는 중"

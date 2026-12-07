@@ -784,6 +784,71 @@ impl Workspace {
         .detach();
     }
 
+    /// Shows the changes in `path` against the last commit side by side: the
+    /// committed text in this group, the current text in a new column to its
+    /// right, scrolling together. Earlier diffs of the file are closed.
+    pub fn open_diff_side_by_side(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(repo) = self.git.read(cx).repo.clone() else {
+            self.notify(t("git.not_repo"), false, cx);
+            return;
+        };
+        let unsaved = self
+            .all_editors()
+            .iter()
+            .find(|e| e.read(cx).path() == Some(path.as_path()))
+            .map(|e| e.read(cx).state.buffer.text());
+        let p = path.clone();
+        let sides = cx.background_spawn(async move {
+            let base = repo.head_text(&p).unwrap_or_default();
+            let current = unsaved
+                .or_else(|| std::fs::read(&p).ok().map(|b| String::from_utf8_lossy(&b).replace("\r\n", "\n")))
+                .unwrap_or_default();
+            ember_git::side_by_side(&base, &current)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let (old, new) = sides.await;
+            this.update_in(cx, |this, window, cx| {
+                while let Some(e) =
+                    this.all_editors().into_iter().find(|e| e.read(cx).diff_of() == Some(path.as_path()))
+                {
+                    this.remove_editor(&e, window, cx);
+                }
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let link: crate::editor::ScrollLink = Default::default();
+                let left = cx.new(|cx| {
+                    let title = tf("git.diff_old", &[("name", &name)]);
+                    let mut e = Editor::new_diff_side(path.clone(), title, old, true, cx);
+                    e.link_scroll(link.clone(), cx);
+                    e
+                });
+                let right = cx.new(|cx| {
+                    let title = tf("git.diff_new", &[("name", &name)]);
+                    let mut e = Editor::new_diff_side(path.clone(), title, new, false, cx);
+                    e.link_scroll(link, cx);
+                    e
+                });
+                this.insert_editor(left, window, cx);
+                this.insert_in_new_column(right, window, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Adds `editor` in a new column right of the focused group's column,
+    /// which gives it half of its width.
+    fn insert_in_new_column(&mut self, editor: Entity<Editor>, window: &mut Window, cx: &mut Context<Self>) {
+        let col = self.column_of(self.group);
+        let half = self.cur().weight / 2.;
+        for grp in &mut self.groups[col.clone()] {
+            grp.weight = half;
+        }
+        let column = self.new_column_id();
+        self.groups.insert(col.end, EditorGroup { weight: half, column, ..Default::default() });
+        self.group = col.end;
+        self.insert_editor(editor, window, cx);
+    }
+
     /// Looks up who last changed `line` (after a pause) and shows it inline.
     fn request_blame(&mut self, editor: Entity<Editor>, line: usize, cx: &mut Context<Self>) {
         self.blame_task = None;
@@ -813,6 +878,13 @@ impl Workspace {
             };
             editor.update(cx, |e, cx| e.set_annotation(line, version, text, cx)).ok();
         }));
+    }
+
+    fn on_git_open_changes_side(&mut self, _: &GitOpenChangesSideBySide, window: &mut Window, cx: &mut Context<Self>) {
+        match self.active_editor().and_then(|e| e.read(cx).path().map(Path::to_path_buf)) {
+            Some(path) => self.open_diff_side_by_side(path, window, cx),
+            None => self.notify(t("git.no_file"), false, cx),
+        }
     }
 
     fn on_git_open_changes(&mut self, _: &GitOpenChanges, window: &mut Window, cx: &mut Context<Self>) {
@@ -1602,15 +1674,7 @@ impl Workspace {
         let Some(editor) = self.active_editor().cloned() else { return };
         let view = editor.update(cx, |e, cx| e.new_view(cx));
         // A new column right of this one takes half of its width; the others keep theirs.
-        let col = self.column_of(self.group);
-        let half = self.cur().weight / 2.;
-        for grp in &mut self.groups[col.clone()] {
-            grp.weight = half;
-        }
-        let column = self.new_column_id();
-        self.groups.insert(col.end, EditorGroup { weight: half, column, ..Default::default() });
-        self.group = col.end;
-        self.insert_editor(view, window, cx);
+        self.insert_in_new_column(view, window, cx);
     }
 
     /// Opens the active editor again in a new group below it.
@@ -2082,6 +2146,13 @@ impl Workspace {
     #[cfg(test)]
     pub(crate) fn explorer_for_test(&self) -> Entity<Explorer> {
         self.explorer.clone()
+    }
+
+    /// The active tab of group `g` (tests only).
+    #[cfg(test)]
+    pub(crate) fn group_editor_for_test(&self, g: usize) -> Option<Entity<Editor>> {
+        let group = self.groups.get(g)?;
+        group.editors.get(group.active).cloned()
     }
 
     #[cfg(test)]
@@ -3715,6 +3786,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_git_push))
             .on_action(cx.listener(Self::on_git_fetch))
             .on_action(cx.listener(Self::on_git_open_changes))
+            .on_action(cx.listener(Self::on_git_open_changes_side))
             .on_action(cx.listener(Self::on_git_stash))
             .on_action(cx.listener(Self::on_git_stash_pop))
             .on_action(cx.listener(Self::on_git_refresh))
