@@ -4,11 +4,13 @@
 
 mod keys;
 mod links;
+mod mouse;
 mod palette;
 mod profiles;
 
 pub use keys::{Key, key_bytes};
 pub use links::{Link, link_at, links_in};
+pub use mouse::{MouseAction, MouseButton, MouseEncoding, MouseModifiers, mouse_report};
 pub use palette::{Palette, Rgb};
 pub use profiles::{Profile, detect_profiles, resolve_profile};
 
@@ -154,6 +156,8 @@ pub struct Terminal {
     listener: Listener,
     /// Input sent before the process started, delivered when it does.
     early_input: std::sync::Mutex<Vec<Vec<u8>>>,
+    /// A copy of all input sent, while recording (tests).
+    recorded: std::sync::Mutex<Option<Vec<Vec<u8>>>>,
 }
 
 impl Terminal {
@@ -207,6 +211,7 @@ impl Terminal {
             pending: Some(options),
             listener,
             early_input: Default::default(),
+            recorded: Default::default(),
         }
     }
 
@@ -240,10 +245,37 @@ impl Terminal {
     pub fn write(&self, bytes: impl Into<Cow<'static, [u8]>>) {
         // Typing jumps back to the live screen, like other terminals.
         self.term.lock().scroll_display(Scroll::Bottom);
+        self.send(bytes.into().into_owned());
+    }
+
+    /// Delivers input to the process (queued until it starts).
+    fn send(&self, bytes: Vec<u8>) {
+        if let Some(log) = self.recorded.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            log.push(bytes.clone());
+        }
         match &self.notifier {
             Some(n) => n.notify(bytes),
-            None => self.early_input.lock().unwrap_or_else(|e| e.into_inner()).push(bytes.into().into_owned()),
+            None => self.early_input.lock().unwrap_or_else(|e| e.into_inner()).push(bytes),
         }
+    }
+
+    /// Starts keeping a copy of the input sent to the process (for tests).
+    #[doc(hidden)]
+    pub fn record_input_for_test(&self) {
+        *self.recorded.lock().unwrap_or_else(|e| e.into_inner()) = Some(Vec::new());
+    }
+
+    /// The input sent since the last call (while recording).
+    #[doc(hidden)]
+    pub fn recorded_input_for_test(&self) -> Vec<Vec<u8>> {
+        self.recorded.lock().unwrap_or_else(|e| e.into_inner()).as_mut().map(std::mem::take).unwrap_or_default()
+    }
+
+    /// Processes `bytes` as if the program had printed them (for tests).
+    #[doc(hidden)]
+    pub fn feed_for_test(&self, bytes: &[u8]) {
+        let mut parser: alacritty_terminal::vte::ansi::Processor = Default::default();
+        parser.advance(&mut *self.term.lock(), bytes);
     }
 
     /// Sends typed text.
@@ -296,6 +328,41 @@ impl Terminal {
     /// True while a full-screen program (less, vim, htop…) uses the alternate screen.
     pub fn is_alt_screen(&self) -> bool {
         self.term.lock().mode().contains(TermMode::ALT_SCREEN)
+    }
+
+    /// Whether the running program has asked for the mouse (then clicks,
+    /// and possibly motion, go to it instead of selecting text).
+    pub fn wants_mouse(&self) -> bool {
+        self.term.lock().mode().intersects(TermMode::MOUSE_MODE)
+    }
+
+    /// Sends a mouse event at a screen cell to the program, if it asked for
+    /// the mouse. Returns whether the program owns the mouse (the event is
+    /// then not for selecting, even if it was a kind the program didn't ask
+    /// to be told about).
+    pub fn report_mouse(
+        &self,
+        button: Option<MouseButton>,
+        action: MouseAction,
+        row: usize,
+        col: usize,
+        mods: MouseModifiers,
+    ) -> bool {
+        let mode = *self.term.lock().mode();
+        if !mode.intersects(TermMode::MOUSE_MODE) {
+            return false;
+        }
+        let wanted = match action {
+            MouseAction::Press | MouseAction::Release => true,
+            MouseAction::Move if button.is_some() => mode.intersects(TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION),
+            MouseAction::Move => mode.contains(TermMode::MOUSE_MOTION),
+        };
+        let encoding =
+            MouseEncoding { sgr: mode.contains(TermMode::SGR_MOUSE), utf8: mode.contains(TermMode::UTF8_MOUSE) };
+        if wanted && let Some(bytes) = mouse_report(button, action, row, col, mods, encoding) {
+            self.send(bytes);
+        }
+        true
     }
 
     /// Scrolls the view (positive = back into history).
@@ -466,6 +533,48 @@ mod tests {
             assert!(Instant::now() < deadline, "'{needle}' never appeared. Screen:\n{text}");
             std::thread::sleep(Duration::from_millis(50));
         }
+    }
+
+    #[test]
+    fn mouse_reports_follow_the_modes_the_program_set() {
+        let profile = Profile::new("none", "none", &[]);
+        let term = Terminal::spawn_deferred(profile, None, size(), 100, |_| {});
+        let left = Some(MouseButton::Left);
+        let none = MouseModifiers::default();
+        let report = |button, action, row, col| term.report_mouse(button, action, row, col, none);
+        term.record_input_for_test();
+
+        // No mouse mode: nothing is sent and the caller selects text.
+        assert!(!term.wants_mouse());
+        assert!(!report(left, MouseAction::Press, 0, 0));
+        assert!(term.recorded_input_for_test().is_empty());
+
+        // Clicks only (?1000h), SGR coordinates (?1006h).
+        term.feed_for_test(b"\x1b[?1000h\x1b[?1006h");
+        assert!(term.wants_mouse());
+        assert!(report(left, MouseAction::Press, 2, 4));
+        assert!(report(left, MouseAction::Move, 2, 5), "a drag still belongs to the program");
+        assert!(report(left, MouseAction::Release, 2, 5));
+        assert_eq!(term.recorded_input_for_test(), vec![b"\x1b[<0;5;3M".to_vec(), b"\x1b[<0;6;3m".to_vec()]);
+
+        // Drags too (?1002h); plain motion only with ?1003h.
+        term.feed_for_test(b"\x1b[?1002h");
+        assert!(report(left, MouseAction::Move, 0, 1));
+        assert!(report(None, MouseAction::Move, 0, 2));
+        assert_eq!(term.recorded_input_for_test(), vec![b"\x1b[<32;2;1M".to_vec()]);
+        term.feed_for_test(b"\x1b[?1003h");
+        assert!(report(None, MouseAction::Move, 0, 2));
+        assert_eq!(term.recorded_input_for_test(), vec![b"\x1b[<35;3;1M".to_vec()]);
+
+        // Without SGR, the classic encoding.
+        term.feed_for_test(b"\x1b[?1006l");
+        assert!(report(Some(MouseButton::WheelUp), MouseAction::Press, 0, 0));
+        assert_eq!(term.recorded_input_for_test(), vec![b"\x1b[M`!!".to_vec()]);
+
+        // The program lets go of the mouse.
+        term.feed_for_test(b"\x1b[?1003l");
+        assert!(!term.wants_mouse());
+        assert!(!report(left, MouseAction::Press, 0, 0));
     }
 
     /// Spawns a real shell through the platform PTY and checks output and exit.

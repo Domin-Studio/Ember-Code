@@ -109,6 +109,7 @@ In regular-expression mode the replacement can use `$1`, `${name}`, `$0`, `\n` a
 | New terminal (default shell) | ``Ctrl+Shift+` ``; pick another shell from the ⌄ menu in the panel |
 | Copy / paste | `Ctrl+Shift+C` / `Ctrl+Shift+V` or `Ctrl+V`; `Ctrl+C` copies if text is selected, otherwise interrupts |
 | Right-click | copy the selection, or paste if nothing is selected |
+| Mouse in full-screen programs (vim, htop, less, tmux…) | Clicks, drags and the wheel go to programs that ask for the mouse; hold `Shift` to select text instead |
 | Open a link or file path in the output | `Ctrl+Click` (hold `Ctrl` to see it underlined); `file.rs:12:5` opens at that line |
 
 Inside the terminal, `Ctrl+W`, `Ctrl+B`, `Ctrl+N`, `Ctrl+O`, `Ctrl+F`, `Ctrl+H`, `Ctrl+K` and `F3` go to the shell, not the editor. The command palette, Go to File, Find in Files, tab switching and Quit still work.

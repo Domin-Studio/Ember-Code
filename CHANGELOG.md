@@ -4,6 +4,9 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 ### Added
+- **Mouse reporting in the terminal**: programs that ask for the mouse (vim, htop, less, tmux, Midnight Commander…)
+  get clicks, drags, motion and the wheel, in the classic, UTF-8 and SGR encodings xterm uses. Hold Shift to
+  select text instead.
 - **View: Split Editor Down** (`Ctrl+K Ctrl+\`) opens the active file in a new group below the current one.
   Editor groups are now arranged in columns of stacked groups. Drag the line between two stacked groups to
   resize them (each keeps at least 80 px), or double-click it to make the column's groups equal. Moving a

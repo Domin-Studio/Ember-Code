@@ -68,6 +68,10 @@ pub struct TerminalView {
     cell: (Pixels, Pixels),
     origin: Point<Pixels>,
     selecting: bool,
+    /// The button held down while the program has the mouse, and the last
+    /// cell reported (motion is reported once per cell).
+    mouse_held: Option<ember_terminal::MouseButton>,
+    mouse_cell: Option<(usize, usize)>,
     /// Folder the shell started in (for relative paths in its output).
     cwd: Option<PathBuf>,
     /// The link under the pointer while Ctrl is held: row, columns, target.
@@ -158,6 +162,8 @@ impl TerminalView {
             cell: (px(8.), px(16.)),
             origin: point(px(0.), px(0.)),
             selecting: false,
+            mouse_held: None,
+            mouse_cell: None,
             cwd: None,
             hover_link: None,
             keep_open_on_exit: false,
@@ -326,9 +332,62 @@ impl TerminalView {
         self.exited
     }
 
+    /// Starts keeping a copy of what is sent to the program (tests only).
+    #[cfg(test)]
+    pub(crate) fn record_input_for_test(&self) {
+        self.terminal.record_input_for_test();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn recorded_input_for_test(&self) -> Vec<Vec<u8>> {
+        self.terminal.recorded_input_for_test()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cell_for_test(&self) -> (Pixels, Pixels) {
+        self.cell
+    }
+
+    #[cfg(test)]
+    pub(crate) fn selection_for_test(&self) -> Option<String> {
+        self.terminal.selected_text()
+    }
+
+    /// The window position of the middle of a screen cell (tests only).
+    #[cfg(test)]
+    pub(crate) fn cell_center_for_test(&self, row: usize, col: usize) -> Point<Pixels> {
+        let (w, h) = self.cell;
+        point(self.origin.x + w * (col as f32 + 0.5), self.origin.y + h * (row as f32 + 0.5))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn feed_for_test(&self, bytes: &[u8]) {
+        self.terminal.feed_for_test(bytes);
+    }
+
     #[cfg(test)]
     pub(crate) fn screen_for_test(&self) -> String {
         self.terminal.screen_text()
+    }
+
+    fn mouse_mods(m: &gpui::Modifiers) -> ember_terminal::MouseModifiers {
+        ember_terminal::MouseModifiers { shift: m.shift, alt: m.alt, ctrl: m.control }
+    }
+
+    /// Gives a press to the program if it has asked for the mouse. Shift held
+    /// keeps the mouse for selecting, as in other terminals.
+    fn report_press(&mut self, button: ember_terminal::MouseButton, ev: &MouseDownEvent) -> bool {
+        if ev.modifiers.shift {
+            return false;
+        }
+        let (row, col, _) = self.cell_at(ev.position);
+        let mods = Self::mouse_mods(&ev.modifiers);
+        if !self.terminal.report_mouse(Some(button), ember_terminal::MouseAction::Press, row, col, mods) {
+            return false;
+        }
+        self.mouse_held = Some(button);
+        self.mouse_cell = Some((row, col));
+        true
     }
 
     fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -341,6 +400,9 @@ impl TerminalView {
                 return;
             }
         }
+        if self.report_press(ember_terminal::MouseButton::Left, ev) {
+            return;
+        }
         let (row, col, right) = self.cell_at(ev.position);
         self.terminal.start_selection(row, col, right, ev.click_count >= 2);
         self.selecting = true;
@@ -349,6 +411,16 @@ impl TerminalView {
 
     fn on_mouse_move(&mut self, ev: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.update_hover_link(ev.position, ev.modifiers.secondary(), cx);
+        if !self.selecting && !ev.modifiers.shift && self.terminal.wants_mouse() {
+            let (row, col, _) = self.cell_at(ev.position);
+            if self.mouse_cell != Some((row, col)) {
+                self.mouse_cell = Some((row, col));
+                let held = self.mouse_held.filter(|_| ev.dragging() || ev.pressed_button.is_some());
+                let mods = Self::mouse_mods(&ev.modifiers);
+                self.terminal.report_mouse(held, ember_terminal::MouseAction::Move, row, col, mods);
+            }
+            return;
+        }
         if self.selecting && ev.dragging() {
             let (row, col, right) = self.cell_at(ev.position);
             self.terminal.update_selection(row, col, right);
@@ -356,7 +428,13 @@ impl TerminalView {
         }
     }
 
-    fn on_mouse_up(&mut self, _: &gpui::MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_mouse_up(&mut self, ev: &gpui::MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(button) = self.mouse_held.take() {
+            let (row, col, _) = self.cell_at(ev.position);
+            let mods = Self::mouse_mods(&ev.modifiers);
+            self.terminal.report_mouse(Some(button), ember_terminal::MouseAction::Release, row, col, mods);
+            return;
+        }
         self.selecting = false;
         if self.terminal.selected_text().is_none() {
             self.terminal.clear_selection();
@@ -365,8 +443,11 @@ impl TerminalView {
     }
 
     /// Right-click: copy the selection, or paste if there is none.
-    fn on_right_click(&mut self, _: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn on_right_click(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus_handle);
+        if self.report_press(ember_terminal::MouseButton::Right, ev) {
+            return;
+        }
         if self.copy(cx) {
             self.terminal.clear_selection();
         } else {
@@ -379,6 +460,16 @@ impl TerminalView {
         let dy = f32::from(ev.delta.pixel_delta(window.line_height()).y);
         let lines = (dy / f32::from(self.cell.1)).round() as i32;
         if lines == 0 {
+            return;
+        }
+        if !ev.modifiers.shift && self.terminal.wants_mouse() {
+            let (row, col, _) = self.cell_at(ev.position);
+            let button =
+                if lines > 0 { ember_terminal::MouseButton::WheelUp } else { ember_terminal::MouseButton::WheelDown };
+            let mods = Self::mouse_mods(&ev.modifiers);
+            for _ in 0..lines.unsigned_abs().min(20) {
+                self.terminal.report_mouse(Some(button), ember_terminal::MouseAction::Press, row, col, mods);
+            }
             return;
         }
         if self.terminal.is_alt_screen() {
@@ -458,6 +549,7 @@ impl Render for TerminalView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .id(ElementId::from(("terminal", cx.entity_id())))
+            .debug_selector(|| "terminal-view".into())
             .key_context("Terminal")
             .track_focus(&self.focus_handle)
             .size_full()
@@ -468,9 +560,18 @@ impl Render for TerminalView {
             }))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::on_right_click))
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(|this, ev: &MouseDownEvent, window, _| {
+                    window.focus(&this.focus_handle);
+                    this.report_press(ember_terminal::MouseButton::Middle, ev);
+                }),
+            )
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .on_mouse_up(MouseButton::Right, cx.listener(Self::on_mouse_up))
+            .on_mouse_up(MouseButton::Middle, cx.listener(Self::on_mouse_up))
             .on_scroll_wheel(cx.listener(Self::on_scroll))
             .flex()
             .flex_col()
