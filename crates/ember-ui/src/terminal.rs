@@ -1,8 +1,12 @@
 //! The terminal panel: tabs of shells, each painted on an exact cell grid.
 
+use crate::find::{FindBar, FindEvent};
 use crate::theme::{ActiveTheme, c};
 use ember_i18n::{t, tf};
-use ember_terminal::{CellView, CursorShape, Key, Palette, Profile, Rgb, Snapshot, TermSize, Terminal, TerminalEvent};
+use ember_terminal::{
+    CellView, CursorShape, FindStatus, Key, Palette, Profile, Rgb, SearchOptions, Snapshot, TermSize, Terminal,
+    TerminalEvent,
+};
 use gpui::{
     App, Bounds, ClipboardItem, ContentMask, Context, Corner, Element, ElementId, ElementInputHandler, Entity,
     EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, InspectorElementId, IntoElement,
@@ -15,16 +19,20 @@ use std::path::PathBuf;
 
 const PADDING: f32 = 6.;
 
+gpui::actions!(terminal, [FindInTerminal]);
+
 /// Keys the shell needs that are global shortcuts elsewhere: inside a
 /// terminal they go to the program (Ctrl+W deletes a word, Ctrl+B moves
-/// back…). Palette, Go to File, tab switching and Quit still work.
+/// back…). Palette, Go to File, tab switching and Quit still work, and
+/// Ctrl+F searches the terminal's output, as in VS Code.
 pub fn bind_keys(cx: &mut App) {
     let t = Some("Terminal");
     cx.bind_keys(
-        ["ctrl-w", "ctrl-b", "ctrl-n", "ctrl-o", "ctrl-f", "ctrl-h", "ctrl-k", "f3", "shift-f3"]
+        ["ctrl-w", "ctrl-b", "ctrl-n", "ctrl-o", "ctrl-h", "ctrl-k", "f3", "shift-f3"]
             .into_iter()
             .map(|k| KeyBinding::new(k, NoAction, t)),
     );
+    cx.bind_keys([KeyBinding::new("ctrl-f", FindInTerminal, t)]);
 }
 
 fn rgb(c: Rgb) -> gpui::Hsla {
@@ -194,6 +202,42 @@ impl TerminalView {
         }
         self.terminal.clear_selection();
         self.terminal.press(key, ctrl, alt, shift)
+    }
+
+    /// Searches the output and scrollback for `pattern` (empty: stop searching).
+    pub fn set_search(&mut self, pattern: &str, options: SearchOptions, cx: &mut Context<Self>) -> Result<(), String> {
+        let result = self.terminal.set_search(pattern, options);
+        cx.notify();
+        result
+    }
+
+    /// Selects the next match (`down`: newer output) and scrolls to it.
+    pub fn find(&mut self, down: bool, cx: &mut Context<Self>) -> Option<FindStatus> {
+        let found = self.terminal.find(down);
+        cx.notify();
+        found
+    }
+
+    /// Selects the newest match (for a new or changed query) and scrolls to it.
+    pub fn find_newest(&mut self, cx: &mut Context<Self>) -> Option<FindStatus> {
+        self.terminal.clear_selection();
+        self.find(false, cx)
+    }
+
+    /// The match count of the search, and which match is selected.
+    pub fn search_status(&self) -> Option<FindStatus> {
+        self.terminal.search_status()
+    }
+
+    pub fn clear_search(&mut self, cx: &mut Context<Self>) {
+        self.terminal.clear_search();
+        self.terminal.clear_selection();
+        cx.notify();
+    }
+
+    /// The selected text, if any (seeds the find bar).
+    pub fn selection(&self) -> Option<String> {
+        self.terminal.selected_text()
     }
 
     /// Types `text` into the shell as if the user had.
@@ -565,6 +609,7 @@ impl Element for TerminalElement {
     ) -> TerminalPrepaint {
         let palette = TerminalView::palette(cx);
         let selection_color = cx.theme().editor.selection;
+        let (match_color, current_match_color) = (cx.theme().editor.find_match, cx.theme().editor.find_match_active);
         let settings = cx.settings();
         let font = gpui::font(SharedString::from(settings.editor.font_family.clone()));
         let font_size = px(settings.terminal.font_size);
@@ -651,20 +696,26 @@ impl Element for TerminalElement {
                 }
                 c0 = c1;
             }
-            // Selection.
+            // Search matches, then the selection (a selected match is the current one).
+            let kind = |cell: &CellView| match (cell.found, cell.selected) {
+                (true, true) => Some(current_match_color),
+                (true, false) => Some(match_color),
+                (false, true) => Some(selection_color),
+                (false, false) => None,
+            };
             let mut c0 = 0;
             while c0 < row.len() {
-                if !row[c0].selected {
+                let Some(color) = kind(&row[c0]) else {
                     c0 += 1;
                     continue;
-                }
+                };
                 let mut c1 = c0 + 1;
-                while c1 < row.len() && row[c1].selected {
+                while c1 < row.len() && kind(&row[c1]) == Some(color) {
                     c1 += 1;
                 }
                 overlay.push(fill(
                     Bounds::new(cell_origin(r, c0), size(cell_w * (c1 - c0) as f32, line_height)),
-                    c(selection_color),
+                    c(color),
                 ));
                 c0 = c1;
             }
@@ -827,13 +878,67 @@ pub struct TerminalPanel {
     cwd: Option<PathBuf>,
     profiles: Vec<Profile>,
     profile_menu: Option<Point<Pixels>>,
+    /// The find bar over the active terminal (Ctrl+F), once opened.
+    find: Option<(Entity<FindBar>, Subscription)>,
+    find_visible: bool,
 }
 
 impl EventEmitter<TerminalPanelEvent> for TerminalPanel {}
 
 impl TerminalPanel {
     pub fn new(cwd: Option<PathBuf>, _: &mut Context<Self>) -> Self {
-        Self { terminals: Vec::new(), active: 0, cwd, profiles: ember_terminal::detect_profiles(), profile_menu: None }
+        Self {
+            terminals: Vec::new(),
+            active: 0,
+            cwd,
+            profiles: ember_terminal::detect_profiles(),
+            profile_menu: None,
+            find: None,
+            find_visible: false,
+        }
+    }
+
+    /// Opens the find bar over the active terminal, seeded with its selection.
+    fn on_find(&mut self, _: &FindInTerminal, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(view) = self.active_view() else { return };
+        let bar = match &self.find {
+            Some((bar, _)) => bar.clone(),
+            None => {
+                let bar = cx.new(FindBar::new);
+                let sub = cx.subscribe_in(&bar, window, |this, _, ev: &FindEvent, window, cx| match ev {
+                    FindEvent::Closed => {
+                        this.find_visible = false;
+                        this.focus_active(window, cx);
+                        cx.notify();
+                    }
+                });
+                self.find = Some((bar.clone(), sub));
+                bar
+            }
+        };
+        let seed = view.read(cx).selection().filter(|s| !s.contains('\n') && s.chars().count() <= 200);
+        self.find_visible = true;
+        bar.update(cx, |b, cx| {
+            b.set_terminal(Some(view), cx);
+            b.focus_query(seed, window, cx);
+        });
+        cx.notify();
+    }
+
+    /// Points a visible find bar at the active terminal (after switching tabs).
+    fn retarget_find(&mut self, cx: &mut Context<Self>) {
+        if let Some((bar, _)) = &self.find {
+            let view = self.active_view().filter(|_| self.find_visible);
+            if view.is_none() {
+                self.find_visible = false;
+            }
+            bar.update(cx, |b, cx| b.set_terminal(view, cx));
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn find_bar_for_test(&self) -> Option<Entity<FindBar>> {
+        self.find.as_ref().filter(|_| self.find_visible).map(|(b, _)| b.clone())
     }
 
     pub fn set_cwd(&mut self, cwd: Option<PathBuf>) {
@@ -903,6 +1008,7 @@ impl TerminalPanel {
         window.focus(&view.focus_handle(cx));
         self.terminals.push((view, sub));
         self.active = self.terminals.len() - 1;
+        self.retarget_find(cx);
         cx.notify();
     }
 
@@ -911,6 +1017,7 @@ impl TerminalPanel {
             // Dropping the view stops its shell; dropping the subscription detaches it.
             drop(self.terminals.remove(ix));
             self.active = self.active.min(self.terminals.len().saturating_sub(1));
+            self.retarget_find(cx);
             if self.terminals.is_empty() {
                 cx.emit(TerminalPanelEvent::Empty);
             }
@@ -945,7 +1052,9 @@ impl Render for TerminalPanel {
                 .cursor_pointer()
                 .hover(|s| s.bg(c(ui.hover)))
         };
+        let find_bar = self.find.as_ref().filter(|_| self.find_visible).map(|(b, _)| b.clone());
         div()
+            .on_action(cx.listener(Self::on_find))
             .flex()
             .flex_col()
             .size_full()
@@ -976,6 +1085,7 @@ impl Render for TerminalPanel {
                                 .child(SharedString::from(t.read(cx).title().to_string()))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.active = ix;
+                                    this.retarget_find(cx);
                                     this.focus_active(window, cx);
                                     cx.notify();
                                 }))
@@ -1013,7 +1123,14 @@ impl Render for TerminalPanel {
                             ),
                     ),
             )
-            .child(div().flex_1().min_h_0().children(self.active_view()))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .children(self.active_view())
+                    .when_some(find_bar, |d, bar| d.child(div().absolute().top(px(6.)).right(px(18.)).child(bar))),
+            )
             .when_some(self.profile_menu, |d, pos| {
                 d.child(
                     deferred(
