@@ -270,6 +270,8 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
   palette commands, show status-bar text, notify, and read files in the open folder. *Plugins:
   Install from Folder…*, *Show Running Plugins*, *Open Plugins Folder*. Example: `sdk/examples/word-count`.
 ### Fixed
+- Editor tabs for long file names no longer push the close button out of the tab: a tab is at most 240 px wide,
+  the name is cut off with "…", and hovering it shows the full name.
 - Windows: a program that printed several lines and exited at once (for example `cmd /c "echo a & echo b"`, or a
   quick task or Code Runner run) showed only its first line. The terminal now keeps reading the program's
   output for a moment after it exits, and reports the exit only after that.
