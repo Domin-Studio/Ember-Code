@@ -46,6 +46,9 @@ pub enum RowKind {
     Same,
     Added,
     Removed,
+    /// An empty row on one side of a side-by-side diff, facing lines that
+    /// exist only on the other side.
+    Filler,
 }
 
 /// One line of an inline diff, with its 1-based number on each side.
@@ -77,6 +80,42 @@ pub fn diff_rows(base: &str, current: &str) -> Vec<DiffRow> {
         .collect()
 }
 
+/// The two sides of a side-by-side diff, row for row: `base` on the left
+/// (unchanged and removed lines) and `current` on the right (unchanged and
+/// added lines). A block of removed lines faces the added lines that replace
+/// it; the shorter side is padded with [`RowKind::Filler`] rows, so both
+/// sides have the same number of rows and scroll together.
+pub fn side_by_side(base: &str, current: &str) -> (Vec<DiffRow>, Vec<DiffRow>) {
+    let filler = || DiffRow { kind: RowKind::Filler, text: String::new(), old: None, new: None };
+    let (mut left, mut right) = (Vec::new(), Vec::new());
+    let rows = diff_rows(base, current);
+    let mut i = 0;
+    while i < rows.len() {
+        if rows[i].kind == RowKind::Same {
+            left.push(rows[i].clone());
+            right.push(rows[i].clone());
+            i += 1;
+            continue;
+        }
+        // A change block: removed lines, then added lines.
+        let start = i;
+        while i < rows.len() && rows[i].kind == RowKind::Removed {
+            i += 1;
+        }
+        let removed = &rows[start..i];
+        let mid = i;
+        while i < rows.len() && rows[i].kind == RowKind::Added {
+            i += 1;
+        }
+        let added = &rows[mid..i];
+        for k in 0..removed.len().max(added.len()) {
+            left.push(removed.get(k).cloned().unwrap_or_else(filler));
+            right.push(added.get(k).cloned().unwrap_or_else(filler));
+        }
+    }
+    (left, right)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -98,6 +137,23 @@ mod tests {
         );
         assert!(diff_rows("", "").is_empty());
         assert!(diff_rows("x\n", "").iter().all(|r| r.kind == RowKind::Removed), "a deleted file");
+    }
+
+    #[test]
+    fn side_by_side_aligns_changes() {
+        let (left, right) = side_by_side("a\nb\nc\nd\n", "a\nB1\nB2\nc\n");
+        let view = |rows: &[DiffRow]| rows.iter().map(|r| (r.kind, r.text.clone())).collect::<Vec<_>>();
+        use RowKind::*;
+        let s = |k, t: &str| (k, t.to_string());
+        assert_eq!(view(&left), vec![s(Same, "a"), s(Removed, "b"), s(Filler, ""), s(Same, "c"), s(Removed, "d")]);
+        assert_eq!(view(&right), vec![s(Same, "a"), s(Added, "B1"), s(Added, "B2"), s(Same, "c"), s(Filler, "")]);
+        // Line numbers stay those of each side.
+        assert_eq!(left.iter().map(|r| r.old).collect::<Vec<_>>(), vec![Some(1), Some(2), None, Some(3), Some(4)]);
+        assert_eq!(right.iter().map(|r| r.new).collect::<Vec<_>>(), vec![Some(1), Some(2), Some(3), Some(4), None]);
+        // A new file: everything on the right.
+        let (left, right) = side_by_side("", "x\ny\n");
+        assert!(left.iter().all(|r| r.kind == Filler) && left.len() == 2);
+        assert!(right.iter().all(|r| r.kind == Added));
     }
 
     #[test]
