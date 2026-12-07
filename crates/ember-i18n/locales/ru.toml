@@ -148,6 +148,7 @@
 "palette.no_match" = "Нет подходящих результатов"
 "palette.automatic" = "Автоматически (язык системы)"
 
+"terminal.split" = "Разделить терминал"
 "terminal.no_shell" = "В этой системе не найдена оболочка."
 "terminal.couldnt_start" = "Не удалось запустить {name}: {error}"
 "terminal.exited" = "Программа завершилась. Нажмите Enter, чтобы закрыть."

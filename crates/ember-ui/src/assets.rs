@@ -39,6 +39,7 @@ static ASSETS: &[(&str, &[u8])] = embed![
     "icons/search.svg",
     "icons/settings.svg",
     "icons/sparkle.svg",
+    "icons/split.svg",
     "icons/sidebar.svg",
     "icons/win-close.svg",
     "icons/win-max.svg",

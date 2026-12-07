@@ -148,6 +148,7 @@
 "palette.no_match" = "Žádné odpovídající výsledky"
 "palette.automatic" = "Automaticky (jazyk systému)"
 
+"terminal.split" = "Rozdělit terminál"
 "terminal.no_shell" = "V tomto systému nebyl nalezen žádný shell."
 "terminal.couldnt_start" = "{name} nelze spustit: {error}"
 "terminal.exited" = "Program skončil. Stisknutím Enter zavřete."

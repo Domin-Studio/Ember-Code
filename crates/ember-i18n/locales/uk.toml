@@ -148,6 +148,7 @@
 "palette.no_match" = "Немає відповідних результатів"
 "palette.automatic" = "Автоматично (мова системи)"
 
+"terminal.split" = "Розділити термінал"
 "terminal.no_shell" = "У цій системі не знайдено оболонки."
 "terminal.couldnt_start" = "Не вдалося запустити {name}: {error}"
 "terminal.exited" = "Програма завершилася. Натисніть Enter, щоб закрити."

@@ -149,6 +149,7 @@
 "palette.no_match" = "No matching results"
 "palette.automatic" = "Automatic (system language)"
 
+"terminal.split" = "Split Terminal"
 "terminal.no_shell" = "No shell found on this system."
 "terminal.couldnt_start" = "Couldn't start {name}: {error}"
 "terminal.exited" = "The program ended. Press Enter to close."

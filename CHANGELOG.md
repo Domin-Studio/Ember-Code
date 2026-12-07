@@ -8,6 +8,9 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
   every running language server that supports it, and opens the chosen one. Each result shows its kind,
   the type or module it belongs to, and its file. A server only knows about its own language, so open a
   file of that language first. Imported VS Code shortcuts for `workbench.action.showAllSymbols` map to it.
+- **Split terminals**: `Ctrl+Shift+5` (or the split button) opens a new shell beside the current one, in the same
+  tab. `Alt+Left` / `Alt+Right` move between panes. A tab with several panes shows their count, and closing a
+  pane keeps focus in its tab.
 - **Mouse reporting in the terminal**: programs that ask for the mouse (vim, htop, less, tmux, Midnight Commander…)
   get clicks, drags, motion and the wheel, in the classic, UTF-8 and SGR encodings xterm uses. Hold Shift to
   select text instead.

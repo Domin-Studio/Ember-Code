@@ -148,6 +148,7 @@
 "palette.no_match" = "Geen overeenkomende resultaten"
 "palette.automatic" = "Automatisch (systeemtaal)"
 
+"terminal.split" = "Terminal splitsen"
 "terminal.no_shell" = "Geen shell gevonden op dit systeem."
 "terminal.couldnt_start" = "Kan {name} niet starten: {error}"
 "terminal.exited" = "Het programma is beëindigd. Druk op Enter om te sluiten."
