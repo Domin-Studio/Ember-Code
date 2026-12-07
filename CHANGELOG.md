@@ -3,6 +3,10 @@
 All notable changes are documented here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [SemVer](https://semver.org/).
 
 ## [Unreleased]
+### Added
+- Plugin API 0.4: `platform()` and `show-locations(title, items)`. With `show-locations` a plugin can
+  list places in the open folder (for example TODO comments), and choosing one opens the file there.
+  Plugins built for earlier versions keep working.
 ### Fixed
 - Explorer rows highlight from side to side on hover and selection, not just behind the icon and name.
 ### Added

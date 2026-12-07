@@ -21,6 +21,9 @@ impl Guest for Fixture {
         host::log(&format!("config={client} workspace={name}"));
         integrations::discord_set_activity(&client, "Editing", &format!("in {name}"))?;
         integrations::discord_clear();
+        host::log(&format!("platform={}", integrations::platform()));
+        let found = |line| integrations::Found { path: "src/a.rs".into(), line, column: 3, text: "TODO: tidy".into() };
+        integrations::show_locations("TODOs", &[found(4), found(9)]);
         integrations::open_terminal("Tool", "tool", &["--flag".to_string()])
     }
 

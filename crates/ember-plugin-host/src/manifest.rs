@@ -3,10 +3,10 @@
 use serde::Deserialize;
 
 /// The newest plugin API this host implements (new plugins target it).
-pub const PLUGIN_API: &str = "0.3";
+pub const PLUGIN_API: &str = "0.4";
 /// Every API version this host can run: each version only added interfaces,
 /// so older plugins keep working.
-pub const SUPPORTED_APIS: &[&str] = &["0.1", "0.2", "0.3"];
+pub const SUPPORTED_APIS: &[&str] = &["0.1", "0.2", "0.3", "0.4"];
 
 /// Every permission a manifest may request (same list as the schema).
 const PERMISSIONS: &[&str] = &[

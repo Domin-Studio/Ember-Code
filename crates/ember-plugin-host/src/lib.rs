@@ -65,7 +65,25 @@ pub enum Effect {
         program: String,
         args: Vec<String>,
     },
+    /// Show places in the open folder's files; choosing one opens it.
+    ShowLocations {
+        title: String,
+        items: Vec<Found>,
+    },
 }
+
+/// A place a plugin points at: a path relative to the open folder, a 0-based
+/// line and character column, and the text shown for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Found {
+    pub path: String,
+    pub line: u32,
+    pub column: u32,
+    pub text: String,
+}
+
+/// At most this many items in one `show-locations` list.
+const MAX_LOCATIONS: usize = 5000;
 
 pub struct State {
     plugin_id: String,
@@ -188,6 +206,29 @@ impl ember::plugin::integrations::Host for State {
             return None;
         }
         self.workspace.as_ref()?.file_name().map(|n| n.to_string_lossy().into_owned())
+    }
+
+    fn platform(&mut self) -> String {
+        if cfg!(target_os = "windows") {
+            "windows"
+        } else if cfg!(target_os = "macos") {
+            "macos"
+        } else {
+            "linux"
+        }
+        .into()
+    }
+
+    fn show_locations(&mut self, title: String, items: Vec<ember::plugin::integrations::Found>) {
+        if !self.allowed("workspace.read", "show-locations") {
+            return;
+        }
+        let items = items
+            .into_iter()
+            .take(MAX_LOCATIONS)
+            .map(|f| Found { path: f.path, line: f.line, column: f.column, text: f.text.chars().take(200).collect() })
+            .collect();
+        self.effects.push(Effect::ShowLocations { title: title.chars().take(80).collect(), items });
     }
 
     fn find_files(&mut self, pattern: String, limit: u32) -> Vec<String> {

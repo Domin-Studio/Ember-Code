@@ -392,6 +392,7 @@
 "plugins.uninstalled" = "{name} удалён."
 "plugins.installed_official" = "{name} установлен (официальный, подпись проверена)."
 "plugins.program_missing" = "{program} не установлен или отсутствует в PATH. Установите его и снова выполните команду."
+"plugins.no_locations" = "{title}: ничего не найдено."
 
 "debug.title" = "ЗАПУСК И ОТЛАДКА"
 "debug.configurations" = "КОНФИГУРАЦИИ"

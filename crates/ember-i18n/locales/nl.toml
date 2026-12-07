@@ -392,6 +392,7 @@
 "plugins.uninstalled" = "{name} verwijderd."
 "plugins.installed_official" = "{name} geïnstalleerd (officieel, handtekening gecontroleerd)."
 "plugins.program_missing" = "{program} is niet geïnstalleerd of staat niet in PATH. Installeer het en voer de opdracht opnieuw uit."
+"plugins.no_locations" = "{title}: niets gevonden."
 
 "debug.title" = "UITVOEREN EN FOUTOPSPORING"
 "debug.configurations" = "CONFIGURATIES"

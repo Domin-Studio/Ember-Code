@@ -2506,3 +2506,106 @@ fn explorer_rows_span_the_full_width(cx: &mut TestAppContext) {
     assert_eq!(short.size.width, long.size.width, "rows are as wide as the explorer");
     assert!(short.size.width > gpui::px(150.), "{:?}", short.size.width);
 }
+
+#[gpui::test]
+fn plugin_locations_open_where_they_point(cx: &mut TestAppContext) {
+    init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("src")).unwrap();
+    std::fs::write(dir.path().join("src/a.rs"), "fn a() {}\n\n// TODO: tidy\n").unwrap();
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    let root = dir.path().to_path_buf();
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_folder(root, window, cx)));
+    cx.run_until_parked();
+    let found =
+        |path: &str, line| ember_plugin_host::Found { path: path.into(), line, column: 3, text: "TODO: tidy".into() };
+    cx.update(|window, cx| {
+        ws.update(cx, |ws, cx| {
+            ws.show_plugin_locations("TODOs", &[found("src/a.rs", 2), found("../outside.rs", 0)], window, cx)
+        })
+    });
+    let palette = ws.read_with(cx, |ws, _| ws.palette_for_test()).expect("the list is shown");
+    assert_eq!(palette.read_with(cx, |p, _| p.item_count_for_test()), 1, "paths leaving the folder are dropped");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let editor = ws.read_with(cx, |ws, _| ws.active_editor_for_test()).expect("file opened");
+    assert!(editor.read_with(cx, |e, _| e.path().unwrap().ends_with("src/a.rs")));
+    let cursor = editor.read_with(cx, |e, _| e.state.buffer.line_col(e.state.selections().primary().head));
+    assert_eq!(cursor, (2, 3));
+
+    // Nothing found: a notice instead of an empty list.
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.show_plugin_locations("TODOs", &[], window, cx)));
+    let notices = ws.read_with(cx, |ws, _| ws.notices_for_test());
+    assert!(notices.iter().any(|n| n.contains("TODOs: nothing found")), "{notices:?}");
+}
+
+/// The Todo Tree and Code Runner plugins from the plugins repo (built `plugin.wasm`), in a real folder.
+/// Needs EMBER_TEST_PLUGINS_REPO, `node` and `rustc` on PATH.
+#[gpui::test]
+#[ignore]
+fn real_todo_tree_and_code_runner_plugins(cx: &mut TestAppContext) {
+    let repo = std::path::PathBuf::from(std::env::var("EMBER_TEST_PLUGINS_REPO").expect("set EMBER_TEST_PLUGINS_REPO"));
+    init(cx);
+    let plugins = tempfile::tempdir().unwrap();
+    for name in ["todo-tree", "code-runner"] {
+        let dir = plugins.path().join(format!("ember.{name}"));
+        std::fs::create_dir(&dir).unwrap();
+        for f in ["plugin.toml", "plugin.wasm"] {
+            std::fs::copy(repo.join("plugins").join(name).join(f), dir.join(f)).unwrap();
+        }
+    }
+    let project = tempfile::tempdir().unwrap();
+    std::fs::create_dir(project.path().join("src")).unwrap();
+    std::fs::write(project.path().join("src/app.js"), "// TODO: greet properly\nconsole.log('hello from node');\n")
+        .unwrap();
+    std::fs::write(
+        project.path().join("scratch.rs"),
+        "fn main() {\n    // FIXME: more\n    println!(\"hello from rustc\");\n}\n",
+    )
+    .unwrap();
+    std::fs::write(project.path().join("notes.txt"), "let TODO = 'not a comment';\n").unwrap();
+
+    crate::workspace::TEST_PLUGINS_DIR.with(|d| *d.borrow_mut() = Some(plugins.path().to_path_buf()));
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    for _ in 0..2 {
+        wait_until(cx, |cx| cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Allow");
+    }
+    let store = ws.read_with(cx, |ws, _| ws.plugins_for_test());
+    wait_until(cx, |cx| store.read_with(cx, |s, _| s.installed_plugins().iter().filter(|(_, on)| *on).count()) == 2);
+    let root = project.path().to_path_buf();
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_folder(root.clone(), window, cx)));
+    cx.run_until_parked();
+
+    // Todo Tree: both comments, not the variable in notes.txt; choosing one opens it.
+    cx.update(|_, cx| store.update(cx, |s, cx| s.run_command("ember.todo-tree".into(), "folder".into(), cx)));
+    wait_until(cx, |cx| ws.read_with(cx, |ws, _| ws.palette_for_test()).is_some());
+    let palette = ws.read_with(cx, |ws, _| ws.palette_for_test()).unwrap();
+    assert_eq!(palette.read_with(cx, |p, _| p.item_count_for_test()), 2);
+    cx.simulate_input("greet");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let editor = ws.read_with(cx, |ws, _| ws.active_editor_for_test()).expect("opened");
+    assert!(editor.read_with(cx, |e, _| e.path().unwrap().ends_with("src/app.js")));
+    wait_until(cx, |cx| store.read_with(cx, |s, _| s.statuses()).iter().any(|s| s.contains("1 TODO")));
+
+    // Code Runner: node for the JavaScript file.
+    cx.update(|_, cx| store.update(cx, |s, cx| s.run_command("ember.code-runner".into(), "run".into(), cx)));
+    wait_until_for(cx, 30, |cx| ws.read_with(cx, |ws, _| ws.terminal_for_test()).is_some());
+    let panel = ws.read_with(cx, |ws, _| ws.terminal_for_test()).unwrap();
+    let screen_has = |panel: &Entity<crate::terminal::TerminalPanel>, text: &str, cx: &mut VisualTestContext| {
+        panel
+            .read_with(cx, |p, _| p.active_view())
+            .is_some_and(|v| v.read_with(cx, |v, _| v.screen_for_test()).contains(text))
+    };
+    wait_until_for(cx, 30, |cx| screen_has(&panel, "hello from node", cx));
+
+    // A lone Rust file: compiled with rustc through the platform shell, then run.
+    let rs = root.join("scratch.rs");
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(rs, window, cx)));
+    cx.run_until_parked();
+    cx.update(|_, cx| store.update(cx, |s, cx| s.run_command("ember.code-runner".into(), "run".into(), cx)));
+    wait_until_for(cx, 120, |cx| screen_has(&panel, "hello from rustc", cx));
+    let view = panel.read_with(cx, |p, _| p.active_view()).unwrap();
+    eprintln!("terminal:\n{}", view.read_with(cx, |v, _| v.screen_for_test()).trim());
+}

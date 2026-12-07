@@ -392,6 +392,7 @@
 "plugins.uninstalled" = "{name} をアンインストールしました。"
 "plugins.installed_official" = "{name} をインストールしました (公式、署名を確認済み)。"
 "plugins.program_missing" = "{program} がインストールされていないか、PATH にありません。インストールしてから、もう一度コマンドを実行してください。"
+"plugins.no_locations" = "{title}: 見つかりませんでした。"
 
 "debug.title" = "実行とデバッグ"
 "debug.configurations" = "構成"
