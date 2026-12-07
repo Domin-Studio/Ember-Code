@@ -9,6 +9,7 @@ repository.workspace = true
 [dependencies]
 serde.workspace = true
 serde_json = "1.0.155"
+globset = "0.4.22"
 toml.workspace = true
 toml_edit.workspace = true
 thiserror.workspace = true

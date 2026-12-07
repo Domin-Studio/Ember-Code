@@ -1880,6 +1880,7 @@ dependencies = [
 name = "ember-settings"
 version = "0.1.0"
 dependencies = [
+ "globset",
  "serde",
  "serde_json",
  "tempfile",

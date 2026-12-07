@@ -7,6 +7,10 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 - Plugin API 0.4: `platform()` and `show-locations(title, items)`. With `show-locations` a plugin can
   list places in the open folder (for example TODO comments), and choosing one opens the file there.
   Plugins built for earlier versions keep working.
+- EditorConfig support, built in (the EditorConfig extension is one of the most installed in VS Code).
+  `.editorconfig` files set indentation (`indent_style`, `indent_size`, `tab_width`) and save rules
+  (`trim_trailing_whitespace`, `insert_final_newline`) for the files they cover, over the user's
+  settings. Supports `root = true`, nested files and globs with `*`, `**`, `?`, `[…]` and `{a,b}`.
 - Inline problems, as in the Error Lens extension. Each line with an error, warning or hint shows the most
   severe message after its end, in the problem's colour, with a light tint across the line. "(+2)" means
   more problems on that line. Inline blame steps aside on those lines. Turn it off with

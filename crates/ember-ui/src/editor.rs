@@ -387,12 +387,25 @@ fn slice_runs(runs: &[TextRun], start: usize, end: usize) -> Vec<TextRun> {
     out
 }
 
+/// Indentation from `.editorconfig` (unset properties keep the settings).
+fn apply_editorconfig(state: &mut EditorState, props: &ember_settings::editorconfig::Properties) {
+    if let Some(spaces) = props.insert_spaces {
+        state.insert_spaces = spaces;
+    }
+    if let Some(size) = props.tab_size {
+        state.tab_size = size;
+    }
+}
+
 impl Editor {
     pub fn new(buffer: Buffer, path: Option<PathBuf>, cx: &mut Context<Self>) -> Self {
         let mut state = EditorState::new(buffer);
         let editor_settings = &cx.settings().editor;
         state.tab_size = editor_settings.tab_size;
         state.insert_spaces = editor_settings.insert_spaces;
+        // .editorconfig files win over the settings for the files they cover.
+        let editorconfig = path.as_deref().map(ember_settings::editorconfig::properties_for).unwrap_or_default();
+        apply_editorconfig(&mut state, &editorconfig);
         let language = path.as_deref().map(language_for_path).unwrap_or(PLAIN_TEXT);
         let last_version = state.buffer.version();
         let syntax = init_syntax(&mut state, language);
@@ -744,6 +757,7 @@ impl Editor {
             self.syntax = init_syntax(&mut self.state, language);
             self.syntax_version = self.state.buffer.version();
         }
+        apply_editorconfig(&mut self.state, &ember_settings::editorconfig::properties_for(&path));
         self.path = Some(path);
         cx.notify();
     }
@@ -1105,7 +1119,11 @@ impl Editor {
 
     fn write_to(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         let files = cx.settings().files.clone();
-        let fixups = self.state.save_fixups(files.trim_trailing_whitespace, files.insert_final_newline);
+        let ec = ember_settings::editorconfig::properties_for(&path);
+        let fixups = self.state.save_fixups(
+            ec.trim_trailing_whitespace.unwrap_or(files.trim_trailing_whitespace),
+            ec.insert_final_newline.unwrap_or(files.insert_final_newline),
+        );
         if !fixups.is_empty() {
             self.state.replace_ranges(fixups);
             self.changed(cx);
