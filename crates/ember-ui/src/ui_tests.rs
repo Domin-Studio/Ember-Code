@@ -1541,6 +1541,59 @@ permissions = [\"workspace.read\"]
     wait_until(cx, |cx| selection(&target_editor, cx) == (12..17));
 }
 
+#[gpui::test]
+fn plugins_show_panels_whose_rows_run_commands(cx: &mut TestAppContext) {
+    // The host's panel fixture: a "Tasks" panel; clicking a "run:" row marks it done.
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let fixture = manifest_dir.join("../ember-plugin-host/tests/fixtures/panel");
+    let target = manifest_dir.join("../../target/plugin-fixtures");
+    let status = std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
+        .args(["build", "--release", "-q", "--target", "wasm32-unknown-unknown", "--manifest-path"])
+        .arg(fixture.join("Cargo.toml"))
+        .arg("--target-dir")
+        .arg(&target)
+        .status()
+        .unwrap();
+    assert!(status.success(), "needs `rustup target add wasm32-unknown-unknown`");
+    let plugins = tempfile::tempdir().unwrap();
+    data_plugin(
+        plugins.path(),
+        "acme.tasks",
+        "entry = \"plugin.wasm\"
+permissions = [\"ui.commands\", \"ui.panel\"]
+",
+    );
+    std::fs::copy(
+        target.join("wasm32-unknown-unknown/release/panel_plugin.wasm"),
+        plugins.path().join("acme.tasks/plugin.wasm"),
+    )
+    .unwrap();
+    crate::workspace::TEST_PLUGINS_DIR.with(|d| *d.borrow_mut() = Some(plugins.path().to_path_buf()));
+
+    init(cx);
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    wait_until(cx, |cx| cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Allow");
+    let store = ws.read_with(cx, |ws, _| ws.plugins_for_test());
+    wait_until(cx, |cx| store.read_with(cx, |s, _| !s.panels().is_empty()));
+    let panel = store.read_with(cx, |s, _| s.panels()[0].clone());
+    assert_eq!((panel.plugin_id.as_str(), panel.title.as_str()), ("acme.tasks", "Tasks"));
+    assert_eq!(panel.items.len(), 3);
+
+    // The Plugins view lists the rows; clicking "Unit tests" runs its command.
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.show_plugin_panels_for_test(window, cx)));
+    cx.run_until_parked();
+    assert!(ws.read_with(cx, |ws, _| ws.sidebar_shows_plugin_panels_for_test()));
+    let row = cx.debug_bounds("plugin-panel-row-0-1").expect("the second row is drawn").center();
+    cx.simulate_click(row, gpui::Modifiers::none());
+    wait_until(cx, |cx| store.read_with(cx, |s, _| s.panels()[0].items[1].description == "done"));
+    assert_eq!(store.read_with(cx, |s, _| s.panels()[0].items[0].description.clone()), "", "only that row ran");
+
+    // The plugin hides its panel (and with it the activity-bar button).
+    cx.update(|_, cx| ws.update(cx, |ws, cx| ws.run_plugin_panel_command("acme.tasks".into(), "hide".into(), cx)));
+    wait_until(cx, |cx| store.read_with(cx, |s, _| s.panels().is_empty()));
+}
+
 /// The real CSS Peek and Python plugins (built with `ember-plugin build` in
 /// EMBER_TEST_PLUGINS_REPO/plugins/<name>) against EMBER_TEST_CSS_DEMO (index.html +
 /// styles/site.css) and EMBER_TEST_PY_DEMO (hello.py and a real .venv).

@@ -4,9 +4,12 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 ### Added
-- **Performance trace** for benchmarks: `EMBER_TRACE=<file>` records time-to-interactive (first paint of the opened
-  file) and how long each typed key takes to paint; `EMBER_TRACE_TYPE=<n>` makes Ember Code type by itself and quit
-  without saving. `benches/trace-ember.ps1` runs it; CI runs it once as a smoke test. See `PERFORMANCE.md`.
+- **Plugin API 0.7: panels**. A plugin with the `ui.panel` permission can show a panel of rows in the sidebar's new
+  Plugins view, with a title, nested rows and muted descriptions. Clicking a row runs one of the plugin's commands.
+  The view's activity-bar button appears only once a plugin shows a panel.
+- **`ember-plugin import-icons`** converts a VS Code file icon theme (such as vscode-icons or Material Icon
+  Theme) into an Ember Code plugin: icons, file extensions, file names and folder names. Font icons,
+  `languageIds` and light variants are left out and counted. Themes may now have up to 20 000 mappings.
 - **Plugin API 0.6**: plugins can make HTTPS requests to the hosts their `net:` permissions name (`fetch`) and
   keep secrets such as API tokens in the system's credential store (`secret-get`, `secret-set`, `secret-delete`;
   permission `secrets`). Windows uses the Credential Manager, macOS the Keychain, and Linux a file only you can read.

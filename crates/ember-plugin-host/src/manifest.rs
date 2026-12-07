@@ -3,10 +3,10 @@
 use serde::Deserialize;
 
 /// The newest plugin API this host implements (new plugins target it).
-pub const PLUGIN_API: &str = "0.6";
+pub const PLUGIN_API: &str = "0.7";
 /// Every API version this host can run: each version only added interfaces,
 /// so older plugins keep working.
-pub const SUPPORTED_APIS: &[&str] = &["0.1", "0.2", "0.3", "0.4", "0.5", "0.6"];
+pub const SUPPORTED_APIS: &[&str] = &["0.1", "0.2", "0.3", "0.4", "0.5", "0.6", "0.7"];
 
 /// Every permission a manifest may request (same list as the schema).
 const PERMISSIONS: &[&str] = &[
@@ -202,7 +202,8 @@ pub struct IconThemeSpec {
 }
 
 /// At most this many icon mappings per theme.
-const MAX_ICON_MAPPINGS: usize = 4000;
+/// Material Icon Theme, one of the largest, has about 13 000.
+const MAX_ICON_MAPPINGS: usize = 20_000;
 
 impl IconThemeSpec {
     /// Every icon file the theme uses (relative to the plugin folder).
@@ -379,7 +380,7 @@ impl Manifest {
                 "workspace.write" => "Change files in the open folder".to_string(),
                 "ui.statusbar" => "Show text in the status bar".to_string(),
                 "ui.commands" => "Add commands to the command palette".to_string(),
-                "ui.panel" => "Show a panel".to_string(),
+                "ui.panel" => "Show a panel in the sidebar".to_string(),
                 "ui.modal" => "Show dialogs".to_string(),
                 "ipc:discord" => "Talk to the Discord app on this computer".to_string(),
                 "secrets" => "Store secrets in the system keychain".to_string(),
@@ -429,6 +430,19 @@ plugin_api = "0.1"
             let t = format!("[icon_theme]\nname = \"I\"\nfile = \"{bad}\"\n");
             assert!(Manifest::parse(&format!("{GOOD}\n{t}")).unwrap_err().contains("relative"), "{bad}");
         }
+    }
+
+    #[test]
+    fn icon_themes_as_large_as_material_load_but_huge_ones_are_refused() {
+        let theme = |n: usize| {
+            let mut t = String::from("[icon_theme]\nname = \"Big\"\n[icon_theme.file_names]\n");
+            for i in 0..n {
+                t.push_str(&format!("\"f{i}\" = \"i.svg\"\n"));
+            }
+            format!("{GOOD}\n{t}")
+        };
+        assert!(Manifest::parse(&theme(13_000)).is_ok(), "Material Icon Theme has about 13 000 mappings");
+        assert!(Manifest::parse(&theme(MAX_ICON_MAPPINGS + 1)).unwrap_err().contains("mappings"));
     }
 
     #[test]

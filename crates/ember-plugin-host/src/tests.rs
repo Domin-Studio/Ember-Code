@@ -461,3 +461,46 @@ fn fetch_over_https() {
     let log = logs(&p.run_command("fetch").unwrap());
     assert!(log.iter().any(|l| l.starts_with("status=200")), "{log:?}");
 }
+
+fn panel() -> &'static [u8] {
+    static W: OnceLock<Vec<u8>> = OnceLock::new();
+    W.get_or_init(|| build("tests/fixtures/panel", "panel_plugin.wasm"))
+}
+
+#[test]
+fn panels_show_rows_and_run_their_commands() {
+    let host = Host::new().unwrap();
+    let all = ["ui.commands", "ui.panel"];
+    let mut p = host.load(manifest(&all), panel(), grant(&all), None, Default::default()).unwrap();
+    let effects = p.activate().unwrap();
+    assert!(effects.contains(&Effect::Panel));
+    let row = |label: &str, description: &str, depth, command: &str| PanelItem {
+        label: label.into(),
+        description: description.into(),
+        depth,
+        command: command.into(),
+    };
+    let (title, rows) = p.panel().cloned().unwrap();
+    assert_eq!(title, "Tasks");
+    assert_eq!(
+        rows,
+        [row("Build", "", 0, "run:build"), row("Unit tests", "", 1, "run:test"), row("Notes line two", "", 0, "")],
+        "newlines in labels become spaces"
+    );
+
+    // A row's command goes to run-command, and the plugin updates the panel.
+    let effects = p.run_command("run:test").unwrap();
+    assert!(effects.contains(&Effect::Log("ran test".into())));
+    assert_eq!(p.panel().unwrap().1[1], row("Unit tests", "done", 1, "run:test"));
+
+    // An empty title hides it.
+    p.run_command("hide").unwrap();
+    assert!(p.panel().is_none());
+
+    // Without `ui.panel` nothing is shown.
+    let few = ["ui.commands"];
+    let mut p = host.load(manifest(&few), panel(), grant(&few), None, Default::default()).unwrap();
+    let effects = p.activate().unwrap();
+    assert!(p.panel().is_none());
+    assert!(logs(&effects).iter().any(|l| l.contains("refused set-panel")), "{effects:?}");
+}

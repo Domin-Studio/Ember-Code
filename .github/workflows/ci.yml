@@ -26,6 +26,8 @@ jobs:
         with:
           components: rustfmt
       - run: cargo fmt --all --check
+      - name: Changelog fragments are well formed
+        run: python3 scripts/changelog.py check
 
   check:
     name: Clippy & tests (${{ matrix.os }})

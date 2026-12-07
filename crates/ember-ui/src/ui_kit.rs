@@ -192,7 +192,7 @@ pub fn tooltip(
     keys: Option<&str>,
 ) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
     let text = text.into();
-    let keys: Option<SharedString> = keys.map(|k| crate::actions::display_keys(k).into());
+    let keys: Option<SharedString> = keys.filter(|k| !k.is_empty()).map(|k| crate::actions::display_keys(k).into());
     move |_, cx| cx.new(|_| Tooltip { text: text.clone(), keys: keys.clone() }).into()
 }
 
