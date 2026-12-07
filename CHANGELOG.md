@@ -4,6 +4,12 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 ### Added
+- **Exception breakpoints**: the Breakpoints section lists the debug adapter's exception filters (such as
+  debugpy's *Raised Exceptions* and *Uncaught Exceptions*) as checkboxes. A stop on an exception says so at the
+  top of the Run and Debug view, with the type and message from the adapter.
+- **Threads in the debugger**: when the program has more than one thread, a Threads section lists them while
+  paused; click one to see its call stack and variables.
+- `${workspaceFolder}` works in `.ember/launch.toml`, as in VS Code.
 - **Git: View File History** lists the commits that changed the current file, newest first, with their short
   hash, author and date. Renames are followed. Picking a commit opens what it changed in the file as a read-only diff.
 - **Git: Open Changes Side by Side** shows the file at HEAD on the left and the working tree on the right,

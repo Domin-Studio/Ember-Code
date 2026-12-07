@@ -55,7 +55,8 @@ Each milestone ships as reviewed pull requests. Nothing is called "supported" un
 - ⏳ LSP: per-language server settings, workspace symbols, inlay hints, semantic tokens
 - ✅ DAP debugger: breakpoints, stepping, variables, watch, call stack, debug console (debugpy, lldb-dap, CodeLLDB, gdb, custom)
 - ✅ Debugger: conditional breakpoints, hit counts and logpoints
-- ⏳ Debugger: exception breakpoints, multi-thread UI, breakpoints following edits, run-in-terminal
+- ✅ Debugger: exception breakpoints, multi-thread UI
+- ⏳ Debugger: breakpoints following edits, run-in-terminal
 - ✅ Task runner (tasks.toml, Cargo, npm/pnpm/yarn scripts; runs in a terminal tab)
 - ⏳ Tasks: problem matchers (errors from task output into the Problems list), background tasks
 

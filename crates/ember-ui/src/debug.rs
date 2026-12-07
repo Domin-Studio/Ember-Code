@@ -140,8 +140,31 @@ impl Breakpoint {
 
 pub use crate::editor::BreakpointMark;
 
+/// An exception filter an adapter offers (`exceptionBreakpointFilters`),
+/// such as "Raised Exceptions" or "Uncaught Exceptions".
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExceptionFilter {
+    pub id: String,
+    pub label: String,
+    pub default: bool,
+}
+
 pub struct DebugModel {
     client: Option<Arc<Client>>,
+    /// The adapter's answer to `initialize`, once it has come.
+    capabilities: Option<Value>,
+    /// `initialized` arrived before the capabilities; configure when they do.
+    initialized_pending: bool,
+    /// The exception filters each adapter type offers. Kept after a session
+    /// ends so they can be set before the next one.
+    pub exception_filters: BTreeMap<String, Vec<ExceptionFilter>>,
+    /// The user's choices by adapter type and filter; the rest use the
+    /// adapter's default.
+    exception_choices: BTreeMap<(String, String), bool>,
+    /// Why the program is paused, when it stopped on an exception.
+    pub exception: Option<String>,
+    /// The program's threads at the last stop.
+    pub threads: Vec<(i64, String)>,
     pub config: Option<Configuration>,
     pub state: State,
     /// Breakpoints by file and 1-based line.
@@ -167,6 +190,12 @@ impl DebugModel {
     pub fn new() -> Self {
         Self {
             client: None,
+            capabilities: None,
+            initialized_pending: false,
+            exception_filters: BTreeMap::new(),
+            exception_choices: BTreeMap::new(),
+            exception: None,
+            threads: Vec::new(),
             config: None,
             state: State::Idle,
             breakpoints: BTreeMap::new(),
@@ -322,19 +351,24 @@ impl DebugModel {
             if !ok {
                 return;
             }
-            if let Err(e) = init.await {
-                // The usual cause: the adapter itself isn't installed.
-                let hint = match config.kind.as_str() {
-                    "debugpy" => " (pip install debugpy)",
-                    "lldb-dap" => " (lldb-dap comes with LLVM)",
-                    "codelldb" => " (codelldb comes with the CodeLLDB extension)",
-                    "gdb" => " (gdb 14 or newer)",
-                    _ => "",
-                };
-                let error = format!("{e}{hint}");
-                this.update(cx, |this, cx| this.end(Some(tf("debug.couldnt_start", &[("error", &error)])), cx)).ok();
-                return;
-            }
+            let caps = match init.await {
+                Ok(caps) => caps,
+                Err(e) => {
+                    // The usual cause: the adapter itself isn't installed.
+                    let hint = match config.kind.as_str() {
+                        "debugpy" => " (pip install debugpy)",
+                        "lldb-dap" => " (lldb-dap comes with LLVM)",
+                        "codelldb" => " (codelldb comes with the CodeLLDB extension)",
+                        "gdb" => " (gdb 14 or newer)",
+                        _ => "",
+                    };
+                    let error = format!("{e}{hint}");
+                    this.update(cx, |this, cx| this.end(Some(tf("debug.couldnt_start", &[("error", &error)])), cx))
+                        .ok();
+                    return;
+                }
+            };
+            this.update(cx, |this, cx| this.set_capabilities(caps, cx)).ok();
             // Many adapters answer `launch` only after configurationDone, so
             // don't wait for it here: the `initialized` event continues.
             let file = file.clone();
@@ -358,41 +392,26 @@ impl DebugModel {
         };
         match name.as_str() {
             "initialized" => {
-                let Some(client) = self.client.clone() else { return };
-                let requests: Vec<_> = self
-                    .breakpoints
-                    .keys()
-                    .map(|path| {
-                        let bps = self.dap_breakpoints(path);
-                        client.request("setBreakpoints", json!({"source": {"path": path}, "breakpoints": bps}))
-                    })
-                    .collect();
-                self.breakpoints_sent = true;
-                let done = client.clone();
-                cx.spawn(async move |this, cx| {
-                    for r in requests {
-                        let _ = r.await;
-                    }
-                    let _ = done.request("configurationDone", Value::Null).await;
-                    this.update(cx, |this, cx| {
-                        if this.state == State::Starting {
-                            this.state = State::Running;
-                        }
-                        cx.notify();
-                    })
-                    .ok();
-                })
-                .detach();
+                if self.capabilities.is_some() {
+                    self.configure(cx);
+                } else {
+                    self.initialized_pending = true;
+                }
             }
             "stopped" => {
                 self.state = State::Stopped;
                 self.thread = body.get("threadId").and_then(Value::as_i64).or(self.thread);
+                self.exception = None;
+                if body.get("reason").and_then(Value::as_str) == Some("exception") {
+                    self.stopped_on_exception(&body, cx);
+                }
                 self.refresh_stack(cx);
             }
             "continued" => {
                 self.state = State::Running;
                 self.frames.clear();
                 self.scopes.clear();
+                self.exception = None;
                 cx.emit(DebugEvent::Ended);
             }
             "output" => {
@@ -413,20 +432,188 @@ impl DebugModel {
         cx.notify();
     }
 
-    /// After a stop: threads (if needed), the stack, then the top frame's variables.
+    fn set_capabilities(&mut self, caps: Value, cx: &mut Context<Self>) {
+        let filters: Vec<ExceptionFilter> = caps
+            .get("exceptionBreakpointFilters")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|f| {
+                let id = f.get("filter")?.as_str()?.to_string();
+                Some(ExceptionFilter {
+                    label: f.get("label").and_then(Value::as_str).unwrap_or(&id).to_string(),
+                    default: f.get("default").and_then(Value::as_bool).unwrap_or(false),
+                    id,
+                })
+            })
+            .collect();
+        if let Some(kind) = self.config.as_ref().map(|c| c.kind.clone()) {
+            self.exception_filters.insert(kind, filters);
+        }
+        self.capabilities = Some(caps);
+        if std::mem::take(&mut self.initialized_pending) {
+            self.configure(cx);
+        }
+        cx.notify();
+    }
+
+    fn supports(&self, capability: &str) -> bool {
+        self.capabilities.as_ref().and_then(|c| c.get(capability)).and_then(Value::as_bool).unwrap_or(false)
+    }
+
+    /// The exception filters of the current (or last) session's adapter,
+    /// with whether each is on.
+    pub fn exception_filters(&self) -> Vec<(ExceptionFilter, bool)> {
+        let Some(kind) = self.config.as_ref().map(|c| c.kind.as_str()) else { return Vec::new() };
+        self.exception_filters
+            .get(kind)
+            .into_iter()
+            .flatten()
+            .map(|f| {
+                let on = self.exception_choices.get(&(kind.to_string(), f.id.clone())).copied().unwrap_or(f.default);
+                (f.clone(), on)
+            })
+            .collect()
+    }
+
+    fn exception_arguments(&self) -> Option<Value> {
+        let filters = self.exception_filters();
+        if filters.is_empty() {
+            return None;
+        }
+        let on: Vec<String> = filters.into_iter().filter(|(_, on)| *on).map(|(f, _)| f.id).collect();
+        Some(json!({ "filters": on }))
+    }
+
+    /// Turns an exception filter on or off; a running session hears at once.
+    pub fn toggle_exception_filter(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(kind) = self.config.as_ref().map(|c| c.kind.clone()) else { return };
+        let Some(on) = self.exception_filters().into_iter().find(|(f, _)| f.id == id).map(|(_, on)| on) else {
+            return;
+        };
+        self.exception_choices.insert((kind, id.to_string()), !on);
+        if let (Some(client), true, Some(args)) =
+            (self.client.clone(), self.breakpoints_sent, self.exception_arguments())
+        {
+            let req = client.request("setExceptionBreakpoints", args);
+            cx.spawn(async move |this, cx| {
+                if let Err(e) = req.await {
+                    this.update(cx, |_, cx| cx.emit(DebugEvent::Notice(e.to_string(), true))).ok();
+                }
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
+    /// After `initialized`: breakpoints, exception filters, then configurationDone.
+    fn configure(&mut self, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else { return };
+        let mut requests: Vec<_> = self
+            .breakpoints
+            .keys()
+            .map(|path| {
+                let bps = self.dap_breakpoints(path);
+                client.request("setBreakpoints", json!({"source": {"path": path}, "breakpoints": bps}))
+            })
+            .collect();
+        if let Some(args) = self.exception_arguments() {
+            requests.push(client.request("setExceptionBreakpoints", args));
+        }
+        self.breakpoints_sent = true;
+        let done = client.clone();
+        cx.spawn(async move |this, cx| {
+            for r in requests {
+                let _ = r.await;
+            }
+            let _ = done.request("configurationDone", Value::Null).await;
+            this.update(cx, |this, cx| {
+                if this.state == State::Starting {
+                    this.state = State::Running;
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// A stop on an exception: say what it was (with `exceptionInfo` when the
+    /// adapter has it) in the panel and the console.
+    fn stopped_on_exception(&mut self, body: &Value, cx: &mut Context<Self>) {
+        let text = ["description", "text"]
+            .iter()
+            .find_map(|k| body.get(*k).and_then(Value::as_str))
+            .unwrap_or_default()
+            .to_string();
+        self.exception = Some(text.clone());
+        let (Some(client), Some(thread), true) =
+            (self.client.clone(), self.thread, self.supports("supportsExceptionInfoRequest"))
+        else {
+            self.log("stderr", tf("debug.paused_on_exception", &[("text", &text)]));
+            return;
+        };
+        let req = client.request("exceptionInfo", json!({ "threadId": thread }));
+        cx.spawn(async move |this, cx| {
+            let info = req.await.ok();
+            this.update(cx, |this, cx| {
+                let detail = info.and_then(|b| {
+                    let id = b.get("exceptionId").and_then(Value::as_str).unwrap_or_default();
+                    let description = b.get("description").and_then(Value::as_str).unwrap_or_default();
+                    match (id.is_empty(), description.is_empty()) {
+                        (true, true) => None,
+                        (false, true) => Some(id.to_string()),
+                        (true, false) => Some(description.to_string()),
+                        (false, false) => Some(format!("{id}: {description}")),
+                    }
+                });
+                let text = detail.unwrap_or(text);
+                this.log("stderr", tf("debug.paused_on_exception", &[("text", &text)]));
+                // Only if still paused on that exception.
+                if this.exception.is_some() {
+                    this.exception = Some(text);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The thread whose stack is shown.
+    pub fn thread(&self) -> Option<i64> {
+        self.thread
+    }
+
+    /// Shows another thread's stack (while paused).
+    pub fn select_thread(&mut self, id: i64, cx: &mut Context<Self>) {
+        if self.state != State::Stopped || self.thread == Some(id) {
+            return;
+        }
+        self.thread = Some(id);
+        self.refresh_stack(cx);
+        cx.notify();
+    }
+
+    /// After a stop: the threads, the stack, then the top frame's variables.
     fn refresh_stack(&mut self, cx: &mut Context<Self>) {
         let Some(client) = self.client.clone() else { return };
         let thread = self.thread;
         cx.spawn(async move |this, cx| {
-            let thread = match thread {
-                Some(t) => t,
-                None => client
-                    .request("threads", Value::Null)
-                    .await
-                    .ok()
-                    .and_then(|b| b["threads"][0]["id"].as_i64())
-                    .unwrap_or(1),
-            };
+            let threads: Vec<(i64, String)> = client
+                .request("threads", Value::Null)
+                .await
+                .ok()
+                .and_then(|b| b.get("threads").and_then(Value::as_array).cloned())
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|t| Some((t.get("id")?.as_i64()?, t.get("name").and_then(Value::as_str)?.to_string())))
+                .collect();
+            // Keep the thread that stopped (or was picked) if it's still there.
+            let thread = thread
+                .filter(|t| threads.is_empty() || threads.iter().any(|(id, _)| id == t))
+                .or(threads.first().map(|t| t.0))
+                .unwrap_or(1);
             let body = client.request("stackTrace", json!({"threadId": thread, "startFrame": 0, "levels": 50})).await;
             let frames: Vec<Frame> = body
                 .ok()
@@ -441,7 +628,12 @@ impl DebugModel {
                 })
                 .collect();
             this.update(cx, |this, cx| {
+                // A newer stop or pick has superseded this one.
+                if this.thread.is_some_and(|t| t != thread) {
+                    return;
+                }
                 this.thread = Some(thread);
+                this.threads = threads;
                 this.frames = frames;
                 this.select_frame(0, cx);
             })
@@ -574,6 +766,7 @@ impl DebugModel {
             self.state = State::Running;
             self.frames.clear();
             self.scopes.clear();
+            self.exception = None;
             cx.emit(DebugEvent::Ended);
         }
         let req = client.request(command, json!({"threadId": thread}));
@@ -630,6 +823,10 @@ impl DebugModel {
             self.log("info", t("debug.ended"));
         }
         self.client = None;
+        self.capabilities = None;
+        self.initialized_pending = false;
+        self.exception = None;
+        self.threads.clear();
         self.state = State::Idle;
         self.breakpoints_sent = false;
         self.thread = None;
@@ -1091,12 +1288,65 @@ impl Render for DebugPanel {
                         _ => t("debug.state_paused"),
                     })),
             );
+            if let Some(text) = self.model.read(cx).exception.clone() {
+                body = body.child(
+                    div()
+                        .id("debug-exception")
+                        .mx_2()
+                        .mt_1()
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .border_l_2()
+                        .border_color(c(ui.error))
+                        .bg(c(ui.surface))
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(c(ui.error))
+                                .child(t("debug.exception_title")),
+                        )
+                        .when(!text.is_empty(), |d| d.child(div().text_sm().child(text))),
+                );
+            }
             // Variables.
             body = body.child(section_title(t("debug.variables"), &ui));
             let scopes = self.model.read(cx).scopes.clone();
             let mut rows = Vec::new();
             self.vars(&scopes, Vec::new(), 0, &mut rows, cx);
             body = body.children(rows);
+            // Threads, when there's more than one.
+            let (threads, current) = {
+                let m = self.model.read(cx);
+                (m.threads.clone(), m.thread())
+            };
+            if threads.len() > 1 {
+                body = body.child(section_title(t("debug.threads"), &ui));
+                for (id, name) in threads {
+                    body = body.child(
+                        div()
+                            .id(("thread", id as u64))
+                            .debug_selector(move || format!("thread-{id}"))
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .px_3()
+                            .h(px(20.))
+                            .text_sm()
+                            .cursor_pointer()
+                            .when(current == Some(id), |d| d.bg(c(ui.list_selected)))
+                            .hover(|s| s.bg(c(ui.hover)))
+                            .child(div().flex_1().overflow_hidden().whitespace_nowrap().child(name))
+                            .child(div().text_xs().text_color(c(ui.text_muted)).child(format!("#{id}")))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.model.update(cx, |m, cx| m.select_thread(id, cx))
+                            })),
+                    );
+                }
+            }
             // Call stack.
             body = body.child(section_title(t("debug.call_stack"), &ui));
             let (frames, selected) = {
@@ -1190,6 +1440,45 @@ impl Render for DebugPanel {
             .flat_map(|(p, lines)| lines.iter().map(move |(l, bp)| (p.clone(), *l, bp.clone())))
             .collect();
         body = body.child(section_title(t("debug.breakpoints"), &ui));
+        // The adapter's exception filters ("Raised Exceptions", ...).
+        for (filter, on) in self.model.read(cx).exception_filters() {
+            let id = filter.id.clone();
+            body = body.child(
+                div()
+                    .id(SharedString::from(format!("exception-filter-{}", filter.id)))
+                    .debug_selector({
+                        let id = filter.id.clone();
+                        move || format!("exception-filter-{id}")
+                    })
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_3()
+                    .h(px(20.))
+                    .text_sm()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(c(ui.hover)))
+                    .child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(12.))
+                            .rounded_sm()
+                            .border_1()
+                            .border_color(c(if on { ui.accent } else { ui.border }))
+                            .when(on, |d| d.bg(c(ui.accent)))
+                            .text_color(c(ui.background))
+                            .text_xs()
+                            .when(on, |d| d.child("✓")),
+                    )
+                    .child(filter.label.clone())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.model.update(cx, |m, cx| m.toggle_exception_filter(&id, cx))
+                    })),
+            );
+        }
         if breakpoints.is_empty() {
             body = body.child(div().px_3().text_xs().text_color(c(ui.text_muted)).child(t("debug.no_breakpoints")));
         }

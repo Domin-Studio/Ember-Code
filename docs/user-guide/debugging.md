@@ -40,9 +40,18 @@ The gutter shows a dot with a bar for a conditional breakpoint and a rounded squ
 Changes reach a running session at once. Support depends on the adapter (debugpy, lldb-dap and
 CodeLLDB support all three).
 
-While paused, the view shows **Variables** (click to expand), **Call Stack** (click a frame to show it),
-**Watch** (expressions re-evaluated at every stop), **Breakpoints** and the **Debug Console** — program output,
-and an input that evaluates expressions in the selected frame.
+While paused, the view shows **Variables** (click to expand), **Threads** (when the program has more
+than one; click one to see its stack), **Call Stack** (click a frame to show it), **Watch** (expressions
+re-evaluated at every stop), **Breakpoints** and the **Debug Console** — program output, and an input that
+evaluates expressions in the selected frame.
+
+### Exception breakpoints
+Once a session has started, **Breakpoints** lists the exception filters the adapter offers, with its
+defaults ticked. debugpy, for example, offers *Raised Exceptions* (stop on every exception, even if it's caught),
+*Uncaught Exceptions* (on by default) and *User Uncaught Exceptions*. Click one to turn it on or off;
+a running session gets the change at once, and the choice is kept for the next session with that adapter
+type while Ember Code is open. A stop on an exception shows *Paused on exception* with the exception's
+type and message at the top of the view, and in the Debug Console.
 
 ## `.ember/launch.toml`
 **Run and Debug → Create launch.toml** writes a starter file.
@@ -65,10 +74,10 @@ env = { RUST_LOG = "debug" }
 extra = { sourceLanguages = ["rust"] }   # passed to the adapter as is
 ```
 
-`${workspace}` is the open folder and `${file}` the active file. `request` is `launch` (default) or
+`${workspace}` is the open folder (VS Code's `${workspaceFolder}` works too) and `${file}` the active file. `request` is `launch` (default) or
 `attach` (put the adapter's attach arguments, such as `pid`, in `extra`).
 
 ## Not yet
-Breakpoints that follow edits (they keep their line numbers),
-exception breakpoints, multiple threads in the UI (the first stopped thread is shown), and adapters
-that need *run in terminal*.
+Breakpoints that follow edits (they keep their line numbers), adapters that need *run in terminal*,
+and exception filter conditions (`supportsExceptionFilterOptions`). Exception filter choices are not
+saved when Ember Code closes.
