@@ -6,6 +6,10 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 ### Fixed
 - Explorer rows highlight from side to side on hover and selection, not just behind the icon and name.
 ### Added
+- EditorConfig support, built in (the EditorConfig extension is one of the most installed in VS Code).
+  `.editorconfig` files set indentation (`indent_style`, `indent_size`, `tab_width`) and save rules
+  (`trim_trailing_whitespace`, `insert_final_newline`) for the files they cover, over the user's
+  settings. Supports `root = true`, nested files and globs with `*`, `**`, `?`, `[…]` and `{a,b}`.
 - Keyboard shortcuts can be changed. **Preferences: Keyboard Shortcuts** (`Ctrl+K Ctrl+S`) lists every
   command with its shortcut and records new ones (single keys or two-step chords) without running
   them. **Remove** clears a shortcut and **Reset** restores the default. Shortcuts shared by several

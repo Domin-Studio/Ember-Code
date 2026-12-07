@@ -2506,3 +2506,35 @@ fn explorer_rows_span_the_full_width(cx: &mut TestAppContext) {
     assert_eq!(short.size.width, long.size.width, "rows are as wide as the explorer");
     assert!(short.size.width > gpui::px(150.), "{:?}", short.size.width);
 }
+
+#[gpui::test]
+fn editorconfig_sets_indentation_and_save_rules(cx: &mut TestAppContext) {
+    init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join(".editorconfig"),
+        "root = true\n[*]\nindent_style = space\nindent_size = 2\ntrim_trailing_whitespace = true\ninsert_final_newline = true\n[Makefile]\nindent_style = tab\n",
+    )
+    .unwrap();
+    let file = dir.path().join("app.js");
+    std::fs::write(&file, "if (x) {\n}").unwrap();
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    cx.update(|window, cx| window.focus(&ws.focus_handle(cx)));
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(file.clone(), window, cx)));
+    cx.run_until_parked();
+    let editor = ws.read_with(cx, |ws, _| ws.active_editor_for_test().unwrap());
+    assert_eq!(editor.read_with(cx, |e, _| (e.state.tab_size, e.state.insert_spaces)), (2, true));
+    // Enter after "{" indents by two spaces; saving trims and adds the final newline.
+    cx.simulate_keystrokes("ctrl-home end enter");
+    cx.simulate_input("go();   ");
+    cx.simulate_keystrokes("ctrl-s");
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "if (x) {\n  go();\n}\n");
+
+    let make = dir.path().join("Makefile");
+    std::fs::write(&make, "all:\n").unwrap();
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(make.clone(), window, cx)));
+    cx.run_until_parked();
+    let editor = ws.read_with(cx, |ws, _| ws.active_editor_for_test().unwrap());
+    assert!(!editor.read_with(cx, |e, _| e.state.insert_spaces), "Makefiles use tabs");
+}

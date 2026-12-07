@@ -4,6 +4,7 @@
 //! with later layers overriding individual keys (tables merge deeply). A broken
 //! layer never breaks the editor: its error is reported and it's skipped.
 
+pub mod editorconfig;
 pub mod keybindings;
 pub mod vscode;
 
