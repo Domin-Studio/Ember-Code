@@ -4,6 +4,12 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 ### Added
+- **Exception breakpoints**: the Breakpoints section lists the debug adapter's exception filters (such as
+  debugpy's *Raised Exceptions* and *Uncaught Exceptions*) as checkboxes. A stop on an exception says so at the
+  top of the Run and Debug view, with the type and message from the adapter.
+- **Threads in the debugger**: when the program has more than one thread, a Threads section lists them while
+  paused; click one to see its call stack and variables.
+- `${workspaceFolder}` works in `.ember/launch.toml`, as in VS Code.
 - **Plugin API 0.6**: plugins can make HTTPS requests to the hosts their `net:` permissions name (`fetch`) and
   keep secrets such as API tokens in the system's credential store (`secret-get`, `secret-set`, `secret-delete`;
   permission `secrets`). Windows uses the Credential Manager, macOS the Keychain, and Linux a file only you can read.

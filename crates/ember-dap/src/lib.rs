@@ -200,7 +200,9 @@ pub mod fake {
     }
 
     /// Serves DAP on the given pipe ends until the client disconnects. It
-    /// stops at the first breakpoint line it was given (or line 1).
+    /// stops at the first breakpoint line it was given (or line 1), or on
+    /// an exception when the "raised" exception filter is on. It has two
+    /// threads, "main" and "worker", with different stacks.
     pub fn serve(server_read: PipeReader, mut out: PipeWriter) {
         std::thread::spawn(move || {
             let mut reader = BufReader::new(server_read);
@@ -212,6 +214,7 @@ pub mod fake {
             };
             let mut breakpoint = (String::new(), 1);
             let mut stopped_at = 1;
+            let mut raised = false;
             while let Ok(Some(msg)) = read_message(&mut reader) {
                 let cmd = msg["command"].as_str().unwrap_or("").to_string();
                 let reply = |body: Value| json!({"type": "response", "request_seq": msg["seq"], "success": true, "command": cmd, "body": body});
@@ -219,7 +222,15 @@ pub mod fake {
                     "initialize" => {
                         next(
                             &mut out,
-                            reply(json!({"supportsConfigurationDoneRequest": true, "supportsEvaluateForHovers": true})),
+                            reply(json!({
+                                "supportsConfigurationDoneRequest": true,
+                                "supportsEvaluateForHovers": true,
+                                "supportsExceptionInfoRequest": true,
+                                "exceptionBreakpointFilters": [
+                                    {"filter": "raised", "label": "Raised Exceptions", "default": false},
+                                    {"filter": "uncaught", "label": "Uncaught Exceptions", "default": true}
+                                ]
+                            })),
                         );
                         next(&mut out, json!({"type": "event", "event": "initialized"}));
                     }
@@ -251,6 +262,23 @@ pub mod fake {
                             }
                         }
                     }
+                    "setExceptionBreakpoints" => {
+                        let filters: Vec<&str> = msg["arguments"]["filters"]
+                            .as_array()
+                            .map(|a| a.iter().filter_map(Value::as_str).collect())
+                            .unwrap_or_default();
+                        raised = filters.contains(&"raised");
+                        let output = format!("exceptions [{}]\n", filters.join(","));
+                        next(&mut out, reply(Value::Null));
+                        next(
+                            &mut out,
+                            json!({"type": "event", "event": "output", "body": {"category": "console", "output": output}}),
+                        );
+                    }
+                    "exceptionInfo" => next(
+                        &mut out,
+                        reply(json!({"exceptionId": "ValueError", "description": "bad value", "breakMode": "always"})),
+                    ),
                     "configurationDone" => {
                         next(&mut out, reply(Value::Null));
                         stopped_at = breakpoint.1;
@@ -258,13 +286,24 @@ pub mod fake {
                             &mut out,
                             json!({"type": "event", "event": "output", "body": {"category": "stdout", "output": "program started\n"}}),
                         );
-                        next(
-                            &mut out,
-                            json!({"type": "event", "event": "stopped", "body": {"reason": "breakpoint", "threadId": 1}}),
-                        );
+                        let stop = if raised {
+                            json!({"reason": "exception", "description": "Paused on exception", "threadId": 1})
+                        } else {
+                            json!({"reason": "breakpoint", "threadId": 1})
+                        };
+                        next(&mut out, json!({"type": "event", "event": "stopped", "body": stop}));
                     }
                     "launch" => next(&mut out, reply(Value::Null)),
-                    "threads" => next(&mut out, reply(json!({"threads": [{"id": 1, "name": "main"}]}))),
+                    "threads" => next(
+                        &mut out,
+                        reply(json!({"threads": [{"id": 1, "name": "main"}, {"id": 2, "name": "worker"}]})),
+                    ),
+                    "stackTrace" if msg["arguments"]["threadId"] == 2 => next(
+                        &mut out,
+                        reply(json!({"stackFrames": [
+                        {"id": 9, "name": "worker_loop", "line": 2, "column": 1, "source": {"name": "prog", "path": breakpoint.0}}
+                    ], "totalFrames": 1})),
+                    ),
                     "stackTrace" => next(
                         &mut out,
                         reply(json!({"stackFrames": [
@@ -470,5 +509,55 @@ mod real_adapter {
         for i in 0..5 {
             assert!(logged.iter().any(|l| *l == format!("i is {i}")), "logpoint for {i}: {logged:?}");
         }
+    }
+
+    #[test]
+    #[ignore]
+    fn debugpy_stops_on_a_raised_exception_and_describes_it() {
+        let python = std::env::var("EMBER_TEST_PYTHON").expect("set EMBER_TEST_PYTHON");
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("boom.py");
+        std::fs::write(&script, "try:\n    raise ValueError('bad value')\nexcept ValueError:\n    pass\n").unwrap();
+        let (tx, rx) = std::sync::mpsc::channel::<(String, Value)>();
+        let client = Client::spawn(&[python, "-m".into(), "debugpy.adapter".into()], dir.path(), move |e| {
+            if let AdapterEvent::Event { event, body } = e {
+                let _ = tx.send((event, body));
+            }
+        })
+        .unwrap();
+        let wait = |name: &str| loop {
+            let (event, body) = rx.recv_timeout(std::time::Duration::from_secs(30)).expect(name);
+            if event == name {
+                return body;
+            }
+        };
+        let block = futures::executor::block_on;
+        let caps = block(client.request("initialize", Client::initialize_arguments("debugpy"))).unwrap();
+        let filters: Vec<&str> = caps["exceptionBreakpointFilters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|f| f["filter"].as_str())
+            .collect();
+        assert!(filters.contains(&"raised") && filters.contains(&"uncaught"), "{caps}");
+        assert_eq!(caps["supportsExceptionInfoRequest"], true);
+        let config: Configuration =
+            toml::from_str(&format!("name = \"t\"\ntype = \"debugpy\"\nprogram = '{}'\n", script.display())).unwrap();
+        let launch = client.request("launch", config.arguments(dir.path(), None));
+        wait("initialized");
+        block(client.request("setExceptionBreakpoints", json!({"filters": ["raised"]}))).unwrap();
+        block(client.request("configurationDone", Value::Null)).unwrap();
+        block(launch).unwrap();
+        // A caught exception stops only because "raised" is on.
+        let stopped = wait("stopped");
+        assert_eq!(stopped["reason"], "exception", "{stopped}");
+        let thread = stopped["threadId"].as_i64().unwrap();
+        let threads = block(client.request("threads", Value::Null)).unwrap();
+        assert!(threads["threads"].as_array().unwrap().iter().any(|t| t["id"] == thread), "{threads}");
+        let info = block(client.request("exceptionInfo", json!({"threadId": thread}))).unwrap();
+        assert!(info["exceptionId"].as_str().unwrap().contains("ValueError"), "{info}");
+        assert_eq!(info["description"], "bad value", "{info}");
+        block(client.request("continue", json!({"threadId": thread}))).unwrap();
+        wait("terminated");
     }
 }

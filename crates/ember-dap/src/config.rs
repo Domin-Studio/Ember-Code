@@ -67,9 +67,12 @@ impl LaunchFile {
     }
 }
 
-/// `${workspace}` and `${file}` in a value.
+/// `${workspace}` and `${file}` in a value. VS Code's `${workspaceFolder}`
+/// means the same as `${workspace}`, so configurations copied from a
+/// `launch.json` work.
 fn substitute(s: &str, root: &Path, file: Option<&Path>) -> String {
-    let mut out = s.replace("${workspace}", &root.to_string_lossy());
+    let root = root.to_string_lossy();
+    let mut out = s.replace("${workspaceFolder}", &root).replace("${workspace}", &root);
     if let Some(f) = file {
         out = out.replace("${file}", &f.to_string_lossy());
     }
@@ -200,7 +203,7 @@ mod tests {
 name = "Run tests"
 type = "debugpy"
 program = "${workspace}/tests/run.py"
-args = ["--file", "${file}"]
+args = ["--file", "${file}", "--root", "${workspaceFolder}"]
 env = { MODE = "debug" }
 extra = { subProcess = true }
 "#,
@@ -211,7 +214,7 @@ extra = { subProcess = true }
         let root = Path::new("/w");
         let args = configs[0].arguments(root, Some(Path::new("/w/a.py")));
         assert_eq!(args["program"], format!("{}/tests/run.py", root.display()));
-        assert_eq!(args["args"], json!(["--file", "/w/a.py"]));
+        assert_eq!(args["args"], json!(["--file", "/w/a.py", "--root", root.to_string_lossy()]));
         assert_eq!(args["cwd"], root.to_string_lossy().as_ref());
         assert_eq!(args["env"]["MODE"], "debug");
         assert_eq!(args["subProcess"], true, "extra keys pass through");

@@ -2937,6 +2937,88 @@ fn debugging_breakpoints_stepping_variables_and_console(cx: &mut TestAppContext)
     assert!(debug.read_with(cx, |d, _| d.console.iter().any(|(_, t)| t.contains("code 0"))));
 }
 
+#[gpui::test]
+fn debugging_exception_filters_and_threads(cx: &mut TestAppContext) {
+    init(cx);
+    crate::debug::TEST_DAP_LAUNCHER.with(|l| *l.borrow_mut() = Some(crate::debug::fake_launcher()));
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let file = root.join("prog.py");
+    std::fs::write(&file, "a = 1\nb = 2\nanswer = 42\nprint(answer)\n").unwrap();
+    std::fs::create_dir(root.join(".ember")).unwrap();
+    std::fs::write(
+        root.join(".ember/launch.toml"),
+        "[[configuration]]\nname = \"Fake\"\ntype = \"custom\"\nadapter = [\"fake-adapter\"]\nprogram = \"${file}\"\n",
+    )
+    .unwrap();
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_folder(root.clone(), window, cx)));
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(file.clone(), window, cx)));
+    cx.run_until_parked();
+    let editor = ws.read_with(cx, |ws, _| ws.active_editor_for_test().unwrap());
+    cx.update(|window, cx| window.focus(&editor.focus_handle(cx)));
+    let debug = ws.read_with(cx, |ws, _| ws.debug_for_test());
+    let has_line = |cx: &mut gpui::VisualTestContext, line: &str| {
+        debug.read_with(cx, |d, _| d.console.iter().any(|(_, t)| t == line))
+    };
+    let filters = |cx: &mut gpui::VisualTestContext| {
+        debug.read_with(cx, |d, _| {
+            d.exception_filters().into_iter().map(|(f, on)| (f.id, f.label, on)).collect::<Vec<_>>()
+        })
+    };
+
+    // The adapter's filters arrive with its capabilities and are sent with
+    // their defaults before the program runs.
+    cx.simulate_keystrokes("ctrl-home down down f9 f5");
+    wait_until(cx, |cx| debug.read_with(cx, |d, _| d.state == crate::debug::State::Stopped && !d.frames.is_empty()));
+    assert_eq!(
+        filters(cx),
+        [
+            ("raised".to_string(), "Raised Exceptions".to_string(), false),
+            ("uncaught".to_string(), "Uncaught Exceptions".to_string(), true)
+        ]
+    );
+    assert!(has_line(cx, "exceptions [uncaught]"));
+    assert_eq!(debug.read_with(cx, |d, _| d.exception.clone()), None, "a breakpoint isn't an exception");
+
+    // Both threads are listed; picking one shows its stack.
+    wait_until(cx, |cx| debug.read_with(cx, |d, _| d.threads.len() == 2));
+    assert_eq!(
+        debug.read_with(cx, |d, _| (d.threads.clone(), d.thread())),
+        (vec![(1, "main".to_string()), (2, "worker".to_string())], Some(1))
+    );
+    assert_eq!(debug.read_with(cx, |d, _| d.frames[0].name.clone()), "main");
+    cx.update(|_, cx| debug.update(cx, |d, cx| d.select_thread(2, cx)));
+    wait_until(cx, |cx| debug.read_with(cx, |d, _| d.frames.first().is_some_and(|f| f.name == "worker_loop")));
+    assert_eq!(debug.read_with(cx, |d, _| (d.thread(), d.frames.len())), (Some(2), 1));
+    cx.update(|_, cx| debug.update(cx, |d, cx| d.select_thread(1, cx)));
+    wait_until(cx, |cx| debug.read_with(cx, |d, _| d.frames.first().is_some_and(|f| f.name == "main")));
+
+    // Turning a filter on reaches the running adapter at once.
+    cx.update(|_, cx| debug.update(cx, |d, cx| d.toggle_exception_filter("raised", cx)));
+    wait_until(cx, |cx| has_line(cx, "exceptions [raised,uncaught]"));
+    cx.update(|_, cx| debug.update(cx, |d, cx| d.stop(cx)));
+    wait_until(cx, |cx| debug.read_with(cx, |d, _| d.state == crate::debug::State::Idle));
+    assert_eq!(debug.read_with(cx, |d, _| d.threads.len()), 0);
+
+    // The choice outlives the session: the next run stops on the exception,
+    // described with exceptionInfo.
+    assert!(filters(cx)[0].2, "still on after the session ended");
+    cx.update(|window, cx| window.focus(&editor.focus_handle(cx)));
+    cx.simulate_keystrokes("f5");
+    wait_until(cx, |cx| {
+        debug.read_with(cx, |d, _| d.exception.as_deref() == Some("ValueError: bad value") && !d.frames.is_empty())
+    });
+    assert!(has_line(cx, "Paused on exception: ValueError: bad value"));
+    assert!(has_line(cx, "exceptions [raised,uncaught]"));
+
+    // Continuing clears it.
+    cx.update(|_, cx| debug.update(cx, |d, cx| d.continue_(cx)));
+    cx.run_until_parked();
+    assert_eq!(debug.read_with(cx, |d, _| d.exception.clone()), None);
+    wait_until(cx, |cx| debug.read_with(cx, |d, _| d.state == crate::debug::State::Idle));
+}
+
 #[test]
 fn plugin_programs_run_scripts_through_cmd() {
     let dir = tempfile::tempdir().unwrap();
