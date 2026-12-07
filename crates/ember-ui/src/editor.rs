@@ -396,12 +396,25 @@ fn slice_runs(runs: &[TextRun], start: usize, end: usize) -> Vec<TextRun> {
     out
 }
 
+/// Indentation from `.editorconfig` (unset properties keep the settings).
+fn apply_editorconfig(state: &mut EditorState, props: &ember_settings::editorconfig::Properties) {
+    if let Some(spaces) = props.insert_spaces {
+        state.insert_spaces = spaces;
+    }
+    if let Some(size) = props.tab_size {
+        state.tab_size = size;
+    }
+}
+
 impl Editor {
     pub fn new(buffer: Buffer, path: Option<PathBuf>, cx: &mut Context<Self>) -> Self {
         let mut state = EditorState::new(buffer);
         let editor_settings = &cx.settings().editor;
         state.tab_size = editor_settings.tab_size;
         state.insert_spaces = editor_settings.insert_spaces;
+        // .editorconfig files win over the settings for the files they cover.
+        let editorconfig = path.as_deref().map(ember_settings::editorconfig::properties_for).unwrap_or_default();
+        apply_editorconfig(&mut state, &editorconfig);
         let language = path.as_deref().map(language_for_path).unwrap_or(PLAIN_TEXT);
         let last_version = state.buffer.version();
         let syntax = init_syntax(&mut state, language);
@@ -481,6 +494,43 @@ impl Editor {
         });
         peers.borrow_mut().push(view.downgrade());
         view
+    }
+
+    /// The problem shown at the end of each line: per (0-based) line, the most
+    /// severe one's first message line, with "(+n)" for the others on it.
+    pub fn inline_diagnostics(&self) -> std::collections::BTreeMap<usize, (Severity, String)> {
+        let rank = |s: Severity| match s {
+            Severity::Error => 0,
+            Severity::Warning => 1,
+            Severity::Info => 2,
+        };
+        let buffer = &self.state.buffer;
+        let mut per_line: std::collections::BTreeMap<usize, (&DiagnosticMark, usize)> = Default::default();
+        for diag in &self.diagnostics {
+            let line = buffer.char_to_line(diag.range.start.min(buffer.len_chars()));
+            per_line
+                .entry(line)
+                .and_modify(|(best, n)| {
+                    *n += 1;
+                    if rank(diag.severity) < rank(best.severity) {
+                        *best = diag;
+                    }
+                })
+                .or_insert((diag, 1));
+        }
+        per_line
+            .into_iter()
+            .filter_map(|(line, (diag, count))| {
+                let mut message: String = diag.message.lines().next()?.trim().chars().take(160).collect();
+                if message.is_empty() {
+                    return None;
+                }
+                if count > 1 {
+                    message.push_str(&format!("  (+{})", count - 1));
+                }
+                Some((line, (diag.severity, message)))
+            })
+            .collect()
     }
 
     /// Whether `other` shows the same document (a split of this editor).
@@ -716,6 +766,7 @@ impl Editor {
             self.syntax = init_syntax(&mut self.state, language);
             self.syntax_version = self.state.buffer.version();
         }
+        apply_editorconfig(&mut self.state, &ember_settings::editorconfig::properties_for(&path));
         self.path = Some(path);
         cx.notify();
     }
@@ -1077,7 +1128,11 @@ impl Editor {
 
     fn write_to(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         let files = cx.settings().files.clone();
-        let fixups = self.state.save_fixups(files.trim_trailing_whitespace, files.insert_final_newline);
+        let ec = ember_settings::editorconfig::properties_for(&path);
+        let fixups = self.state.save_fixups(
+            ec.trim_trailing_whitespace.unwrap_or(files.trim_trailing_whitespace),
+            ec.insert_final_newline.unwrap_or(files.insert_final_newline),
+        );
         if !fixups.is_empty() {
             self.state.replace_ranges(fixups);
             self.changed(cx);
@@ -1499,6 +1554,8 @@ pub struct Prepaint {
     background: PaintQuad,
     diff_bg: Vec<PaintQuad>,
     annotation: Option<(ShapedLine, Point<Pixels>)>,
+    /// Problem messages after the end of their lines (`editor.inline_diagnostics`).
+    inline_diagnostics: Vec<(ShapedLine, Point<Pixels>)>,
     current_line: Option<PaintQuad>,
     markers: Vec<PaintQuad>,
     squiggles: Vec<PaintQuad>,
@@ -1776,22 +1833,57 @@ impl Element for EditorElement {
                 }
             }
 
-            // Inline blame after the end of the cursor's line (its last row).
-            let annotation = ed.annotation.as_ref().and_then(|(line, text)| {
-                let d = lines.iter().rfind(|d| d.line == *line && d.last)?;
-                let mut f = font.clone();
-                f.style = gpui::FontStyle::Italic;
-                let run = TextRun {
-                    len: text.len(),
-                    font: f,
-                    color: c(colors.line_number).into(),
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
-                };
-                let shaped = text_system.shape_line(SharedString::from(text.clone()), font_size, &[run], None);
-                Some((shaped, point(text_x + d.indent + d.shaped.width + char_w * 4., d.y)))
-            });
+            // Problems shown at the end of their lines: the most severe one per
+            // line (first line of its message), and a light tint over the line.
+            let mut inline_diagnostics = Vec::new();
+            let mut diag_lines: Vec<usize> = Vec::new();
+            if es.inline_diagnostics && !ed.diagnostics.is_empty() {
+                let per_line = ed.inline_diagnostics();
+                for d in lines.iter().filter(|d| d.last) {
+                    let Some((severity, message)) = per_line.get(&d.line) else { continue };
+                    let color = match severity {
+                        Severity::Error => diag_error,
+                        Severity::Warning => diag_warning,
+                        Severity::Info => diag_info,
+                    };
+                    let message = message.clone();
+                    let first_row = lines.iter().find(|r| r.line == d.line).map_or(d.y, |r| r.y);
+                    diff_bg.push(fill(
+                        Bounds::from_corners(point(bounds.left(), first_row), point(bounds.right(), d.y + line_height)),
+                        c(color.with_alpha(0x14)),
+                    ));
+                    let run = TextRun {
+                        len: message.len(),
+                        font: font.clone(),
+                        color: c(color.with_alpha(0xb0)).into(),
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    };
+                    let shaped = text_system.shape_line(SharedString::from(message), font_size, &[run], None);
+                    inline_diagnostics.push((shaped, point(text_x + d.indent + d.shaped.width + char_w * 4., d.y)));
+                    diag_lines.push(d.line);
+                }
+            }
+
+            // Inline blame after the end of the cursor's line (its last row),
+            // unless a problem is shown there.
+            let annotation =
+                ed.annotation.as_ref().filter(|(line, _)| !diag_lines.contains(line)).and_then(|(line, text)| {
+                    let d = lines.iter().rfind(|d| d.line == *line && d.last)?;
+                    let mut f = font.clone();
+                    f.style = gpui::FontStyle::Italic;
+                    let run = TextRun {
+                        len: text.len(),
+                        font: f,
+                        color: c(colors.line_number).into(),
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    };
+                    let shaped = text_system.shape_line(SharedString::from(text.clone()), font_size, &[run], None);
+                    Some((shaped, point(text_x + d.indent + d.shaped.width + char_w * 4., d.y)))
+                });
             let find = |line: usize, col: usize| lines.iter().filter(|d| d.line == line).find(|d| d.contains(col));
             let rows_in = |sl: usize, el: usize| lines.iter().filter(move |d| d.line >= sl && d.line <= el);
             let band = |d: &DisplayLine, x1: Pixels, x2: Pixels| {
@@ -2179,6 +2271,7 @@ impl Element for EditorElement {
                 background: fill(bounds, c(colors.background)),
                 diff_bg,
                 annotation,
+                inline_diagnostics,
                 current_line,
                 markers,
                 squiggles,
@@ -2234,6 +2327,9 @@ impl Element for EditorElement {
                 line.paint(*origin, lh, window, cx).ok();
             }
             if let Some((text, origin)) = &p.annotation {
+                text.paint(*origin, lh, window, cx).ok();
+            }
+            for (text, origin) in &p.inline_diagnostics {
                 text.paint(*origin, lh, window, cx).ok();
             }
             for q in p.squiggles.drain(..) {

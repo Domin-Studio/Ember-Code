@@ -327,6 +327,8 @@
 "settings.editor.format_on_save.desc" = "Formatta il file prima di salvarlo con il formattatore di un plugin (come Prettier) o il server del linguaggio."
 "settings.editor.bracket_colors" = "Colori delle coppie di parentesi"
 "settings.editor.bracket_colors.desc" = "Colora (), [] e {} in base all'annidamento, così le coppie hanno lo stesso colore."
+"settings.editor.inline_diagnostics" = "Problemi in linea"
+"settings.editor.inline_diagnostics.desc" = "Mostra l'errore o l'avviso più grave di ogni riga alla fine della riga e la evidenzia."
 "settings.workbench.theme" = "Tema colori"
 "settings.workbench.theme.desc" = "Colori dell'interfaccia e dell'editor."
 "settings.workbench.language" = "Lingua di visualizzazione"

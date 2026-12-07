@@ -8,6 +8,16 @@ Settings are TOML files, layered (later layers override individual keys):
 
 If a file has an error, Ember Code shows a notification and ignores that file instead of failing to start. Changes are read on startup and when a folder is opened. **Settings page:** `Ctrl+,` (or the gear in the activity bar) lists every setting with a description and a control; changes apply immediately and are saved to the user file (workspace files still override them). *Preferences: Open Settings File (TOML)* opens the file itself.
 
+## EditorConfig
+Projects with [`.editorconfig`](https://editorconfig.org) files get their rules without a plugin.
+Ember reads the files from the file's folder upwards, stopping at the one with `root = true`. Closer
+files and later sections win. These properties apply, and they override the settings above for the
+files they cover:
+- `indent_style` (`space` / `tab`), `indent_size` and `tab_width`, when a file is opened;
+- `trim_trailing_whitespace` and `insert_final_newline`, when it is saved.
+
+`end_of_line` and `charset` are not applied yet: Ember keeps the file's own line endings and saves UTF-8.
+
 ## Coming from VS Code
 Run **Preferences: Import VS Code Settings** from the Command Palette. Ember reads the user
 `settings.json` of VS Code, VS Code Insiders or VSCodium. Comments and trailing commas are fine. It then
@@ -45,6 +55,7 @@ occurrence_highlight = true   # highlight the word / selection under the cursor 
 minimap = true             # code overview beside the scrollbar (View: Toggle Minimap)
 format_on_save = false     # format with a plugin's formatter (e.g. Prettier) or the language server before saving
 bracket_colors = true      # colour (), [] and {} by nesting depth (files with a grammar)
+inline_diagnostics = true  # each line's worst error/warning after its end, with a tinted line (like Error Lens)
 inline_blame = true        # author, date and commit of the cursor's line, after its end (Git)
 word_wrap = false          # soft-wrap long lines at the window edge (Alt+Z); files over 4 MB never wrap
 

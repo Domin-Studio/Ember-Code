@@ -327,6 +327,8 @@
 "settings.editor.format_on_save.desc" = "保存前に、プラグインのフォーマッター (Prettier など) または言語サーバーでファイルを整形します。"
 "settings.editor.bracket_colors" = "括弧ペアの色分け"
 "settings.editor.bracket_colors.desc" = "()、[]、{} を入れ子の深さで色分けし、対応する括弧を同じ色にします。"
+"settings.editor.inline_diagnostics" = "行内の問題"
+"settings.editor.inline_diagnostics.desc" = "各行で最も重大なエラーまたは警告を行末に表示し、行に色を付けます。"
 "settings.workbench.theme" = "配色テーマ"
 "settings.workbench.theme.desc" = "インターフェイスとエディターの色。"
 "settings.workbench.language" = "表示言語"

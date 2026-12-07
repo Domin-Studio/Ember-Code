@@ -327,6 +327,8 @@
 "settings.editor.format_on_save.desc" = "Het bestand opmaken vóór het opslaan, met de formatter van een plug-in (zoals Prettier) of de taalserver."
 "settings.editor.bracket_colors" = "Kleuren voor haakjesparen"
 "settings.editor.bracket_colors.desc" = "Kleurt (), [] en {} naar nestdiepte, zodat bij elkaar horende paren dezelfde kleur hebben."
+"settings.editor.inline_diagnostics" = "Problemen in de regel"
+"settings.editor.inline_diagnostics.desc" = "Toont de ernstigste fout of waarschuwing van elke regel aan het einde ervan en kleurt de regel."
 "settings.workbench.theme" = "Kleurthema"
 "settings.workbench.theme.desc" = "Kleuren van de interface en de editor."
 "settings.workbench.language" = "Weergavetaal"

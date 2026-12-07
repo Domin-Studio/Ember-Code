@@ -327,6 +327,8 @@
 "settings.editor.format_on_save.desc" = "Dosyayı kaydetmeden önce bir eklentinin biçimlendiricisiyle (Prettier gibi) veya dil sunucusuyla biçimlendir."
 "settings.editor.bracket_colors" = "Renkli parantez çiftleri"
 "settings.editor.bracket_colors.desc" = "(), [] ve {} ayraçlarını iç içe geçme derinliğine göre renklendirir; eşleşen çiftler aynı renkte olur."
+"settings.editor.inline_diagnostics" = "Satır içi sorunlar"
+"settings.editor.inline_diagnostics.desc" = "Her satırın en ciddi hata veya uyarısını satır sonunda gösterir ve satırı renklendirir."
 "settings.workbench.theme" = "Renk teması"
 "settings.workbench.theme.desc" = "Arayüzün ve düzenleyicinin renkleri."
 "settings.workbench.language" = "Görüntüleme dili"

@@ -327,6 +327,8 @@
 "settings.editor.format_on_save.desc" = "Formatar o arquivo antes de salvar, com o formatador de um plugin (como o Prettier) ou o servidor de linguagem."
 "settings.editor.bracket_colors" = "Cores dos pares de colchetes"
 "settings.editor.bracket_colors.desc" = "Colore (), [] e {} pelo aninhamento, para que cada par tenha a mesma cor."
+"settings.editor.inline_diagnostics" = "Problemas na linha"
+"settings.editor.inline_diagnostics.desc" = "Mostra o erro ou aviso mais grave de cada linha no fim da linha e destaca a linha."
 "settings.workbench.theme" = "Tema de cores"
 "settings.workbench.theme.desc" = "Cores da interface e do editor."
 "settings.workbench.language" = "Idioma de exibição"

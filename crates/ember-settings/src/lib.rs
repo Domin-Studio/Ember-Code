@@ -4,6 +4,7 @@
 //! with later layers overriding individual keys (tables merge deeply). A broken
 //! layer never breaks the editor: its error is reported and it's skipped.
 
+pub mod editorconfig;
 pub mod keybindings;
 pub mod vscode;
 
@@ -34,6 +35,8 @@ pub struct EditorSettings {
     pub format_on_save: bool,
     /// Colour bracket pairs by nesting depth (files with a grammar).
     pub bracket_colors: bool,
+    /// Show each line's most severe problem after the end of the line.
+    pub inline_diagnostics: bool,
 }
 
 impl Default for EditorSettings {
@@ -54,6 +57,7 @@ impl Default for EditorSettings {
             minimap: true,
             format_on_save: false,
             bracket_colors: true,
+            inline_diagnostics: true,
         }
     }
 }

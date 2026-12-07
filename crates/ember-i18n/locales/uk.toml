@@ -327,6 +327,8 @@
 "settings.editor.format_on_save.desc" = "Форматувати файл перед збереженням засобом із плагіна (наприклад, Prettier) або мовним сервером."
 "settings.editor.bracket_colors" = "Кольорові пари дужок"
 "settings.editor.bracket_colors.desc" = "Розфарбовує (), [] і {} за глибиною вкладення, щоб парні дужки мали один колір."
+"settings.editor.inline_diagnostics" = "Проблеми в рядку"
+"settings.editor.inline_diagnostics.desc" = "Показує найсерйознішу помилку чи попередження в кінці рядка й підсвічує рядок."
 "settings.workbench.theme" = "Колірна тема"
 "settings.workbench.theme.desc" = "Кольори інтерфейсу та редактора."
 "settings.workbench.language" = "Мова інтерфейсу"
