@@ -325,6 +325,8 @@
 "settings.editor.minimap.desc" = "Показывать обзор кода рядом с полосой прокрутки."
 "settings.editor.format_on_save" = "Форматировать при сохранении"
 "settings.editor.format_on_save.desc" = "Форматировать файл перед сохранением средством из плагина (например, Prettier) или языковым сервером."
+"settings.editor.bracket_colors" = "Цветные пары скобок"
+"settings.editor.bracket_colors.desc" = "Раскрашивает (), [] и {} по глубине вложенности, чтобы парные скобки были одного цвета."
 "settings.workbench.theme" = "Цветовая тема"
 "settings.workbench.theme.desc" = "Цвета интерфейса и редактора."
 "settings.workbench.language" = "Язык интерфейса"

@@ -1675,7 +1675,7 @@ fn settings_page_changes_apply_at_once(cx: &mut TestAppContext) {
     cx.update(|window, cx| window.focus(&ws.focus_handle(cx)));
     cx.simulate_keystrokes("ctrl-,");
     let page = ws.read_with(cx, |ws, _| ws.settings_page_for_test()).expect("settings tab is shown");
-    assert_eq!(page.read_with(cx, |p, cx| p.visible_for_test(cx)), 27);
+    assert_eq!(page.read_with(cx, |p, cx| p.visible_for_test(cx)), 28);
 
     // Search narrows the list (labels, descriptions and keys).
     cx.update(|_, cx| page.update(cx, |p, cx| p.set_search_for_test("minimap", cx)));
@@ -1745,7 +1745,7 @@ fn plugin_settings_appear_in_the_settings_page_and_restart_the_plugin(cx: &mut T
     cx.update(|window, cx| window.focus(&ws.focus_handle(cx)));
     cx.simulate_keystrokes("ctrl-,");
     let page = ws.read_with(cx, |ws, _| ws.settings_page_for_test()).expect("settings tab is shown");
-    assert_eq!(page.read_with(cx, |p, cx| p.visible_for_test(cx)), 27 + 3);
+    assert_eq!(page.read_with(cx, |p, cx| p.visible_for_test(cx)), 28 + 3);
     cx.update(|_, cx| page.update(cx, |p, cx| p.set_search_for_test("word count", cx)));
     assert_eq!(page.read_with(cx, |p, cx| p.visible_for_test(cx)), 3, "the plugin's name finds its settings");
 

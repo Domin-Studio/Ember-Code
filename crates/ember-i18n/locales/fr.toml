@@ -325,6 +325,8 @@
 "settings.editor.minimap.desc" = "Afficher un aperçu du code à côté de la barre de défilement."
 "settings.editor.format_on_save" = "Formater à l'enregistrement"
 "settings.editor.format_on_save.desc" = "Formater le fichier avant de l'enregistrer, avec le formateur d'un plugin (comme Prettier) ou le serveur de langage."
+"settings.editor.bracket_colors" = "Couleurs des paires de crochets"
+"settings.editor.bracket_colors.desc" = "Colore (), [] et {} selon leur imbrication, pour que chaque paire partage une couleur."
 "settings.workbench.theme" = "Thème de couleur"
 "settings.workbench.theme.desc" = "Couleurs de l'interface et de l'éditeur."
 "settings.workbench.language" = "Langue d'affichage"

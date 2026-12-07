@@ -325,6 +325,8 @@
 "settings.editor.minimap.desc" = "Mostrar uma visão geral do código ao lado da barra de rolagem."
 "settings.editor.format_on_save" = "Formatar ao salvar"
 "settings.editor.format_on_save.desc" = "Formatar o arquivo antes de salvar, com o formatador de um plugin (como o Prettier) ou o servidor de linguagem."
+"settings.editor.bracket_colors" = "Cores dos pares de colchetes"
+"settings.editor.bracket_colors.desc" = "Colore (), [] e {} pelo aninhamento, para que cada par tenha a mesma cor."
 "settings.workbench.theme" = "Tema de cores"
 "settings.workbench.theme.desc" = "Cores da interface e do editor."
 "settings.workbench.language" = "Idioma de exibição"

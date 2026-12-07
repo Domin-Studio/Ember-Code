@@ -228,7 +228,16 @@ fn minimap_blocks(
         // Only the part that can be seen matters.
         let src: String = buffer.line(line).chars().take(max_cols).collect();
         let (txt, map) = display_text(&src, tab);
-        let mut highlight = Highlight { spans: &spans, next: &mut next, theme, cache: &mut cache, font };
+        let mut no_brackets = 0;
+        let mut highlight = Highlight {
+            spans: &spans,
+            next: &mut next,
+            theme,
+            cache: &mut cache,
+            font,
+            brackets: &[],
+            next_bracket: &mut no_brackets,
+        };
         let runs = highlight.runs(&src, &map, rope.line_to_byte(line), theme.editor.text);
         let (mut pos, mut col) = (0, 0);
         for run in runs {
@@ -1406,6 +1415,9 @@ struct Highlight<'a> {
     theme: &'a ember_theme::Theme,
     cache: &'a mut HashMap<&'static str, Option<ember_theme::SyntaxStyle>>,
     font: &'a gpui::Font,
+    /// Bracket tokens (document byte, depth), sorted, and the next one to check.
+    brackets: &'a [(usize, usize)],
+    next_bracket: &'a mut usize,
 }
 
 impl Highlight<'_> {
@@ -1419,12 +1431,24 @@ impl Highlight<'_> {
             while *self.next < self.spans.len() && self.spans[*self.next].range.end <= doc {
                 *self.next += 1;
             }
-            let style = match self.spans.get(*self.next) {
+            let mut style = match self.spans.get(*self.next) {
                 Some(span) if span.range.start <= doc => {
                     *self.cache.entry(span.name).or_insert_with(|| self.theme.syntax_style(span.name))
                 }
                 _ => None,
             };
+            while *self.next_bracket < self.brackets.len() && self.brackets[*self.next_bracket].0 < doc {
+                *self.next_bracket += 1;
+            }
+            if let Some(&(at, depth)) = self.brackets.get(*self.next_bracket)
+                && at == doc
+            {
+                let colors = &self.theme.editor.brackets;
+                style = Some(ember_theme::SyntaxStyle {
+                    color: Some(colors[depth % colors.len()]),
+                    ..style.unwrap_or_default()
+                });
+            }
             let len = map[ci + 1] - map[ci];
             match &mut current {
                 Some((s, l)) if *s == style => *l += len,
@@ -1653,6 +1677,11 @@ impl Element for EditorElement {
             let first_line = state.row_to_line(first).0;
             let end_line = if visible > 0 { state.row_to_line(first + visible - 1).0 + 1 } else { first_line };
             let view_bytes = rope.line_to_byte(first_line)..rope.line_to_byte(end_line.min(line_count));
+            let brackets = match &ed.syntax {
+                Some(s) if es.bracket_colors => s.brackets(view_bytes.clone()),
+                _ => Vec::new(),
+            };
+            let mut bracket_ix = 0;
             let spans = ed.syntax.as_ref().map(|s| s.highlights(rope, view_bytes)).unwrap_or_default();
             let mut span_ix = 0;
             let mut style_cache = HashMap::new();
@@ -1674,6 +1703,8 @@ impl Element for EditorElement {
                         theme: &theme,
                         cache: &mut style_cache,
                         font: &font,
+                        brackets: &brackets,
+                        next_bracket: &mut bracket_ix,
                     };
                     let runs = highlight.runs(&src, &map, rope.line_to_byte(line), colors.text);
                     let indent = match wrap_cols {
@@ -2316,5 +2347,41 @@ mod tests {
         let (text, map) = display_text("é🔥", 4);
         assert_eq!(text, "é🔥");
         assert_eq!(map, vec![0, 2, 6]);
+    }
+
+    #[test]
+    fn brackets_take_their_depth_colour() {
+        let theme = ember_theme::ember_dark();
+        let src = "f(a[b], \"(\");";
+        let mut syntax = ember_syntax::Syntax::new(ember_syntax::grammar("rust").unwrap());
+        let rope = ropey::Rope::from_str(src);
+        assert!(syntax.reparse(&rope));
+        let brackets = syntax.brackets(0..rope.len_bytes());
+        let spans = syntax.highlights(&rope, 0..rope.len_bytes());
+        let font = gpui::font("Cascadia Code");
+        let (mut next, mut next_bracket, mut cache) = (0, 0, std::collections::HashMap::new());
+        let mut h = super::Highlight {
+            spans: &spans,
+            next: &mut next,
+            theme: &theme,
+            cache: &mut cache,
+            font: &font,
+            brackets: &brackets,
+            next_bracket: &mut next_bracket,
+        };
+        let (_, map) = display_text(src, 4);
+        let runs = h.runs(src, &map, 0, theme.editor.text);
+        // The colour of each character, by walking the runs.
+        let mut colours = Vec::new();
+        for run in &runs {
+            colours.extend(std::iter::repeat_n(run.color, run.len));
+        }
+        let colour_at = |ch: usize| colours[ch];
+        let depth = |d: usize| gpui::Hsla::from(crate::theme::c(theme.editor.brackets[d]));
+        assert_eq!(colour_at(1), depth(0), "( outer");
+        assert_eq!(colour_at(3), depth(1), "[ nested");
+        assert_eq!(colour_at(5), depth(1), "] nested");
+        assert_eq!(colour_at(11), depth(0), ") outer");
+        assert_ne!(colour_at(9), depth(0), "a bracket inside a string keeps the string colour");
     }
 }

@@ -32,6 +32,8 @@ pub struct EditorSettings {
     pub minimap: bool,
     /// Format the document (plugin formatter or language server) before saving.
     pub format_on_save: bool,
+    /// Colour bracket pairs by nesting depth (files with a grammar).
+    pub bracket_colors: bool,
 }
 
 impl Default for EditorSettings {
@@ -51,6 +53,7 @@ impl Default for EditorSettings {
             word_wrap: false,
             minimap: true,
             format_on_save: false,
+            bracket_colors: true,
         }
     }
 }

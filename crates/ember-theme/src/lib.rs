@@ -110,7 +110,17 @@ pub struct EditorColors {
     pub bracket_match: Color,
     /// Other occurrences of the word or selection under the cursor.
     pub word_highlight: Color,
+    /// Bracket pairs by nesting depth (repeating), when bracket colours are on.
+    #[serde(default = "default_bracket_colors")]
+    pub brackets: [Color; 3],
 }
+
+fn default_bracket_colors() -> [Color; 3] {
+    DARK_BRACKETS
+}
+
+const DARK_BRACKETS: [Color; 3] = [Color::rgb(0xFFD700), Color::rgb(0xDA70D6), Color::rgb(0x179FFF)];
+const LIGHT_BRACKETS: [Color; 3] = [Color::rgb(0x0431FA), Color::rgb(0x319331), Color::rgb(0x7B3814)];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SyntaxStyle {
@@ -236,6 +246,7 @@ pub fn ember_dark() -> Theme {
             indent_guide: Color::rgba(0xFFFFFF1F),
             bracket_match: Color::rgba(0xF9AC1455),
             word_highlight: Color::rgba(0xFFFFFF1A),
+            brackets: DARK_BRACKETS,
         },
         syntax: syntax(&[
             ("keyword", SyntaxStyle::c(0xF07D45)),
@@ -299,6 +310,7 @@ pub fn ember_light() -> Theme {
             indent_guide: Color::rgba(0x00000024),
             bracket_match: Color::rgba(0xF9AC1466),
             word_highlight: Color::rgba(0x0000001A),
+            brackets: LIGHT_BRACKETS,
         },
         syntax: syntax(&[
             ("keyword", SyntaxStyle::c(0xC2410C)),
@@ -362,6 +374,7 @@ pub fn ember_midnight() -> Theme {
             indent_guide: Color::rgba(0xFFFFFF1C),
             bracket_match: Color::rgba(0xFF9A3C4D),
             word_highlight: Color::rgba(0xFFFFFF18),
+            brackets: DARK_BRACKETS,
         },
         syntax: syntax(&[
             ("keyword", SyntaxStyle::c(0xFF8A4C)),
