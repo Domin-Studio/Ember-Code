@@ -9,6 +9,14 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
   line; clicking one keeps that side and removes the markers, as one undo step. The diff3 style (`|||||||` base section)
   works too. The same actions are commands for the conflict at the cursor, along with *Next/Previous Conflict*. VS Code's
   `merge-conflict.*` key bindings are imported.
+- **Outline** under the Explorer: the active file's symbols from its language server, nested, with the one
+  the cursor is in highlighted. Click a symbol to select its name in the editor. It updates when you switch
+  files and shortly after you stop typing, and fills in once a server that was still starting is ready.
+  Click the title to fold the section away; folded, it sends no requests.
+- **Multi-line commit messages**: in Source Control, Enter starts a new line in the message box and `Ctrl+Enter`
+  commits. The box grows with the message up to 10 lines, then scrolls, and long lines wrap. Up/Down move
+  between rows, Home/End go to the start or end of the line, and `Ctrl+Home`/`Ctrl+End` to the start or end
+  of the message. Pasted text keeps its line breaks.
 - **Split terminals**: `Ctrl+Shift+5` (or the split button) opens a new shell beside the current one, in the same
   tab. `Alt+Left` / `Alt+Right` move between panes. A tab with several panes shows their count, and closing a
   pane keeps focus in its tab.
