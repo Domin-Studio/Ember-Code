@@ -705,7 +705,9 @@ impl LspStore {
                         start: lsp::Position { line: l.line, character: l.column },
                         end: lsp::Position { line: l.end_line, character: l.end_column },
                     };
-                    (root.join(&l.path), range, Encoding::Utf32)
+                    // Plugins use `/`; join the parts so the path matches open tabs and the explorer.
+                    let path = l.path.split('/').filter(|p| !p.is_empty()).fold(root.clone(), |p, part| p.join(part));
+                    (path, range, Encoding::Utf32)
                 });
             }
             this.update(cx, |_, cx| match target {

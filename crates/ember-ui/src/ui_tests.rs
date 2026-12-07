@@ -1206,6 +1206,81 @@ permissions = [\"workspace.read\"]
     wait_until(cx, |cx| selection(&target_editor, cx) == (12..17));
 }
 
+/// The real CSS Peek and Python plugins (built with `ember-plugin build` in
+/// EMBER_TEST_PLUGINS_REPO/plugins/<name>) against EMBER_TEST_CSS_DEMO (index.html +
+/// styles/site.css) and EMBER_TEST_PY_DEMO (hello.py and a real .venv).
+#[gpui::test]
+#[ignore]
+fn real_css_peek_and_python_plugins(cx: &mut TestAppContext) {
+    let env = |k: &str| std::path::PathBuf::from(std::env::var(k).unwrap_or_else(|_| panic!("set {k}")));
+    let (repo, css_demo, py_demo) =
+        (env("EMBER_TEST_PLUGINS_REPO"), env("EMBER_TEST_CSS_DEMO"), env("EMBER_TEST_PY_DEMO"));
+    init(cx);
+    let plugins = tempfile::tempdir().unwrap();
+    for name in ["css-peek", "python"] {
+        let dir = plugins.path().join(format!("ember.{name}"));
+        std::fs::create_dir(&dir).unwrap();
+        for f in ["plugin.toml", "plugin.wasm"] {
+            std::fs::copy(repo.join("plugins").join(name).join(f), dir.join(f)).unwrap();
+        }
+    }
+    crate::workspace::TEST_PLUGINS_DIR.with(|d| *d.borrow_mut() = Some(plugins.path().to_path_buf()));
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    for _ in 0..2 {
+        wait_until(cx, |cx| cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Allow");
+    }
+    let store = ws.read_with(cx, |ws, _| ws.plugins_for_test());
+    wait_until(cx, |cx| store.read_with(cx, |s, _| s.installed_plugins().iter().filter(|(_, on)| *on).count()) == 2);
+
+    // CSS Peek: hover a class, then jump to its rule.
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_folder(css_demo.clone(), window, cx)));
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(css_demo.join("index.html"), window, cx)));
+    cx.run_until_parked();
+    let editor = ws.read_with(cx, |ws, _| ws.active_editor_for_test().unwrap());
+    cx.update(|_, cx| editor.update(cx, |_, cx| cx.emit(crate::editor::EditorEvent::Hover(14))));
+    wait_until(cx, |cx| {
+        editor.read_with(cx, |e, _| e.hover_text_for_test()).is_some_and(|t| t.contains("styles/site.css:2"))
+    });
+    eprintln!(
+        "hover:
+{}",
+        editor.read_with(cx, |e, _| e.hover_text_for_test().unwrap())
+    );
+    cx.update(|window, cx| window.focus(&editor.focus_handle(cx)));
+    cx.simulate_keystrokes("ctrl-home");
+    for _ in 0..14 {
+        cx.simulate_keystrokes("right");
+    }
+    cx.simulate_keystrokes("f12");
+    wait_until(cx, |cx| {
+        ws.read_with(cx, |ws, cx| ws.active_editor_for_test().and_then(|e| e.read(cx).path().map(|p| p.to_path_buf())))
+            == Some(css_demo.join("styles").join("site.css"))
+    });
+    let css = ws.read_with(cx, |ws, _| ws.active_editor_for_test().unwrap());
+    wait_until(cx, |cx| selection(&css, cx) == (13..18));
+
+    // Python: the status bar names the .venv, and Run Python File runs it there.
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_folder(py_demo.clone(), window, cx)));
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_file(py_demo.join("hello.py"), window, cx)));
+    cx.run_until_parked();
+    wait_until(cx, |cx| store.read_with(cx, |s, _| s.statuses()).contains(&"Python: .venv".to_string()));
+    cx.update(|_, cx| store.update(cx, |s, cx| s.run_command("ember.python".into(), "run-file".into(), cx)));
+    wait_until_for(cx, 30, |cx| ws.read_with(cx, |ws, _| ws.terminal_for_test()).is_some());
+    let panel = ws.read_with(cx, |ws, _| ws.terminal_for_test()).unwrap();
+    wait_until_for(cx, 30, |cx| {
+        panel
+            .read_with(cx, |p, _| p.active_view())
+            .is_some_and(|v| v.read_with(cx, |v, _| v.screen_for_test()).contains("hello from .venv"))
+    });
+    let view = panel.read_with(cx, |p, _| p.active_view()).unwrap();
+    eprintln!(
+        "terminal:
+{}",
+        view.read_with(cx, |v, _| v.screen_for_test()).trim()
+    );
+}
+
 #[gpui::test]
 fn a_plugin_formatter_formats_on_save(cx: &mut TestAppContext) {
     init(cx);
@@ -1838,6 +1913,42 @@ fn run_task_types_the_command_into_a_new_terminal(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_plugin_program_terminal_stays_open_after_the_program_ends(cx: &mut TestAppContext) {
+    init(cx);
+    let plugins = tempfile::tempdir().unwrap();
+    crate::workspace::TEST_PLUGINS_DIR.with(|d| *d.borrow_mut() = Some(plugins.path().to_path_buf()));
+    let (ws, cx) = cx.add_window_view(Workspace::new);
+    let store = ws.read_with(cx, |ws, _| ws.plugins_for_test());
+    let (program, args): (&str, Vec<String>) = if cfg!(windows) {
+        ("cmd.exe", ["/d", "/c", "ping -n 2 127.0.0.1 >nul & echo kept-output & exit 3"].map(String::from).to_vec())
+    } else {
+        ("sh", ["-c", "sleep 1; echo kept-output; exit 3"].map(String::from).to_vec())
+    };
+    let effect = ember_plugin_host::Effect::OpenTerminal { title: "Run".into(), program: program.into(), args };
+    cx.update(|_, cx| store.update(cx, |s, cx| s.apply_for_test(vec![effect], cx)));
+    wait_until_for(cx, 30, |cx| ws.read_with(cx, |ws, _| ws.terminal_for_test()).is_some());
+    let panel = ws.read_with(cx, |ws, _| ws.terminal_for_test()).unwrap();
+    let view = panel.read_with(cx, |p, _| p.active_view()).expect("the program's terminal");
+    // The program takes a moment, like real ones: on Windows, output of a program that ends
+    // before the terminal first sizes itself can be lost (ConPTY).
+    // (The exit can be reported before the last output is drawn.)
+    wait_until_for(cx, 30, |cx| {
+        view.read_with(cx, |v, _| v.exited_for_test().is_some() && v.screen_for_test().contains("kept-output"))
+    });
+    // Still there, with its output and exit code, after the program ended.
+    assert_eq!(panel.read_with(cx, |p, _| p.active_view()), Some(view.clone()));
+    assert!(view.read_with(cx, |v, _| v.screen_for_test()).contains("kept-output"));
+    // ConPTY doesn't report exit codes; elsewhere it's 3.
+    let code = view.read_with(cx, |v, _| v.exited_for_test()).unwrap();
+    assert!(code.is_none() || code == Some(3), "{code:?}");
+    // Enter closes it.
+    cx.update(|window, cx| window.focus(&view.focus_handle(cx)));
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(panel.read_with(cx, |p, _| p.active_view()), None);
+}
+
+#[gpui::test]
 fn plugin_discord_presence_follows_its_requests_and_uninstall(cx: &mut TestAppContext) {
     use ember_plugin_host::Effect;
     init(cx);
@@ -2153,10 +2264,17 @@ fn plugin_programs_run_scripts_through_cmd() {
     let script = dir.path().join("tool.cmd");
     std::fs::write(&script, "@echo off\n").unwrap();
     let path = script.to_string_lossy().into_owned();
-    let p = crate::workspace::program_profile("Tool", &path, &["--flag".into()]).unwrap();
+    let p = crate::workspace::program_profile("Tool", &path, &["--flag".into()], None).unwrap();
     assert_eq!((p.name.as_str(), p.program.as_str()), ("Tool", "cmd.exe"));
     assert_eq!(p.args, ["/d", "/c", path.as_str(), "--flag"]);
     let exe = dir.path().join("tool.exe");
-    let p = crate::workspace::program_profile("Tool", &exe.to_string_lossy(), &["x".into()]).unwrap();
+    let p = crate::workspace::program_profile("Tool", &exe.to_string_lossy(), &["x".into()], None).unwrap();
+    // A relative path with folders comes from the open folder (a project's virtual environment).
+    std::fs::create_dir_all(dir.path().join(".venv/bin")).unwrap();
+    std::fs::write(dir.path().join(".venv/bin/python"), "").unwrap();
+    let venv = crate::workspace::program_profile("Py", ".venv/bin/python", &[], Some(dir.path())).unwrap();
+    assert_eq!(std::path::PathBuf::from(&venv.program), dir.path().join(".venv/bin/python"));
+    assert!(crate::workspace::program_profile("Py", ".venv/bin/missing", &[], Some(dir.path())).is_none());
+    assert!(crate::workspace::program_profile("Py", ".venv/bin/python", &[], None).is_none(), "no folder open");
     assert_eq!((p.program.as_str(), p.args.as_slice()), (&*exe.to_string_lossy(), &["x".to_string()][..]));
 }

@@ -1142,13 +1142,14 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(profile) = program_profile(title, program, args) else {
+        let root = self.root.as_ref().map(|r| r.path.clone());
+        let Some(profile) = program_profile(title, program, args, root.as_deref()) else {
             self.notify(tf("plugins.program_missing", &[("program", &program)]), false, cx);
             return;
         };
         let panel = self.terminal_panel(window, cx);
         self.terminal_visible = true;
-        panel.update(cx, |p, cx| p.new_terminal(Some(profile), window, cx));
+        panel.update(cx, |p, cx| p.run_program(profile, window, cx));
         cx.notify();
     }
 
@@ -2724,9 +2725,19 @@ impl Workspace {
 
 /// How to start `program` (looked up on PATH unless it's a path). npm and
 /// others install `.cmd` scripts on Windows, which run through `cmd.exe`.
-pub(crate) fn program_profile(title: &str, program: &str, args: &[String]) -> Option<ember_terminal::Profile> {
-    let exe = if Path::new(program).is_absolute() {
+/// A relative path with folders (`.venv/bin/python`) is taken from the open folder.
+pub(crate) fn program_profile(
+    title: &str,
+    program: &str,
+    args: &[String],
+    root: Option<&Path>,
+) -> Option<ember_terminal::Profile> {
+    let p = Path::new(program);
+    let exe = if p.is_absolute() {
         Some(PathBuf::from(program))
+    } else if p.components().count() > 1 {
+        let full = root?.join(p);
+        full.is_file().then_some(full)
     } else {
         ember_lsp::find_executable(program)
     }?;

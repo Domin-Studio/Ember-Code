@@ -287,15 +287,13 @@ impl PluginStore {
         .detach();
     }
 
-    pub fn set_workspace(&mut self, root: Option<PathBuf>, cx: &mut Context<Self>) {
+    /// Takes effect at once (it only stores the path), so plugin calls queued
+    /// after it, such as the active file of the new folder, already see it.
+    pub fn set_workspace(&mut self, root: Option<PathBuf>, _cx: &mut Context<Self>) {
         self.workspace = root.clone();
-        self.each(
-            move |p| {
-                p.set_workspace(root.clone());
-                Ok(Vec::new())
-            },
-            cx,
-        );
+        for p in self.plugins.lock().unwrap_or_else(|e| e.into_inner()).iter_mut() {
+            p.set_workspace(root.clone());
+        }
     }
 
     /// `path` relative to the open folder.

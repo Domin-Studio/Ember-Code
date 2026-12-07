@@ -141,6 +141,8 @@
 
 "terminal.no_shell" = "このシステムにはシェルが見つかりません。"
 "terminal.couldnt_start" = "{name} を起動できませんでした: {error}"
+"terminal.exited" = "プログラムが終了しました。Enter キーで閉じます。"
+"terminal.exited_code" = "プログラムが終了コード {code} で終了しました。Enter キーで閉じます。"
 
 "git.title" = "ソース管理"
 "git.not_repo" = "このフォルダーは Git リポジトリではありません。"

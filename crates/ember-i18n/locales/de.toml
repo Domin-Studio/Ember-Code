@@ -141,6 +141,8 @@
 
 "terminal.no_shell" = "Auf diesem System wurde keine Shell gefunden."
 "terminal.couldnt_start" = "{name} konnte nicht gestartet werden: {error}"
+"terminal.exited" = "Das Programm wurde beendet. Zum Schließen Eingabe drücken."
+"terminal.exited_code" = "Das Programm wurde mit Code {code} beendet. Zum Schließen Eingabe drücken."
 
 "git.title" = "QUELLCODEVERWALTUNG"
 "git.not_repo" = "Dieser Ordner ist kein Git-Repository."

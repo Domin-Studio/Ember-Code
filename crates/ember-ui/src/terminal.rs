@@ -42,6 +42,8 @@ fn tab_title<'a>(title: &'a str, profile: &'a str) -> &'a str {
 pub enum TerminalViewEvent {
     TitleChanged,
     Exited,
+    /// Enter in a program's terminal after it ended: close the tab.
+    Close,
     /// Ctrl+click on a file path: open it (1-based line and column).
     OpenFile(PathBuf, Option<usize>, Option<usize>),
 }
@@ -65,6 +67,10 @@ pub struct TerminalView {
     cwd: Option<PathBuf>,
     /// The link under the pointer while Ctrl is held: row, columns, target.
     hover_link: Option<(usize, Range<usize>, LinkTarget)>,
+    /// A program (not a shell): keep the tab after it ends so its output can be read.
+    pub keep_open_on_exit: bool,
+    /// Set when the process has ended (with its exit code, if known).
+    exited: Option<Option<i32>>,
     _events: Task<()>,
     #[cfg(test)]
     pub(crate) sent: Vec<Vec<u8>>,
@@ -119,7 +125,10 @@ impl TerminalView {
                                     cx.emit(TerminalViewEvent::TitleChanged);
                                 }
                             }
-                            TerminalEvent::Exited(_) => cx.emit(TerminalViewEvent::Exited),
+                            TerminalEvent::Exited(code) => {
+                                this.exited = Some(code);
+                                cx.emit(TerminalViewEvent::Exited)
+                            }
                         }
                     }
                     cx.notify();
@@ -138,6 +147,8 @@ impl TerminalView {
             selecting: false,
             cwd: None,
             hover_link: None,
+            keep_open_on_exit: false,
+            exited: None,
             _events: events,
             #[cfg(test)]
             sent: Vec::new(),
@@ -186,6 +197,14 @@ impl TerminalView {
     }
 
     fn on_key_down(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.exited.is_some() {
+            // The program has ended: Enter closes the tab; nothing else goes anywhere.
+            if ev.keystroke.key == "enter" {
+                cx.emit(TerminalViewEvent::Close);
+            }
+            cx.stop_propagation();
+            return;
+        }
         let ks = &ev.keystroke;
         let m = ks.modifiers;
         let key = ks.key.as_str();
@@ -274,6 +293,11 @@ impl TerminalView {
             LinkTarget::Url(u) => u,
             LinkTarget::File(p, l, c) => format!("{}:{}:{}", p.display(), l.unwrap_or(0), c.unwrap_or(0)),
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn exited_for_test(&self) -> Option<Option<i32>> {
+        self.exited
     }
 
     #[cfg(test)]
@@ -422,7 +446,28 @@ impl Render for TerminalView {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_scroll_wheel(cx.listener(Self::on_scroll))
-            .child(TerminalElement { view: cx.entity() })
+            .flex()
+            .flex_col()
+            .child(div().flex_1().min_h_0().child(TerminalElement { view: cx.entity() }))
+            .when_some(self.exited.filter(|_| self.keep_open_on_exit), |d, code| {
+                let ui = cx.theme().ui.clone();
+                let text = match code {
+                    Some(code) => tf("terminal.exited_code", &[("code", &code)]),
+                    None => t("terminal.exited").to_string(),
+                };
+                d.child(
+                    div()
+                        .flex_none()
+                        .px_2()
+                        .py_1()
+                        .border_t_1()
+                        .border_color(c(ui.border))
+                        .bg(c(ui.surface))
+                        .text_xs()
+                        .text_color(c(if code.is_some_and(|c| c != 0) { ui.error } else { ui.text_muted }))
+                        .child(text),
+                )
+            })
     }
 }
 
@@ -543,12 +588,15 @@ impl Element for TerminalElement {
         let snapshot: Snapshot = self.view.update(cx, |view, _| {
             view.cell = (cell_w, line_height);
             view.origin = origin;
-            view.terminal.resize(TermSize {
-                cols,
-                rows,
-                cell_width: f32::from(cell_w).round() as u16,
-                cell_height: f32::from(line_height).round() as u16,
-            });
+            // A program that has ended can't redraw: resizing would lose its output.
+            if view.exited.is_none() {
+                view.terminal.resize(TermSize {
+                    cols,
+                    rows,
+                    cell_width: f32::from(cell_w).round() as u16,
+                    cell_height: f32::from(line_height).round() as u16,
+                });
+            }
             view.terminal.snapshot(&palette)
         });
 
@@ -782,6 +830,18 @@ impl TerminalPanel {
     }
 
     /// Opens a terminal with `profile` (or the `terminal.shell` setting) and focuses it.
+    /// Runs a program (not a shell) in a new tab that stays after it ends, so
+    /// its output can be read; Enter then closes it.
+    pub fn run_program(&mut self, profile: Profile, window: &mut Window, cx: &mut Context<Self>) {
+        let before = self.terminals.len();
+        self.new_terminal(Some(profile), window, cx);
+        if self.terminals.len() > before
+            && let Some((view, _)) = self.terminals.last()
+        {
+            view.update(cx, |v, _| v.keep_open_on_exit = true);
+        }
+    }
+
     pub fn new_terminal(&mut self, profile: Option<Profile>, window: &mut Window, cx: &mut Context<Self>) {
         self.profile_menu = None;
         let profile =
@@ -801,7 +861,8 @@ impl TerminalPanel {
         };
         let sub = cx.subscribe(&view, |this, view, ev: &TerminalViewEvent, cx| match ev {
             TerminalViewEvent::TitleChanged => cx.notify(),
-            TerminalViewEvent::Exited => this.remove(&view, cx),
+            TerminalViewEvent::Exited if view.read(cx).keep_open_on_exit => cx.notify(),
+            TerminalViewEvent::Exited | TerminalViewEvent::Close => this.remove(&view, cx),
             TerminalViewEvent::OpenFile(path, line, col) => {
                 cx.emit(TerminalPanelEvent::OpenFile(path.clone(), *line, *col))
             }

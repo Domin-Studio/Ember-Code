@@ -141,6 +141,8 @@
 
 "terminal.no_shell" = "V tomto systému nebyl nalezen žádný shell."
 "terminal.couldnt_start" = "{name} nelze spustit: {error}"
+"terminal.exited" = "Program skončil. Stisknutím Enter zavřete."
+"terminal.exited_code" = "Program skončil s kódem {code}. Stisknutím Enter zavřete."
 
 "git.title" = "SPRÁVA ZDROJOVÉHO KÓDU"
 "git.not_repo" = "Tato složka není repozitář Git."

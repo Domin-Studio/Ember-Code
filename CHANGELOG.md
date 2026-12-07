@@ -4,6 +4,9 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 ### Added
+- Programs plugins run in a terminal tab (Run Python File, Claude Code, …) keep the tab open after
+  they end, with a footer saying so. Enter closes it. A plugin program given as a relative path
+  (`.venv/bin/python`) is taken from the open folder.
 - Plugin API 0.3: plugins can answer **hover** and **Go to Definition** (the `language-extension` world)
   and search the folder with `find-files`. Plugin hovers are shown together with the language server's,
   and plugin definitions are used when the server has none. This also works in files no server handles.
@@ -150,6 +153,10 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
   Install from Folder…*, *Show Running Plugins*, *Open Plugins Folder*. Example: `sdk/examples/word-count`.
 
 ### Fixed
+- Opening a folder then a file could give plugins the file before the folder (they then looked in the
+  previous folder). Plugins now see the new folder at once.
+- Plugin go-to-definition targets use the platform's path separators, so they don't open a second tab
+  for an already open file.
 - Keyboard shortcuts stopped working after *Source Control* (`Ctrl+Shift+G`) was opened without a Git
   repository, or the explorer was focused without an open folder: focus went to a panel that wasn't
   shown. Hiding the sidebar while it has focus now moves focus to the editor.

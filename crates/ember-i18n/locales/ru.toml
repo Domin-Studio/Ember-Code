@@ -141,6 +141,8 @@
 
 "terminal.no_shell" = "В этой системе не найдена оболочка."
 "terminal.couldnt_start" = "Не удалось запустить {name}: {error}"
+"terminal.exited" = "Программа завершилась. Нажмите Enter, чтобы закрыть."
+"terminal.exited_code" = "Программа завершилась с кодом {code}. Нажмите Enter, чтобы закрыть."
 
 "git.title" = "СИСТЕМА КОНТРОЛЯ ВЕРСИЙ"
 "git.not_repo" = "Эта папка не является репозиторием Git."

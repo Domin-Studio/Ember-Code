@@ -141,6 +141,8 @@
 
 "terminal.no_shell" = "Nie znaleziono powłoki w tym systemie."
 "terminal.couldnt_start" = "Nie można uruchomić {name}: {error}"
+"terminal.exited" = "Program zakończył działanie. Naciśnij Enter, aby zamknąć."
+"terminal.exited_code" = "Program zakończył działanie z kodem {code}. Naciśnij Enter, aby zamknąć."
 
 "git.title" = "KONTROLA WERSJI"
 "git.not_repo" = "Ten folder nie jest repozytorium Git."

@@ -141,6 +141,8 @@
 
 "terminal.no_shell" = "此系统上找不到 shell。"
 "terminal.couldnt_start" = "无法启动 {name}：{error}"
+"terminal.exited" = "程序已结束。按 Enter 关闭。"
+"terminal.exited_code" = "程序已结束，退出代码为 {code}。按 Enter 关闭。"
 
 "git.title" = "源代码管理"
 "git.not_repo" = "此文件夹不是 Git 仓库。"
